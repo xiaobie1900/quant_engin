@@ -71,6 +71,7 @@ class BinanceMainnetWSFeed:
 
         while not self._stop_event.is_set():
             try:
+                print(f"[WS] 正在连接主网行情流: {url}", flush=True)
                 async with websockets.connect(
                     url,
                     proxy=proxy_arg,
@@ -78,6 +79,7 @@ class BinanceMainnetWSFeed:
                     ping_timeout=20,
                 ) as ws:
                     backoff = 1.0
+                    received_any = False
                     self.last_message_monotonic = asyncio.get_running_loop().time()
                     if on_reconnect is not None:
                         reason = "STARTUP" if first_connect else "WS_RECONNECT"
@@ -91,9 +93,14 @@ class BinanceMainnetWSFeed:
                                 timeout=self._binance.ws_heartbeat_timeout_s,
                             )
                         except asyncio.TimeoutError:
-                            # Watchdog triggered: force reconnect & reconcile
+                            print(
+                                f"[WS] 心跳超时 ({self._binance.ws_heartbeat_timeout_s:.0f}s 未收到推送"
+                                f"{'，当前连接零帧' if not received_any else ''})，准备重连...",
+                                flush=True,
+                            )
                             break
 
+                        received_any = True
                         self.last_message_monotonic = asyncio.get_running_loop().time()
                         payload = json.loads(raw)
                         bar = self.parse_kline_message(payload)
@@ -101,8 +108,9 @@ class BinanceMainnetWSFeed:
                             await on_bar(bar)
             except asyncio.CancelledError:
                 break
-            except Exception:
+            except Exception as exc:
                 if self._stop_event.is_set():
                     break
+                print(f"[WS] 连接异常 ({type(exc).__name__}: {exc})，{backoff:.0f}s 后重连...", flush=True)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2.0, 30.0)

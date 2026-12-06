@@ -15,7 +15,7 @@ class Notifier(ABC):
 
 class ConsoleNotifier(Notifier):
     def send(self, title: str, message: str, level: str = "INFO") -> None:
-        print(f"[{level}] {title}: {message}")
+        print(f"[{level}] {title}: {message}", flush=True)
 
 
 class FeishuWebhookNotifier(Notifier):

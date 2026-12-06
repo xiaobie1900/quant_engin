@@ -1,16 +1,18 @@
 """LiveTradingEngine connecting BinanceMainnetWSFeed, ReconciliationEngine, and ExecutionAdapter."""
 
+import asyncio
 from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
 import time
 
+from quant_engine.adapters.binance_history import BinanceHistoryFetcher
 from quant_engine.adapters.binance_ws import BinanceMainnetWSFeed
 from quant_engine.adapters.execution_base import ExecutionAdapter
 from quant_engine.adapters.notifier import ConsoleNotifier, Notifier
 from quant_engine.config import AppConfig
-from quant_engine.domain.enums import RiskDecision
+from quant_engine.domain.enums import RiskDecision, Timeframe
 from quant_engine.domain.models import AccountState, Bar, SignalRecord
 from quant_engine.oms.position_sm import PositionManager
 from quant_engine.oms.reconciliation import ReconciliationEngine
@@ -56,6 +58,7 @@ class LiveTradingEngine:
             notifier=self._notifier,
         )
         self._account = AccountState(equity=Decimal("10000"))
+        self._last_bar_open: dict[str, int] = {}
 
     def warmup(self, symbol: str, historical_5m_bars: list[Bar]) -> None:
         """Warm up 1H/5m indicators and KeyZones without placing orders."""
@@ -66,6 +69,7 @@ class LiveTradingEngine:
             if h1 is not None:
                 ctx.on_1h_bar(h1)
             ctx.on_5m_bar(bar)
+            self._last_bar_open[symbol] = max(self._last_bar_open.get(symbol, 0), bar.ts_open)
 
     async def on_reconnect(self, reason: str) -> None:
         """Run startup/reconnect reconciliation and refresh account equity."""
@@ -85,9 +89,12 @@ class LiveTradingEngine:
         )
 
     async def on_5m_bar(self, bar: Bar) -> None:
-        """Process one closed 5m bar from WS feed."""
+        """Process one closed 5m bar from WS feed or REST fallback (deduplicated)."""
         if bar.symbol not in self._instruments:
             return
+        if bar.ts_open <= self._last_bar_open.get(bar.symbol, 0):
+            return
+        self._last_bar_open[bar.symbol] = bar.ts_open
 
         bar_day = datetime.fromtimestamp(bar.ts_close / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
         if bar_day != self._account.current_day_utc:
@@ -112,7 +119,8 @@ class LiveTradingEngine:
         bar_time_utc = datetime.fromtimestamp(bar.ts_close / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         print(
             f"[BAR] {bar_time_utc} {bar.symbol} close={bar.close} "
-            f"regime={ctx.regime.value} active_pos={len(self._oms.active_positions())}"
+            f"regime={ctx.regime.value} active_pos={len(self._oms.active_positions())}",
+            flush=True,
         )
 
         # Pause new entries while reconciliation lock is held
@@ -174,13 +182,49 @@ class LiveTradingEngine:
             else:
                 print(
                     f"[REJECT] {bar_time_utc} {plan.symbol} {plan.scenario_tag} "
-                    f"reason={evaluation.reject_reason}"
+                    f"reason={evaluation.reject_reason}",
+                    flush=True,
                 )
 
+    async def _rest_kline_fallback_loop(self) -> None:
+        """Poll Binance REST 5m klines shortly after each 5m close in case WS stalls."""
+        fetcher = BinanceHistoryFetcher(self._cfg.proxy, self._cfg.binance)
+        m5_ms = Timeframe.M5.interval_ms
+        while True:
+            try:
+                now_ms = int(time.time() * 1000)
+                next_close_ms = ((now_ms // m5_ms) + 1) * m5_ms
+                sleep_s = max(1.0, (next_close_ms - now_ms) / 1000.0 + 3.0)
+                await asyncio.sleep(sleep_s)
+
+                poll_end = int(time.time() * 1000)
+                poll_start = poll_end - 2 * m5_ms
+                for sym in self._instruments:
+                    bars = await asyncio.to_thread(
+                        fetcher.fetch_klines, sym, poll_start, poll_end, Timeframe.M5
+                    )
+                    for bar in bars:
+                        if bar.ts_close <= poll_end:
+                            await self.on_5m_bar(bar)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                print(f"[REST-POLL] 兜底拉取异常 ({type(exc).__name__}: {exc})", flush=True)
+                await asyncio.sleep(5.0)
+
     async def run_forever(self) -> None:
+        mode = "DRY-RUN" if self._dry_run else ("DEMO" if self._cfg.binance.use_demo else "MAINNET")
+        symbols_str = ",".join(self._instruments.keys())
+        print(
+            f"[LIVE] 启动实时引擎: mode={mode} symbols={symbols_str} (含 5m REST 收盘兜底轮询)",
+            flush=True,
+        )
         feed = BinanceMainnetWSFeed(
             symbols=list(self._instruments.keys()),
             binance_config=self._cfg.binance,
             proxy_config=self._cfg.proxy,
         )
-        await feed.run(on_bar=self.on_5m_bar, on_reconnect=self.on_reconnect)
+        await asyncio.gather(
+            feed.run(on_bar=self.on_5m_bar, on_reconnect=self.on_reconnect),
+            self._rest_kline_fallback_loop(),
+        )
