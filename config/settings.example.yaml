@@ -1,0 +1,35 @@
+proxy:
+  enabled: false
+  http_proxy: "http://127.0.0.1:7890"
+  socks5_proxy: "socks5://127.0.0.1:7891"
+  ws_proxy: "http://127.0.0.1:7890"
+  timeout_seconds: 15.0
+
+storage:
+  sqlite_path: "data/quant_engine.db"
+  parquet_dir: "data/parquet"
+
+risk:
+  risk_per_trade_pct: "0.01"          # 1.0% per trade
+  max_portfolio_risk_pct: "0.025"     # 2.5% total open risk
+  max_correlated_risk_pct: "0.018"    # 1.8% same-direction BTC+ETH cap
+  max_positions_per_symbol: 1
+  allow_hedge: false
+  min_stop_loss_pct: "0.004"          # 0.4% min SL distance (fee protection)
+  min_rr_ratio: "1.5"                 # minimum 1.5R space to opposing 1H zone
+  daily_loss_limit_pct: "0.03"        # -3% daily circuit breaker
+  max_consecutive_losses: 5
+  max_leverage: "5"
+  max_signal_staleness_ms: 10000
+
+symbols:
+  - symbol: "BTCUSDT"
+    tick_size: "0.1"
+    step_size: "0.001"
+    min_notional: "5"
+    correlation_group: "CRYPTO_MAJOR"
+  - symbol: "ETHUSDT"
+    tick_size: "0.01"
+    step_size: "0.001"
+    min_notional: "5"
+    correlation_group: "CRYPTO_MAJOR"
