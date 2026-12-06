@@ -125,8 +125,11 @@ class BinanceMainnetWSFeed:
                 if self._stop_event.is_set():
                     break
                 if zero_frame_timeouts >= 1:
-                    await asyncio.sleep(300.0)
-                else:
-                    print(f"[WS] 连接异常 ({type(exc).__name__}: {exc})，{backoff:.0f}s 后重连...", flush=True)
-                    await asyncio.sleep(backoff)
-                    backoff = min(backoff * 2.0, 30.0)
+                    print(
+                        f"[WS] 合约 WS 重试失败 ({type(exc).__name__})，本会话已停用 WS 重试，继续使用 REST 5m 轮询。",
+                        flush=True,
+                    )
+                    break
+                print(f"[WS] 连接异常 ({type(exc).__name__}: {exc})，{backoff:.0f}s 后重连...", flush=True)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2.0, 30.0)
