@@ -72,7 +72,7 @@ class BinanceMainnetWSFeed:
 
         while not self._stop_event.is_set():
             try:
-                if zero_frame_timeouts < 2:
+                if zero_frame_timeouts == 0:
                     print(f"[WS] 正在连接主网行情流: {url}", flush=True)
                 async with websockets.connect(
                     url,
@@ -99,7 +99,7 @@ class BinanceMainnetWSFeed:
                                 zero_frame_timeouts += 1
                                 if zero_frame_timeouts == 1:
                                     print(
-                                        f"[WS] {self._binance.ws_heartbeat_timeout_s:.0f}s 未收到 WS 推送，已由 REST 5m 轮询接管行情，后台静默重试 WS...",
+                                        f"[WS] {self._binance.ws_heartbeat_timeout_s:.0f}s 未收到 WS 推送，已切换由 REST 5m 轮询稳定接管（每 5 分钟静默探测 WS 恢复）",
                                         flush=True,
                                     )
                             else:
@@ -117,13 +117,16 @@ class BinanceMainnetWSFeed:
                         bar = self.parse_kline_message(payload)
                         if bar is not None:
                             await on_bar(bar)
-                if zero_frame_timeouts >= 2 and not self._stop_event.is_set():
+                if zero_frame_timeouts >= 1 and not self._stop_event.is_set():
                     await asyncio.sleep(300.0)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
                 if self._stop_event.is_set():
                     break
-                print(f"[WS] 连接异常 ({type(exc).__name__}: {exc})，{backoff:.0f}s 后重连...", flush=True)
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2.0, 30.0)
+                if zero_frame_timeouts >= 1:
+                    await asyncio.sleep(300.0)
+                else:
+                    print(f"[WS] 连接异常 ({type(exc).__name__}: {exc})，{backoff:.0f}s 后重连...", flush=True)
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2.0, 30.0)
