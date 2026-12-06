@@ -78,7 +78,10 @@ class BinanceDemoExecutor(ExecutionAdapter):
         headers = {"X-MBX-APIKEY": self._binance.api_key}
         with self._http_factory.create_sync_client(self._base_url) as client:
             resp = client.request(method, path, params=payload, headers=headers)
-            resp.raise_for_status()
+            if resp.is_error:
+                raise RuntimeError(
+                    f"Binance API error {resp.status_code} on {method} {path}: {resp.text}"
+                )
             return resp.json()
 
     def place_order(self, order: OrderSpec) -> str:
