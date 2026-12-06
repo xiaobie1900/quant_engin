@@ -10,7 +10,7 @@
 | 阶段 | 核心目标 | 覆盖市场 / 通道 | 运行环境 |
 | :--- | :--- | :--- | :--- |
 | **Phase 1（MVP 闭环）** | 跑通「主网行情 -> 1H/5m PA 引擎 -> 组合风控 -> 动态开平仓 -> 启动/重连对账 -> 全链路落盘」与历史回测验证 | 币安 U 本位永续合约（主网只读行情 + 本地仿真 / 合约 Demo API） | 本地 Windows 笔记本（带 HTTP/SOCKS5 代理） |
-| **Phase 2（增强与复盘）** | 接入 TradingView Webhook 双信号源；用 TypeScript + `lightweight-charts` 搭建可视化复盘面板；接入飞书/TG 告警与远程控制 | 同上 + TradingView Webhook | 轻量海外 VPS（Docker 7×24） + 本地 TS 复盘 |
+| **Phase 2（增强与复盘）** | 接入 TradingView Webhook 双信号源；搭建主流本地可视化复盘面板（FastAPI + React/Vite + `TradingView lightweight-charts`，或轻量 Streamlit）；接入飞书/TG 告警与远程控制 | 同上 + TradingView Webhook | 轻量海外 VPS（Docker 7×24） + 本地复盘 |
 | **Phase 3（工业级多市场）** | 核心策略与风控模块迁移至 **NautilusTrader**；接入宏观财经日历/突发快讯风控；扩展美股与未来 A 股 | 币安 + **IBKR（美国主体）** / 复星 OpenAPI + 预留 A 股（MiniQMT） | 海外 VPS / 多节点部署 |
 
 ---
@@ -51,7 +51,7 @@ flowchart TB
     subgraph Storage["可观测性与落盘层"]
         DB["SQLite / DuckDB (全链路 5 张核心表)"]
         PQ["Parquet (历史大批量 K 线回测库)"]
-        UI["未来: TS + lightweight-charts 复盘面板"]
+        UI["未来: 主流本地复盘面板 (FastAPI + React + lightweight-charts)"]
         NOTIFY["飞书 / Telegram 告警"]
     end
 
@@ -230,9 +230,9 @@ sequenceDiagram
 
 ---
 
-## 9. 全链路落盘设计（服务审计 + 未来 TS 可视化复盘）
+## 9. 全链路落盘设计（服务审计 + 本地可视化复盘）
 
-采用 **Parquet（历史大批量 5m/1H 回测 K 线）+ SQLite（运行期单文件业务库）** 混合存储，Python 写入、未来 TypeScript + `lightweight-charts` 直接只读查询：
+采用 **Parquet（历史大批量 5m/1H 回测 K 线）+ SQLite（运行期单文件业务库）** 混合存储，由 Python 引擎统一写入、后续本地复盘面板（主流 `FastAPI` + `React/Vite` + `TradingView lightweight-charts`）只读查询：
 
 | 表名 | 粒度 | 核心字段与设计目的 |
 | :--- | :--- | :--- |
@@ -249,4 +249,4 @@ sequenceDiagram
 1. **Milestone 0 — 工程骨架与数据基建**：项目分层目录、强类型配置（含 `ProxyConfig`）、SQLite/Parquet 存储层、币安主网历史 5m K 线拉取器与单源 1H 合成器。
 2. **Milestone 1 — PA 核心引擎与回测验证**：实现 `KeyZone Registry`、4 态 `MarketRegime`、首批 3 类 PA 场景插件、`PortfolioRiskGate`、持仓状态机与含真实费率/滑点的回测引擎，用 BTC/ETH 历史数据跑出分场景报告。
 3. **Milestone 2 — 币安合约模拟盘实盘闭环**：接入币安主网 WS 实时流、合约模拟盘执行器（原生条件 SL/TP 与追踪改单）、心跳监控与 **启动/重连自动对账引擎**、可选飞书/TG 通知。
-4. **Milestone 3 — 扩展阶段**：挂载 TV Webhook 路由、用 TS + `lightweight-charts` 搭建本地复盘面板，以及按验证成熟的策略向 **NautilusTrader + IBKR 美股** 平滑迁移。
+4. **Milestone 3 — 扩展阶段**：挂载 TV Webhook 路由、搭建主流本地复盘面板（`FastAPI + React/Vite + TradingView lightweight-charts`），以及按验证成熟的策略向 **NautilusTrader + IBKR 美股** 平滑迁移。
