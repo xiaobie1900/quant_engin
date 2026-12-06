@@ -209,13 +209,14 @@ class HTFContextEngine:
         for z in self.session_provider.on_1h_bar(bar, atr):
             self.registry.add_or_merge(z)
 
-        if ema is not None:
-            if bar.close > ema:
-                self.trend_side = Side.LONG
-            elif bar.close < ema:
-                self.trend_side = Side.SHORT
-            else:
+        if ema is not None and atr is not None and atr > ZERO:
+            dist_from_ema = abs(bar.close - ema)
+            if dist_from_ema < atr * Decimal("0.35"):
                 self.trend_side = None
+            elif bar.close > ema:
+                self.trend_side = Side.LONG
+            else:
+                self.trend_side = Side.SHORT
 
     def on_5m_bar(self, bar: Bar) -> MarketRegime:
         self.m5_bars.append(bar)
@@ -239,12 +240,19 @@ class HTFContextEngine:
         if span < atr5 * Decimal("2.0") and doji_count >= 3:
             return MarketRegime.BARBWIRE_NO_TRADE
 
-        # Strong breakout / Always-In: last 2 bars have large bodies closing near extremes
+        # Strong breakout / Always-In: last 2 bars break out of prior 8-bar range with strong closes
         b1, b2 = recent[-2], recent[-1]
         strong_b2 = b2.body > atr5 * Decimal("1.1") and b2.range > ZERO and (b2.body / b2.range) > Decimal("0.6")
         same_dir = (b1.is_bullish and b2.is_bullish) or (b1.is_bearish and b2.is_bearish)
         if strong_b2 and same_dir and avg_body > atr5 * Decimal("0.6"):
-            return MarketRegime.BREAKOUT_AIL
+            if len(self.m5_bars) >= 10:
+                prior = list(self.m5_bars)[-10:-2]
+                prior_high = max(b.high for b in prior)
+                prior_low = min(b.low for b in prior)
+                if (b2.is_bullish and b2.close > prior_high) or (b2.is_bearish and b2.close < prior_low):
+                    return MarketRegime.BREAKOUT_AIL
+            else:
+                return MarketRegime.BREAKOUT_AIL
 
         if self.trend_side is not None:
             return MarketRegime.TREND_PULLBACK

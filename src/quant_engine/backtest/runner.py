@@ -1,7 +1,9 @@
 """Event-driven 5m backtest runner producing per-scenario expectancy and MFE/MAE reports."""
 
 import json
+from collections import Counter
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from quant_engine.adapters.paper_executor import FeeSlippageModel, PaperExecutor
@@ -47,6 +49,7 @@ class BacktestReport:
     ending_equity: Decimal
     trades: list[TradeRecord]
     by_scenario: dict[str, ScenarioStats]
+    reject_reasons: dict[str, int]
 
 
 class BacktestRunner:
@@ -80,6 +83,7 @@ class BacktestRunner:
         total_signals = 0
         approved_signals = 0
         rejected_signals = 0
+        reject_counter: Counter[str] = Counter()
         closed_trades: list[TradeRecord] = []
 
         def _dispatch_order(order: OrderSpec, ref_price: Decimal) -> None:
@@ -109,6 +113,13 @@ class BacktestRunner:
                     self._store.save_trade(trade)
 
         for bar in bars_5m:
+            bar_day = datetime.fromtimestamp(bar.ts_close / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+            if bar_day != account.current_day_utc:
+                account.current_day_utc = bar_day
+                account.daily_realized_pnl = ZERO
+                account.daily_halted = False
+                account.consecutive_losses = 0
+
             if self._store is not None:
                 self._store.save_bar(bar)
 
@@ -171,6 +182,7 @@ class BacktestRunner:
                     _dispatch_order(entry_order, bar.close)
                 else:
                     rejected_signals += 1
+                    reject_counter[evaluation.reject_reason] += 1
 
         return BacktestReport(
             total_bars=len(bars_5m),
@@ -180,6 +192,7 @@ class BacktestRunner:
             ending_equity=account.equity,
             trades=closed_trades,
             by_scenario=self._aggregate_by_scenario(closed_trades),
+            reject_reasons=dict(reject_counter),
         )
 
     def run_is_oos_split(

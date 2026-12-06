@@ -37,15 +37,19 @@ class BreakoutAILScenario(ScenarioPlugin):
         if atr5 is None or atr5 <= Decimal("0"):
             return None
 
-        prev = list(ctx.m5_bars)[-2]
+        bars_list = list(ctx.m5_bars)
+        prev = bars_list[-2]
+        swing_window = bars_list[-3:]
         if bar.is_bullish and prev.is_bullish:
             side = Side.LONG
-            sl_raw = min(prev.low, bar.low) - atr5 * Decimal("0.2")
+            struct_sl = min(b.low for b in swing_window) - atr5 * Decimal("0.3")
+            sl_raw = min(struct_sl, bar.close - atr5 * Decimal("1.5"))
             risk = bar.close - sl_raw
             tp_raw = bar.close + risk * Decimal("2.0")
         elif bar.is_bearish and prev.is_bearish:
             side = Side.SHORT
-            sl_raw = max(prev.high, bar.high) + atr5 * Decimal("0.2")
+            struct_sl = max(b.high for b in swing_window) + atr5 * Decimal("0.3")
+            sl_raw = max(struct_sl, bar.close + atr5 * Decimal("1.5"))
             risk = sl_raw - bar.close
             tp_raw = bar.close - risk * Decimal("2.0")
         else:
@@ -70,7 +74,7 @@ class BreakoutAILScenario(ScenarioPlugin):
             exit_policy=ExitPolicySpec(
                 exit_mode=ExitMode.TARGET_THEN_TRAIL,
                 take_profit_price=tp_price,
-                trail_trigger_r=Decimal("1.5"),
+                trail_trigger_r=Decimal("1.0"),
                 partial_close_pct=Decimal("0.5"),
             ),
             regime=ctx.regime,

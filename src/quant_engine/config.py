@@ -38,7 +38,7 @@ class RiskConfig(BaseModel):
     max_correlated_risk_pct: Decimal = Decimal("0.018")
     max_positions_per_symbol: int = 1
     allow_hedge: bool = False
-    min_stop_loss_pct: Decimal = Decimal("0.004")
+    min_stop_loss_pct: Decimal = Decimal("0.0025")
     min_rr_ratio: Decimal = Decimal("1.5")
     daily_loss_limit_pct: Decimal = Decimal("0.03")
     max_consecutive_losses: int = 5

@@ -38,7 +38,9 @@ class TrendPullbackScenario(ScenarioPlugin):
         if ema5 is None or atr5 is None or atr5 <= Decimal("0") or len(ctx.m5_bars) < 3:
             return None
 
-        prev = list(ctx.m5_bars)[-2]
+        bars_list = list(ctx.m5_bars)
+        prev = bars_list[-2]
+        swing_window = bars_list[-4:]
         tick = instrument.tick_size
 
         if ctx.trend_side is Side.LONG:
@@ -47,7 +49,8 @@ class TrendPullbackScenario(ScenarioPlugin):
             if not (near_ema and reversal_bar):
                 return None
             entry_price = round_price_tick(bar.high + tick, tick)
-            sl_price = round_price_tick(min(bar.low, prev.low) - tick, tick)
+            struct_sl = min(b.low for b in swing_window) - atr5 * Decimal("0.2")
+            sl_price = round_price_tick(min(struct_sl, entry_price - atr5 * Decimal("1.2")), tick)
             cancel_price = sl_price
             risk = entry_price - sl_price
             tp_price = round_price_tick(entry_price + risk * Decimal("2.0"), tick)
@@ -58,7 +61,8 @@ class TrendPullbackScenario(ScenarioPlugin):
             if not (near_ema and reversal_bar):
                 return None
             entry_price = round_price_tick(bar.low - tick, tick)
-            sl_price = round_price_tick(max(bar.high, prev.high) + tick, tick)
+            struct_sl = max(b.high for b in swing_window) + atr5 * Decimal("0.2")
+            sl_price = round_price_tick(max(struct_sl, entry_price + atr5 * Decimal("1.2")), tick)
             cancel_price = sl_price
             risk = sl_price - entry_price
             tp_price = round_price_tick(entry_price - risk * Decimal("2.0"), tick)
@@ -84,7 +88,7 @@ class TrendPullbackScenario(ScenarioPlugin):
             exit_policy=ExitPolicySpec(
                 exit_mode=ExitMode.TARGET_THEN_TRAIL,
                 take_profit_price=tp_price,
-                trail_trigger_r=Decimal("1.5"),
+                trail_trigger_r=Decimal("1.0"),
                 partial_close_pct=Decimal("0.5"),
             ),
             regime=ctx.regime,

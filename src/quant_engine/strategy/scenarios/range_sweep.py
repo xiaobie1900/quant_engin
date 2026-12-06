@@ -45,11 +45,11 @@ class RangeSweepScenario(ScenarioPlugin):
                 # Swept below support low and closed back inside/above zone
                 if bar.low < zone.low and bar.close >= zone.low and bar.is_bullish:
                     entry_price = round_price_tick(bar.high + tick, tick)
-                    sl_price = round_price_tick(bar.low - tick, tick)
+                    sl_price = round_price_tick(min(bar.low - tick, entry_price - atr5 * Decimal("1.2")), tick)
                     risk = entry_price - sl_price
                     if risk <= Decimal("0"):
                         continue
-                    tp_price = round_price_tick(entry_price + risk * Decimal("2.0"), tick)
+                    tp_price = round_price_tick(entry_price + risk * Decimal("1.8"), tick)
                     return TradePlan(
                         signal_id=f"{self.name}_{bar.symbol}_{bar.ts_close}",
                         symbol=bar.symbol,
@@ -74,11 +74,11 @@ class RangeSweepScenario(ScenarioPlugin):
             elif zone.role in (ZoneRole.RESISTANCE, ZoneRole.FLIPPED_RESISTANCE):
                 if bar.high > zone.high and bar.close <= zone.high and bar.is_bearish:
                     entry_price = round_price_tick(bar.low - tick, tick)
-                    sl_price = round_price_tick(bar.high + tick, tick)
+                    sl_price = round_price_tick(max(bar.high + tick, entry_price + atr5 * Decimal("1.2")), tick)
                     risk = sl_price - entry_price
                     if risk <= Decimal("0"):
                         continue
-                    tp_price = round_price_tick(entry_price - risk * Decimal("2.0"), tick)
+                    tp_price = round_price_tick(entry_price - risk * Decimal("1.8"), tick)
                     return TradePlan(
                         signal_id=f"{self.name}_{bar.symbol}_{bar.ts_close}",
                         symbol=bar.symbol,
