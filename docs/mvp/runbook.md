@@ -1,97 +1,111 @@
-# Quant Engine — 运行指南与原理解析（Runbook）
+# Quant Engine — 运行命令与配置说明
 
-本文档说明如何在本地 Windows 环境运行 **历史回测** 与 **币安 U 本位合约模拟盘**，以及它们背后的运行原理。
-
----
-
-## 1. 环境与代理准备
-
-1. **虚拟环境**：项目依赖已安装在 `.venv` 中，所有命令均通过 `.\.venv\Scripts\python.exe` 执行。
-2. **地区与网络代理**：
-   - 币安合约接口（`fapi.binance.com`）需使用 **日本 / 台湾 / 韩国** 等非受限地区节点（美国、新加坡、香港等会返回 HTTP `451`）。
-   - 如果系统已开启全局/环境变量代理（`HTTP_PROXY` / `HTTPS_PROXY`），`httpx` 会自动走该代理；如需在配置中显式指定代理，可在 `.env` 中设置：
-     ```env
-     QE_PROXY__ENABLED=true
-     QE_PROXY__HTTP_PROXY=http://127.0.0.1:7897
-     QE_PROXY__WS_PROXY=http://127.0.0.1:7897
-     ```
+本文档提供 **环境配置**、**历史回测** 与 **币安合约模拟盘** 的常用命令、参数说明及配置项参考。所有命令均在项目根目录下使用 `.venv` 执行。
 
 ---
 
-## 2. 如何运行历史回测（`scripts/run_backtest.py`）
+## 1. 环境与配置文件
+
+### 1.1 环境变量（`.env`）
+复制 [.env.example](file:///e:/Files/quant/quant_engine/.env.example) 为 `.env`，按需填写：
+
+| 变量名 | 必填 | 默认值 | 说明 |
+| :--- | :---: | :--- | :--- |
+| `QE_PROXY__ENABLED` | 否 | `false` | 是否显式启用代理（若系统已配全局 `HTTP_PROXY` 可保持 `false`） |
+| `QE_PROXY__HTTP_PROXY` | 否 | `http://127.0.0.1:7890` | HTTP 代理地址 |
+| `QE_PROXY__SOCKS5_PROXY` | 否 | `socks5://127.0.0.1:7891` | SOCKS5 代理地址（优先于 `HTTP_PROXY`） |
+| `QE_PROXY__WS_PROXY` | 否 | `http://127.0.0.1:7890` | WebSocket 代理地址 |
+| `QE_BINANCE__API_KEY` | 模拟盘必填 | 空 | 币安合约模拟盘（`demo-fapi.binance.com`）API Key |
+| `QE_BINANCE__API_SECRET` | 模拟盘必填 | 空 | 币安合约模拟盘 Secret Key |
+| `QE_BINANCE__USE_DEMO` | 否 | `true` | `true` 走模拟盘，`false` 走主网 |
+| `QE_NOTIFIER__FEISHU_WEBHOOK_URL` | 否 | 空 | 飞书机器人 Webhook 地址 |
+| `QE_NOTIFIER__TELEGRAM_BOT_TOKEN` | 否 | 空 | Telegram Bot Token |
+| `QE_NOTIFIER__TELEGRAM_CHAT_ID` | 否 | 空 | Telegram 接收消息的 Chat ID |
+
+> [!NOTE]
+> 币安合约接口（`fapi.binance.com` / `demo-fapi.binance.com`）需使用 **台湾 / 日本 / 韩国** 等非受限地区节点。
+
+### 1.2 策略与风控配置（`config/settings.example.yaml`）
+核心配置位于 [settings.example.yaml](file:///e:/Files/quant/quant_engine/config/settings.example.yaml)：
+
+- **`storage`**：
+  - `sqlite_path`：运行期业务库路径（默认 `data/quant_engine.db`）
+  - `parquet_dir`：历史 5m K 线缓存目录（默认 `data/parquet`）
+- **`risk`**：
+  - `risk_per_trade_pct`：单笔止损风险占权益比例（默认 `0.01`，即 `1%`）
+  - `max_portfolio_risk_pct`：全账户总在途风险上限（默认 `0.025`，即 `2.5%`）
+  - `max_correlated_risk_pct`：同向高相关性分组风险上限（默认 `0.018`，即 `1.8%`）
+  - `max_positions_per_symbol`：单币种最大同时持仓数（默认 `1`）
+  - `allow_hedge`：是否允许同币种多空对冲（默认 `false`）
+  - `min_stop_loss_pct`：最小止损幅度保护（默认 `0.0025`，即 `0.25%`）
+  - `min_rr_ratio`：距最近反向 1H 关键带的最小盈亏比要求（默认 `1.5`）
+  - `daily_loss_limit_pct`：单日最大亏损熔断阈值（默认 `0.03`，即 `-3%`）
+  - `max_consecutive_losses`：连续亏损熔断笔数（默认 `5`）
+  - `max_leverage`：单笔最大名义杠杆（默认 `5`）
+  - `max_signal_staleness_ms`：外部信号最大允许延迟毫秒数（默认 `10000`）
+- **`symbols`**：配置交易对的 `symbol`、`tick_size`、`step_size`、`min_notional`、`correlation_group`。
+
+---
+
+## 2. 历史回测（`scripts/run_backtest.py`）
 
 ### 2.1 常用命令
 
-- **默认离线回测（秒跑，直接读本地 Parquet 缓存，不发网络请求）**：
-  ```powershell
-  .\.venv\Scripts\python.exe scripts/run_backtest.py
-  ```
-- **只跑单个币种**：
-  ```powershell
-  .\.venv\Scripts\python.exe scripts/run_backtest.py --symbols BTCUSDT
-  ```
-- **增量更新最新 K 线后再回测（从缓存最后一根往后补齐）**：
-  ```powershell
-  .\.venv\Scripts\python.exe scripts/run_backtest.py --update
-  ```
-- **全量重新拉取最近 N 天数据并覆盖缓存（例如 90 天）**：
-  ```powershell
-  .\.venv\Scripts\python.exe scripts/run_backtest.py --refresh --days 90
-  ```
+```powershell
+# 1. 默认离线回测（直接读取 data/parquet/ 本地缓存，不请求网络）
+.\.venv\Scripts\python.exe scripts/run_backtest.py
 
-### 2.2 回测是如何跑起来的？（底层原理）
+# 2. 只回测指定币种
+.\.venv\Scripts\python.exe scripts/run_backtest.py --symbols BTCUSDT
 
-执行 `scripts/run_backtest.py` 时，系统严格按 **单线程事件驱动** 逐根回放历史 `5m` K 线（代码位于 [runner.py](file:///e:/Files/quant/quant_engine/src/quant_engine/backtest/runner.py)）：
+# 3. 从本地最后一根 K 线增量补齐最新数据后回测
+.\.venv\Scripts\python.exe scripts/run_backtest.py --update
 
-1. **数据加载与缓存**：优先从 `data/parquet/<SYMBOL>_5m.parquet` 读取历史 `Bar`（仅在无缓存或传入 `--update` / `--refresh` 时通过 `BinanceHistoryFetcher` 请求币安 `/fapi/v1/klines`）。
-2. **撮合先行（防偷看）**：每推进一根 `5m` K 线，[PaperExecutor](file:///e:/Files/quant/quant_engine/src/quant_engine/adapters/paper_executor.py) 先用该 K 线的高低开收撮合上一周期挂出的 `STOP_MARKET` / `LIMIT` 挂单；若同一根 K 线内止损与止盈都有可能触及，**强制优先触发止损**（保守撮合），并计入双边手续费（Maker `0.02%` / Taker `0.05%`）与 `2 bps` 滑点。
-3. **仓位状态机更新**：[PositionManager](file:///e:/Files/quant/quant_engine/src/quant_engine/oms/position_sm.py) 检查挂单 `TTL` 是否超时、更新持仓期间 `MFE_R` / `MAE_R`、判断是否触发 `TargetThenTrail`（保本/追踪止损）、`PremiseInvalidation` 或 `TimeStop`。
-4. **单源多周期合成**：[SingleSourceResampler](file:///e:/Files/quant/quant_engine/src/quant_engine/strategy/resampler.py) 仅在整点最后一根 `5m` K 线（`xx:55`）收盘时才吐出已闭合的 `1H` K 线，绝不使用未收盘 `1H` 高低点（杜绝未来函数）。
-5. **策略评估与 6 道风控**：[HTFContextEngine](file:///e:/Files/quant/quant_engine/src/quant_engine/strategy/htf_context.py) 更新 1H 支撑阻力带与 4 态 `MarketRegime`，由 3 个 PA 插件产出 `TradePlan`，再经 [PortfolioRiskGate](file:///e:/Files/quant/quant_engine/src/quant_engine/risk/portfolio_gate.py) 进行 6 道硬性检查与以损定仓后才生成委托。
-6. **70% / 30% 样本内外切分**：前 `70%` K 线作为样本内（IS），后 `30%` 作为样本外（OOS），分别输出胜率、期望值 `Exp(R)`、净盈亏、`MaxDD(R)`、`AvgMFE(R)`、`AvgMAE(R)` 以及风控拒单分布。
+# 4. 强制全量重新拉取最近 90 天数据并覆盖缓存
+.\.venv\Scripts\python.exe scripts/run_backtest.py --refresh --days 90
+```
+
+### 2.2 参数说明
+
+| 参数 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `--symbols` | `str[]` | `BTCUSDT ETHUSDT` | 要回测的交易对列表，空格分隔 |
+| `--days` | `int` | `90` | 冷启动或 `--refresh` 时向前回溯的天数 |
+| `--update` | `flag` | `false` | 增量拉取自缓存最后一根 K 线之后的新数据 |
+| `--refresh` | `flag` | `false` | 强制重新拉取全量 `--days` 天数据并覆盖缓存 |
+| `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 
 ---
 
-## 3. 如何跑通币安合约模拟盘下单
+## 3. 币安合约模拟盘下单测试
 
-### 3.1 第一步：申请模拟盘 API Key 并配置 `.env`
-
-1. 登录币安网页版，进入 **合约 -> 模拟交易（Futures Demo Trading）**（对应接口 `https://demo-fapi.binance.com`）。
-2. 在模拟交易页面的 **API 管理** 中生成一对 **API Key** 与 **Secret Key**（勾选期货合约交易权限）。
-3. 在项目根目录复制 `.env.example` 为 `.env`，填入密钥：
-   ```env
-   QE_BINANCE__API_KEY=你的模拟盘API_KEY
-   QE_BINANCE__API_SECRET=你的模拟盘API_SECRET
-   QE_BINANCE__USE_DEMO=true
-   ```
-
-### 3.2 第二步：3 秒验证模拟盘下单/查单/撤单闭环
-
-运行专用冒烟测试脚本 [smoke_demo_order.py](file:///e:/Files/quant/quant_engine/scripts/smoke_demo_order.py)：
+### 3.1 下单/查单/撤单冒烟测试（`scripts/smoke_demo_order.py`）
+验证模拟盘 API 鉴权、账户权益查询、挂安全限价单（现价 50% 处 `0.002 BTC`）与撤单是否正常（无命令行参数，读取 `.env` 与 `config/settings.example.yaml`）：
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/smoke_demo_order.py
 ```
 
-**脚本会依次验证**：
-1. 查询模拟盘账户权益（`/fapi/v2/account`）；
-2. 查询当前持仓（`/fapi/v2/positionRisk`）与活动挂单（`/fapi/v1/openOrders`）；
-3. 拉取最新 `BTCUSDT` 价格，并在**现价 50% 处**挂一笔绝对不会成交的安全 `LIMIT BUY` 测试单（`0.002 BTC`）；
-4. 查询 `openOrders` 确认该挂单已在交易所账本生效；
-5. 自动撤销该测试单，完成全链路闭环验证。
+### 3.2 启动模拟盘实时闭环（`scripts/run_live_demo.py`）
 
-### 3.3 第三步：启动实盘闭环引擎（`scripts/run_live_demo.py`）
+```powershell
+# 1. 只连接主网 5m WS 实时流、不发单（无需 API Key）
+.\.venv\Scripts\python.exe scripts/run_live_demo.py --dry-run
 
-- **先用 `--dry-run` 只听行情不发单（无需 API Key 也可跑）**：
-  ```powershell
-  .\.venv\Scripts\python.exe scripts/run_live_demo.py --dry-run
-  ```
-  系统会先用本地 Parquet 缓存的最近 300 根 `5m` K 线热启动 1H/5m 指标与支撑阻力带，随后通过 WebSocket（`wss://fstream.binance.com/stream`）实时接收币安主网 `5m` 收盘 K 线并打印风控与信号日志。
+# 2. 正式连接模拟盘下单 + 自动对账 + SQLite 落盘
+.\.venv\Scripts\python.exe scripts/run_live_demo.py
+```
 
-- **正式接入模拟盘自动下单与对账**：
-  ```powershell
-  .\.venv\Scripts\python.exe scripts/run_live_demo.py
-  ```
-  **运行原理**：
-  - 每次 WS 连接/断线重连时，[ReconciliationEngine](file:///e:/Files/quant/quant_engine/src/quant_engine/oms/reconciliation.py) 会先锁定新开仓，向 `demo-fapi.binance.com` 查询真实持仓与挂单，自动处理幽灵仓位补止损、断线期间平仓结算、丢失止损单恢复与过期挂单清理；
-  - 每当主网 `5m` K 线收盘，触发 `HTFContext` -> PA 场景 -> `PortfolioRiskGate` -> `BinanceDemoExecutor` 下单并落盘到 `data/quant_engine.db`（SQLite）。
+| 参数 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
+| `--dry-run` | `flag` | `false` | 仅监听行情并输出信号/风控日志，不向交易所下单或撤单 |
+| `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数 |
+
+---
+
+## 4. 运行单元测试
+
+```powershell
+.\.venv\Scripts\pytest.exe -v
+```
