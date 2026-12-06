@@ -23,10 +23,12 @@ def test_binance_demo_hmac_signing_and_order_params() -> None:
         reduce_only=True,
         ts_event=1700000000000,
     )
-    params = BinanceDemoExecutor.build_order_params(sl_order, 1700000000000)
+    params = BinanceDemoExecutor.build_algo_order_params(sl_order, 1700000000000)
+    assert params["algoType"] == "CONDITIONAL"
     assert params["side"] == "SELL"
     assert params["type"] == "STOP_MARKET"
-    assert params["stopPrice"] == "49500.0"
+    assert params["triggerPrice"] == "49500.0"
+    assert params["clientAlgoId"] == "ord_sl_1"
     assert params["reduceOnly"] == "true"
     assert params["workingType"] == "MARK_PRICE"
 

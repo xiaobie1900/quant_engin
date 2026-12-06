@@ -67,6 +67,26 @@ class BinanceDemoExecutor(ExecutionAdapter):
             params["workingType"] = "MARK_PRICE"
         return params
 
+    @staticmethod
+    def build_algo_order_params(order: OrderSpec, timestamp_ms: int) -> dict[str, Any]:
+        """Map STOP_MARKET OrderSpec to Binance /fapi/v1/algoOrder REST parameters."""
+        if order.stop_price is None:
+            raise ValueError("STOP_MARKET order requires stop_price")
+        params: dict[str, Any] = {
+            "algoType": "CONDITIONAL",
+            "symbol": order.symbol,
+            "side": "BUY" if order.side is Side.LONG else "SELL",
+            "type": order.order_type.value,
+            "quantity": str(order.quantity),
+            "triggerPrice": str(order.stop_price),
+            "workingType": "MARK_PRICE",
+            "clientAlgoId": order.client_order_id,
+            "timestamp": timestamp_ms,
+        }
+        if order.reduce_only:
+            params["reduceOnly"] = "true"
+        return params
+
     def _signed_request(self, method: str, path: str, params: dict[str, Any] | None = None) -> Any:
         if not self._binance.api_key or not self._binance.api_secret:
             raise RuntimeError("Binance API key/secret must be configured for signed requests")
@@ -85,16 +105,28 @@ class BinanceDemoExecutor(ExecutionAdapter):
             return resp.json()
 
     def place_order(self, order: OrderSpec) -> str:
-        params = self.build_order_params(order, int(time.time() * 1000))
+        now_ms = int(time.time() * 1000)
+        if order.order_type is OrderType.STOP_MARKET:
+            params = self.build_algo_order_params(order, now_ms)
+            data = self._signed_request("POST", "/fapi/v1/algoOrder", params)
+            return str(data.get("algoId", ""))
+        params = self.build_order_params(order, now_ms)
         data = self._signed_request("POST", "/fapi/v1/order", params)
         return str(data.get("orderId", ""))
 
     def cancel_order(self, symbol: str, client_order_id: str) -> None:
-        self._signed_request(
-            "DELETE",
-            "/fapi/v1/order",
-            {"symbol": symbol, "origClientOrderId": client_order_id},
-        )
+        try:
+            self._signed_request(
+                "DELETE",
+                "/fapi/v1/order",
+                {"symbol": symbol, "origClientOrderId": client_order_id},
+            )
+        except RuntimeError:
+            self._signed_request(
+                "DELETE",
+                "/fapi/v1/algoOrder",
+                {"symbol": symbol, "clientAlgoId": client_order_id},
+            )
 
     def get_positions(self) -> list[ExchangePosition]:
         rows = self._signed_request("GET", "/fapi/v2/positionRisk")
@@ -141,6 +173,32 @@ class BinanceDemoExecutor(ExecutionAdapter):
                     update_time_ms=int(row.get("updateTime", 0)),
                 )
             )
+        try:
+            algo_rows = self._signed_request("GET", "/fapi/v1/openAlgoOrders", params)
+            for row in algo_rows:
+                raw_type = str(row.get("orderType", row.get("type", "STOP_MARKET")))
+                try:
+                    order_type = OrderType(raw_type)
+                except ValueError:
+                    order_type = OrderType.STOP_MARKET
+                raw_trigger = Decimal(str(row.get("triggerPrice", row.get("stopPrice", "0"))))
+                result.append(
+                    ExchangeOrder(
+                        symbol=str(row["symbol"]),
+                        client_order_id=str(row.get("clientAlgoId", "")),
+                        exchange_order_id=str(row.get("algoId", "")),
+                        side=Side.LONG if str(row.get("side")) == "BUY" else Side.SHORT,
+                        order_type=order_type,
+                        quantity=Decimal(str(row.get("quantity", "0"))),
+                        price=None,
+                        stop_price=raw_trigger if raw_trigger > ZERO else None,
+                        reduce_only=bool(row.get("reduceOnly", False)),
+                        status=str(row.get("algoStatus", "NEW")),
+                        update_time_ms=int(row.get("updateTime", row.get("createTime", 0))),
+                    )
+                )
+        except Exception:
+            pass
         return result
 
     def get_user_trades(self, symbol: str, start_time_ms: int | None = None) -> list[ExchangeTrade]:
