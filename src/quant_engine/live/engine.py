@@ -227,8 +227,9 @@ class LiveTradingEngine:
     async def run_forever(self) -> None:
         mode = "DRY-RUN" if self._dry_run else ("DEMO" if self._cfg.binance.use_demo else "MAINNET")
         symbols_str = ",".join(self._instruments.keys())
+        started_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
         print(
-            f"[LIVE] 启动实时引擎: mode={mode} symbols={symbols_str} (含 5m REST 收盘兜底轮询)",
+            f"[LIVE] {started_at} 启动实时引擎: mode={mode} symbols={symbols_str} (含 5m REST 收盘兜底轮询)",
             flush=True,
         )
         feed = BinanceMainnetWSFeed(
