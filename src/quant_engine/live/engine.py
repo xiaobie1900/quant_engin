@@ -109,6 +109,11 @@ class LiveTradingEngine:
                 self._store.save_bar(h1_bar)
 
         ctx.on_5m_bar(bar)
+        bar_time_utc = datetime.fromtimestamp(bar.ts_close / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        print(
+            f"[BAR] {bar_time_utc} {bar.symbol} close={bar.close} "
+            f"regime={ctx.regime.value} active_pos={len(self._oms.active_positions())}"
+        )
 
         # Pause new entries while reconciliation lock is held
         if self._reconciler.is_reconciling:
@@ -165,6 +170,11 @@ class LiveTradingEngine:
                 self._notifier.send(
                     f"新信号执行 ({'DRY-RUN' if self._dry_run else 'DEMO'})",
                     f"{plan.symbol} {plan.side.value} {plan.scenario_tag} qty={evaluation.approved_quantity} entry={plan.entry_spec.entry_price} sl={plan.initial_stop_loss}",
+                )
+            else:
+                print(
+                    f"[REJECT] {bar_time_utc} {plan.symbol} {plan.scenario_tag} "
+                    f"reason={evaluation.reject_reason}"
                 )
 
     async def run_forever(self) -> None:
