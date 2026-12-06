@@ -1,0 +1,164 @@
+"""Binance USDS-M Futures Demo REST ExecutionAdapter with HMAC-SHA256 signing and ProxyConfig."""
+
+import hashlib
+import hmac
+import time
+from decimal import Decimal
+from typing import Any
+from urllib.parse import urlencode
+
+from quant_engine.adapters.execution_base import (
+    ExchangeOrder,
+    ExchangePosition,
+    ExchangeTrade,
+    ExecutionAdapter,
+)
+from quant_engine.adapters.network import HttpClientFactory
+from quant_engine.config import BinanceConfig, ProxyConfig
+from quant_engine.domain.enums import OrderType, Side
+from quant_engine.domain.models import OrderSpec
+
+ZERO = Decimal("0")
+
+
+class BinanceDemoExecutor(ExecutionAdapter):
+    """Executes orders and queries ledger state on Binance USDS-M Futures Demo API."""
+
+    def __init__(
+        self,
+        binance_config: BinanceConfig,
+        proxy_config: ProxyConfig | None = None,
+    ) -> None:
+        self._binance = binance_config
+        self._proxy = proxy_config or ProxyConfig()
+        self._http_factory = HttpClientFactory(self._proxy)
+        self._base_url = (
+            binance_config.demo_fapi_url if binance_config.use_demo else binance_config.mainnet_fapi_url
+        )
+
+    @staticmethod
+    def sign_params(params: dict[str, Any], api_secret: str) -> str:
+        """Generate Binance HMAC-SHA256 query signature."""
+        query = urlencode(params)
+        return hmac.new(api_secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def build_order_params(order: OrderSpec, timestamp_ms: int) -> dict[str, Any]:
+        """Map domain OrderSpec to Binance /fapi/v1/order REST parameters."""
+        params: dict[str, Any] = {
+            "symbol": order.symbol,
+            "side": "BUY" if order.side is Side.LONG else "SELL",
+            "type": order.order_type.value,
+            "quantity": str(order.quantity),
+            "newClientOrderId": order.client_order_id,
+            "timestamp": timestamp_ms,
+        }
+        if order.reduce_only:
+            params["reduceOnly"] = "true"
+        if order.order_type is OrderType.LIMIT:
+            if order.price is None:
+                raise ValueError("LIMIT order requires price")
+            params["price"] = str(order.price)
+            params["timeInForce"] = "GTC"
+        elif order.order_type is OrderType.STOP_MARKET:
+            if order.stop_price is None:
+                raise ValueError("STOP_MARKET order requires stop_price")
+            params["stopPrice"] = str(order.stop_price)
+            params["workingType"] = "MARK_PRICE"
+        return params
+
+    def _signed_request(self, method: str, path: str, params: dict[str, Any] | None = None) -> Any:
+        if not self._binance.api_key or not self._binance.api_secret:
+            raise RuntimeError("Binance API key/secret must be configured for signed requests")
+        payload = dict(params or {})
+        payload.setdefault("timestamp", int(time.time() * 1000))
+        payload.setdefault("recvWindow", 5000)
+        payload["signature"] = self.sign_params(payload, self._binance.api_secret)
+
+        headers = {"X-MBX-APIKEY": self._binance.api_key}
+        with self._http_factory.create_sync_client(self._base_url) as client:
+            resp = client.request(method, path, params=payload, headers=headers)
+            resp.raise_for_status()
+            return resp.json()
+
+    def place_order(self, order: OrderSpec) -> str:
+        params = self.build_order_params(order, int(time.time() * 1000))
+        data = self._signed_request("POST", "/fapi/v1/order", params)
+        return str(data.get("orderId", ""))
+
+    def cancel_order(self, symbol: str, client_order_id: str) -> None:
+        self._signed_request(
+            "DELETE",
+            "/fapi/v1/order",
+            {"symbol": symbol, "origClientOrderId": client_order_id},
+        )
+
+    def get_positions(self) -> list[ExchangePosition]:
+        rows = self._signed_request("GET", "/fapi/v2/positionRisk")
+        result: list[ExchangePosition] = []
+        for row in rows:
+            amt = Decimal(str(row.get("positionAmt", "0")))
+            if amt == ZERO:
+                continue
+            result.append(
+                ExchangePosition(
+                    symbol=str(row["symbol"]),
+                    side=Side.LONG if amt > ZERO else Side.SHORT,
+                    quantity=abs(amt),
+                    entry_price=Decimal(str(row.get("entryPrice", "0"))),
+                    unrealized_pnl=Decimal(str(row.get("unRealizedProfit", "0"))),
+                )
+            )
+        return result
+
+    def get_open_orders(self, symbol: str | None = None) -> list[ExchangeOrder]:
+        params = {"symbol": symbol} if symbol else {}
+        rows = self._signed_request("GET", "/fapi/v1/openOrders", params)
+        result: list[ExchangeOrder] = []
+        for row in rows:
+            raw_type = str(row.get("type", "MARKET"))
+            try:
+                order_type = OrderType(raw_type)
+            except ValueError:
+                order_type = OrderType.MARKET
+            raw_price = Decimal(str(row.get("price", "0")))
+            raw_stop = Decimal(str(row.get("stopPrice", "0")))
+            result.append(
+                ExchangeOrder(
+                    symbol=str(row["symbol"]),
+                    client_order_id=str(row.get("clientOrderId", "")),
+                    exchange_order_id=str(row.get("orderId", "")),
+                    side=Side.LONG if str(row.get("side")) == "BUY" else Side.SHORT,
+                    order_type=order_type,
+                    quantity=Decimal(str(row.get("origQty", "0"))),
+                    price=raw_price if raw_price > ZERO else None,
+                    stop_price=raw_stop if raw_stop > ZERO else None,
+                    reduce_only=bool(row.get("reduceOnly", False)),
+                    status=str(row.get("status", "NEW")),
+                    update_time_ms=int(row.get("updateTime", 0)),
+                )
+            )
+        return result
+
+    def get_user_trades(self, symbol: str, start_time_ms: int | None = None) -> list[ExchangeTrade]:
+        params: dict[str, Any] = {"symbol": symbol, "limit": 50}
+        if start_time_ms is not None:
+            params["startTime"] = start_time_ms
+        rows = self._signed_request("GET", "/fapi/v1/userTrades", params)
+        return [
+            ExchangeTrade(
+                symbol=str(row["symbol"]),
+                exchange_order_id=str(row.get("orderId", "")),
+                side=Side.LONG if str(row.get("side")) == "BUY" else Side.SHORT,
+                price=Decimal(str(row.get("price", "0"))),
+                quantity=Decimal(str(row.get("qty", "0"))),
+                fee=Decimal(str(row.get("commission", "0"))),
+                fee_asset=str(row.get("commissionAsset", "USDT")),
+                ts_event=int(row.get("time", 0)),
+            )
+            for row in rows
+        ]
+
+    def get_account_equity(self) -> Decimal:
+        data = self._signed_request("GET", "/fapi/v2/account")
+        return Decimal(str(data.get("totalMarginBalance", data.get("totalWalletBalance", "0"))))

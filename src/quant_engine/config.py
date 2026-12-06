@@ -69,6 +69,20 @@ class BinanceConfig(BaseModel):
     use_demo: bool = True
     mainnet_fapi_url: str = "https://fapi.binance.com"
     demo_fapi_url: str = "https://demo-fapi.binance.com"
+    mainnet_ws_url: str = "wss://fstream.binance.com/stream"
+    ws_heartbeat_timeout_s: float = 90.0
+
+
+class NotifierConfig(BaseModel):
+    feishu_webhook_url: str = ""
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+
+
+class ReconciliationConfig(BaseModel):
+    emergency_sl_pct: Decimal = Decimal("0.015")
+    auto_place_emergency_sl: bool = True
+    auto_restore_missing_sl: bool = True
 
 
 class AppConfig(BaseSettings):
@@ -86,6 +100,8 @@ class AppConfig(BaseSettings):
     storage: StorageConfig = Field(default_factory=StorageConfig)
     risk: RiskConfig = Field(default_factory=RiskConfig)
     binance: BinanceConfig = Field(default_factory=BinanceConfig)
+    notifier: NotifierConfig = Field(default_factory=NotifierConfig)
+    reconciliation: ReconciliationConfig = Field(default_factory=ReconciliationConfig)
     symbols: list[SymbolConfig] = Field(
         default_factory=lambda: [
             SymbolConfig(

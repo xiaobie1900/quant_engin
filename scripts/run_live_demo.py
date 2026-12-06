@@ -1,0 +1,60 @@
+"""CLI entry point for Binance Futures Demo live loop (with --dry-run mode)."""
+
+import argparse
+import asyncio
+
+from quant_engine.adapters.binance_demo import BinanceDemoExecutor
+from quant_engine.adapters.notifier import build_notifier
+from quant_engine.config import AppConfig
+from quant_engine.domain.enums import Timeframe
+from quant_engine.live.engine import LiveTradingEngine
+from quant_engine.storage.parquet_store import ParquetBarStore
+from quant_engine.storage.sqlite_store import SQLiteStore
+from quant_engine.strategy.scenarios.breakout_ail import BreakoutAILScenario
+from quant_engine.strategy.scenarios.range_sweep import RangeSweepScenario
+from quant_engine.strategy.scenarios.trend_pullback import TrendPullbackScenario
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run quant_engine live loop on Binance Futures Demo.")
+    parser.add_argument("--config", default="config/settings.example.yaml", help="YAML config path")
+    parser.add_argument("--dry-run", action="store_true", help="Listen to mainnet WS without placing exchange orders")
+    parser.add_argument("--warmup-bars", type=int, default=300, help="Number of cached 5m bars for indicator warmup")
+    return parser.parse_args()
+
+
+async def _run() -> None:
+    args = parse_args()
+    cfg = AppConfig.from_yaml(args.config)
+    store = SQLiteStore(cfg.storage.sqlite_path)
+    notifier = build_notifier(cfg.notifier, cfg.proxy)
+    executor = BinanceDemoExecutor(cfg.binance, cfg.proxy)
+
+    engine = LiveTradingEngine(
+        config=cfg,
+        executor=executor,
+        scenarios=[
+            BreakoutAILScenario(),
+            TrendPullbackScenario(),
+            RangeSweepScenario(),
+        ],
+        store=store,
+        notifier=notifier,
+        dry_run=args.dry_run,
+    )
+
+    pq_store = ParquetBarStore(cfg.storage.parquet_dir)
+    for sym in cfg.instrument_map():
+        cached = pq_store.read_bars(sym, Timeframe.M5)
+        if cached:
+            engine.warmup(sym, cached[-args.warmup_bars :])
+            print(f"Warmed up {sym} with {min(len(cached), args.warmup_bars)} cached 5m bars.")
+
+    try:
+        await engine.run_forever()
+    finally:
+        store.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(_run())
