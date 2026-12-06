@@ -186,26 +186,38 @@ class LiveTradingEngine:
                     flush=True,
                 )
 
+    async def _poll_latest_closed_bars(self, fetcher: BinanceHistoryFetcher) -> None:
+        m5_ms = Timeframe.M5.interval_ms
+        poll_end = int(time.time() * 1000)
+        poll_start = poll_end - 2 * m5_ms
+        for sym in self._instruments:
+            bars = await asyncio.to_thread(
+                fetcher.fetch_klines, sym, poll_start, poll_end, Timeframe.M5
+            )
+            for bar in bars:
+                if bar.ts_close <= poll_end:
+                    await self.on_5m_bar(bar)
+
     async def _rest_kline_fallback_loop(self) -> None:
         """Poll Binance REST 5m klines shortly after each 5m close in case WS stalls."""
         fetcher = BinanceHistoryFetcher(self._cfg.proxy, self._cfg.binance)
         m5_ms = Timeframe.M5.interval_ms
+        try:
+            await self._poll_latest_closed_bars(fetcher)
+        except Exception as exc:
+            print(f"[REST-POLL] 启动初始拉取异常 ({type(exc).__name__}: {exc})", flush=True)
+
         while True:
             try:
                 now_ms = int(time.time() * 1000)
                 next_close_ms = ((now_ms // m5_ms) + 1) * m5_ms
                 sleep_s = max(1.0, (next_close_ms - now_ms) / 1000.0 + 3.0)
+                next_str = datetime.fromtimestamp(
+                    (next_close_ms + 3000) / 1000, tz=timezone.utc
+                ).strftime("%H:%M:%S UTC")
+                print(f"[REST-POLL] 等待下一根 5m K 线收盘 ({next_str})...", flush=True)
                 await asyncio.sleep(sleep_s)
-
-                poll_end = int(time.time() * 1000)
-                poll_start = poll_end - 2 * m5_ms
-                for sym in self._instruments:
-                    bars = await asyncio.to_thread(
-                        fetcher.fetch_klines, sym, poll_start, poll_end, Timeframe.M5
-                    )
-                    for bar in bars:
-                        if bar.ts_close <= poll_end:
-                            await self.on_5m_bar(bar)
+                await self._poll_latest_closed_bars(fetcher)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
