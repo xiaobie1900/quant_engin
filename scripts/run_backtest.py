@@ -1,5 +1,12 @@
-"""Fetch real Binance USDS-M 5m klines and run 70/30 IS/OOS PA backtest reports."""
+"""Run 70/30 IS/OOS PA backtest reports with cache-first Parquet loading.
 
+Usage:
+  python scripts/run_backtest.py                  # Cache-first (no network if Parquet exists)
+  python scripts/run_backtest.py --update         # Incrementally append latest bars to cache
+  python scripts/run_backtest.py --refresh --days 90  # Force full re-download of N days
+"""
+
+import argparse
 from datetime import datetime, timezone
 from decimal import Decimal
 import time
@@ -8,6 +15,7 @@ from quant_engine.adapters.binance_history import BinanceHistoryFetcher
 from quant_engine.backtest.runner import BacktestReport, BacktestRunner
 from quant_engine.config import AppConfig
 from quant_engine.domain.enums import Timeframe
+from quant_engine.domain.models import Bar
 from quant_engine.storage.parquet_store import ParquetBarStore
 from quant_engine.strategy.scenarios.breakout_ail import BreakoutAILScenario
 from quant_engine.strategy.scenarios.range_sweep import RangeSweepScenario
@@ -27,7 +35,9 @@ def _print_report(label: str, report: BacktestReport, initial_equity: Decimal) -
         f"Trades: {len(report.trades)} | Equity: {report.ending_equity:.2f} USDT ({ret_pct:+.2f}%)"
     )
     if report.reject_reasons:
-        reasons_str = ", ".join(f"{k}={v}" for k, v in sorted(report.reject_reasons.items(), key=lambda x: -x[1]))
+        reasons_str = ", ".join(
+            f"{k}={v}" for k, v in sorted(report.reject_reasons.items(), key=lambda x: -x[1])
+        )
         print(f"  Rejects: {reasons_str}")
     if not report.by_scenario:
         print("  (No closed trades)")
@@ -43,31 +53,77 @@ def _print_report(label: str, report: BacktestReport, initial_equity: Decimal) -
         )
 
 
+def _merge_bars(existing: list[Bar], incoming: list[Bar]) -> list[Bar]:
+    merged: dict[int, Bar] = {b.ts_open: b for b in existing}
+    for b in incoming:
+        merged[b.ts_open] = b
+    return [merged[ts] for ts in sorted(merged)]
+
+
+def _load_or_fetch_bars(
+    symbol: str,
+    days: int,
+    refresh: bool,
+    update: bool,
+    fetcher: BinanceHistoryFetcher,
+    pq_store: ParquetBarStore,
+) -> list[Bar]:
+    cached = pq_store.read_bars(symbol, Timeframe.M5)
+    now_ms = int(time.time() * 1000)
+
+    if cached and not refresh and not update:
+        print(f"Using cached {len(cached)} bars: {_fmt_ts(cached[0].ts_open)} -> {_fmt_ts(cached[-1].ts_close)}")
+        return cached
+
+    if cached and update and not refresh:
+        start_ms = cached[-1].ts_open + Timeframe.M5.interval_ms
+        if start_ms >= now_ms:
+            print(f"Cache already up-to-date ({len(cached)} bars).")
+            return cached
+        print(f"Incrementally fetching {symbol} 5m klines since {_fmt_ts(start_ms)}...")
+        new_bars = fetcher.fetch_klines(symbol, start_ms, now_ms, Timeframe.M5)
+        bars = _merge_bars(cached, new_bars)
+        pq_store.write_bars(symbol, Timeframe.M5, bars)
+        print(f"Appended {len(new_bars)} bars; total {len(bars)}: {_fmt_ts(bars[0].ts_open)} -> {_fmt_ts(bars[-1].ts_close)}")
+        return bars
+
+    start_ms = now_ms - days * 24 * 60 * 60 * 1000
+    print(f"Fetching {symbol} 5m klines ({days} days)...")
+    bars = fetcher.fetch_klines(symbol, start_ms, now_ms, Timeframe.M5)
+    pq_store.write_bars(symbol, Timeframe.M5, bars)
+    print(f"Fetched & cached {len(bars)} bars: {_fmt_ts(bars[0].ts_open)} -> {_fmt_ts(bars[-1].ts_close)}")
+    return bars
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run PA 70/30 IS/OOS backtest.")
+    parser.add_argument("--symbols", nargs="+", default=["BTCUSDT", "ETHUSDT"], help="Symbols to backtest")
+    parser.add_argument("--days", type=int, default=90, help="Lookback days for --refresh or cold start")
+    parser.add_argument("--update", action="store_true", help="Incrementally fetch new bars since last cached bar")
+    parser.add_argument("--refresh", action="store_true", help="Force full re-fetch of --days history")
+    parser.add_argument("--config", default="config/settings.example.yaml", help="Path to YAML config")
+    return parser.parse_args()
+
+
 def main() -> None:
-    cfg = AppConfig.from_yaml("config/settings.example.yaml")
+    args = parse_args()
+    cfg = AppConfig.from_yaml(args.config)
     instruments = cfg.instrument_map()
     fetcher = BinanceHistoryFetcher(proxy_config=cfg.proxy, binance_config=cfg.binance)
     pq_store = ParquetBarStore(cfg.storage.parquet_dir)
-
-    days = 90
-    end_ts_ms = int(time.time() * 1000)
-    start_ts_ms = end_ts_ms - days * 24 * 60 * 60 * 1000
     initial_equity = Decimal("10000")
 
-    for symbol in ("BTCUSDT", "ETHUSDT"):
+    for symbol in args.symbols:
         print(f"\n==========================================")
-        print(f"Fetching {symbol} 5m klines ({days} days)...")
-        try:
-            bars = fetcher.fetch_klines(symbol, start_ts_ms, end_ts_ms, Timeframe.M5)
-            pq_store.write_bars(symbol, Timeframe.M5, bars)
-            print(f"Fetched & cached {len(bars)} bars: {_fmt_ts(bars[0].ts_open)} -> {_fmt_ts(bars[-1].ts_close)}")
-        except Exception as exc:
-            print(f"Fetch failed ({exc}); falling back to cached Parquet...")
-            bars = pq_store.read_bars(symbol, Timeframe.M5)
-            if not bars:
-                raise
-            print(f"Loaded {len(bars)} cached bars: {_fmt_ts(bars[0].ts_open)} -> {_fmt_ts(bars[-1].ts_close)}")
-
+        print(f"Symbol: {symbol}")
+        bars = _load_or_fetch_bars(
+            symbol=symbol,
+            days=args.days,
+            refresh=args.refresh,
+            update=args.update,
+            fetcher=fetcher,
+            pq_store=pq_store,
+        )
         runner = BacktestRunner(
             instrument=instruments[symbol],
             scenarios=[
