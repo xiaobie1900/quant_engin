@@ -88,7 +88,7 @@ class LiveTradingEngine:
             f"restored_sl={len(report.restored_sl_orders)} canceled_stale={len(report.canceled_stale_orders)}",
         )
 
-    async def on_5m_bar(self, bar: Bar) -> None:
+    async def on_5m_bar(self, bar: Bar, source: str = "WS") -> None:
         """Process one closed 5m bar from WS feed or REST fallback (deduplicated)."""
         if bar.symbol not in self._instruments:
             return
@@ -118,7 +118,7 @@ class LiveTradingEngine:
         ctx.on_5m_bar(bar)
         bar_time_utc = datetime.fromtimestamp(bar.ts_close / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         print(
-            f"[BAR] {bar_time_utc} {bar.symbol} close={bar.close} "
+            f"[BAR][{source}] {bar_time_utc} {bar.symbol} close={bar.close} "
             f"regime={ctx.regime.value} active_pos={len(self._oms.active_positions())}",
             flush=True,
         )
@@ -196,7 +196,7 @@ class LiveTradingEngine:
             )
             for bar in bars:
                 if bar.ts_close <= poll_end:
-                    await self.on_5m_bar(bar)
+                    await self.on_5m_bar(bar, source="REST")
 
     async def _rest_kline_fallback_loop(self) -> None:
         """Poll Binance REST 5m klines shortly after each 5m close in case WS stalls."""
@@ -238,6 +238,9 @@ class LiveTradingEngine:
             proxy_config=self._cfg.proxy,
         )
         await asyncio.gather(
-            feed.run(on_bar=self.on_5m_bar, on_reconnect=self.on_reconnect),
+            feed.run(
+                on_bar=lambda bar: self.on_5m_bar(bar, source="WS"),
+                on_reconnect=self.on_reconnect,
+            ),
             self._rest_kline_fallback_loop(),
         )
