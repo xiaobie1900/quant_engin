@@ -68,10 +68,12 @@ class BinanceMainnetWSFeed:
         proxy_arg: str | bool | None = self._proxy.ws_proxy if self._proxy.enabled else True
         backoff = 1.0
         first_connect = True
+        zero_frame_timeouts = 0
 
         while not self._stop_event.is_set():
             try:
-                print(f"[WS] 正在连接主网行情流: {url}", flush=True)
+                if zero_frame_timeouts < 2:
+                    print(f"[WS] 正在连接主网行情流: {url}", flush=True)
                 async with websockets.connect(
                     url,
                     proxy=proxy_arg,
@@ -81,7 +83,7 @@ class BinanceMainnetWSFeed:
                     backoff = 1.0
                     received_any = False
                     self.last_message_monotonic = asyncio.get_running_loop().time()
-                    if on_reconnect is not None:
+                    if on_reconnect is not None and (first_connect or zero_frame_timeouts == 0):
                         reason = "STARTUP" if first_connect else "WS_RECONNECT"
                         first_connect = False
                         await on_reconnect(reason)
@@ -93,19 +95,30 @@ class BinanceMainnetWSFeed:
                                 timeout=self._binance.ws_heartbeat_timeout_s,
                             )
                         except asyncio.TimeoutError:
-                            print(
-                                f"[WS] 心跳超时 ({self._binance.ws_heartbeat_timeout_s:.0f}s 未收到推送"
-                                f"{'，当前连接零帧' if not received_any else ''})，准备重连...",
-                                flush=True,
-                            )
+                            if not received_any:
+                                zero_frame_timeouts += 1
+                                if zero_frame_timeouts == 1:
+                                    print(
+                                        f"[WS] {self._binance.ws_heartbeat_timeout_s:.0f}s 未收到 WS 推送，已由 REST 5m 轮询接管行情，后台静默重试 WS...",
+                                        flush=True,
+                                    )
+                            else:
+                                zero_frame_timeouts = 0
+                                print(
+                                    f"[WS] 心跳超时 ({self._binance.ws_heartbeat_timeout_s:.0f}s 未收到推送)，准备重连...",
+                                    flush=True,
+                                )
                             break
 
                         received_any = True
+                        zero_frame_timeouts = 0
                         self.last_message_monotonic = asyncio.get_running_loop().time()
                         payload = json.loads(raw)
                         bar = self.parse_kline_message(payload)
                         if bar is not None:
                             await on_bar(bar)
+                if zero_frame_timeouts >= 2 and not self._stop_event.is_set():
+                    await asyncio.sleep(300.0)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
