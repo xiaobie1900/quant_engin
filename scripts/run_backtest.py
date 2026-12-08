@@ -17,6 +17,7 @@ from quant_engine.config import AppConfig
 from quant_engine.domain.enums import Timeframe
 from quant_engine.domain.models import Bar
 from quant_engine.storage.parquet_store import ParquetBarStore
+from quant_engine.storage.sqlite_store import SQLiteStore
 from quant_engine.strategy.scenarios.breakout_ail import BreakoutAILScenario
 from quant_engine.strategy.scenarios.range_sweep import RangeSweepScenario
 from quant_engine.strategy.scenarios.trend_pullback import TrendPullbackScenario
@@ -28,7 +29,7 @@ def _fmt_ts(ts_ms: int) -> str:
 
 def _print_report(label: str, report: BacktestReport, initial_equity: Decimal) -> None:
     ret_pct = ((report.ending_equity - initial_equity) / initial_equity) * Decimal("100")
-    print(f"\n--- {label} ---")
+    print(f"\n--- {label} (run_id={report.run_id}) ---")
     print(
         f"Bars: {report.total_bars} | Signals: {report.total_signals} "
         f"(Approved: {report.approved_signals}, Rejected: {report.rejected_signals}) | "
@@ -101,6 +102,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--days", type=int, default=90, help="Lookback days for --refresh or cold start")
     parser.add_argument("--update", action="store_true", help="Incrementally fetch new bars since last cached bar")
     parser.add_argument("--refresh", action="store_true", help="Force full re-fetch of --days history")
+    parser.add_argument("--no-save-db", action="store_true", help="Skip persisting backtest runs to SQLite")
     parser.add_argument("--config", default="config/settings.example.yaml", help="Path to YAML config")
     return parser.parse_args()
 
@@ -111,32 +113,39 @@ def main() -> None:
     instruments = cfg.instrument_map()
     fetcher = BinanceHistoryFetcher(proxy_config=cfg.proxy, binance_config=cfg.binance)
     pq_store = ParquetBarStore(cfg.storage.parquet_dir)
+    store = None if args.no_save_db else SQLiteStore(cfg.storage.sqlite_path)
     initial_equity = Decimal("10000")
+    run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
 
-    for symbol in args.symbols:
-        print(f"\n==========================================")
-        print(f"Symbol: {symbol}")
-        bars = _load_or_fetch_bars(
-            symbol=symbol,
-            days=args.days,
-            refresh=args.refresh,
-            update=args.update,
-            fetcher=fetcher,
-            pq_store=pq_store,
-        )
-        runner = BacktestRunner(
-            instrument=instruments[symbol],
-            scenarios=[
-                BreakoutAILScenario(),
-                TrendPullbackScenario(),
-                RangeSweepScenario(),
-            ],
-            risk_config=cfg.risk,
-            initial_equity=initial_equity,
-        )
-        is_rep, oos_rep = runner.run_is_oos_split(bars, in_sample_ratio=0.7)
-        _print_report(f"{symbol} [In-Sample 70%]", is_rep, initial_equity)
-        _print_report(f"{symbol} [Out-of-Sample 30%]", oos_rep, initial_equity)
+    try:
+        for symbol in args.symbols:
+            print(f"\n==========================================")
+            print(f"Symbol: {symbol}")
+            bars = _load_or_fetch_bars(
+                symbol=symbol,
+                days=args.days,
+                refresh=args.refresh,
+                update=args.update,
+                fetcher=fetcher,
+                pq_store=pq_store,
+            )
+            runner = BacktestRunner(
+                instrument=instruments[symbol],
+                scenarios=[
+                    BreakoutAILScenario(),
+                    TrendPullbackScenario(),
+                    RangeSweepScenario(),
+                ],
+                risk_config=cfg.risk,
+                initial_equity=initial_equity,
+                store=store,
+            )
+            is_rep, oos_rep = runner.run_is_oos_split(bars, in_sample_ratio=0.7, run_tag=run_tag)
+            _print_report(f"{symbol} [In-Sample 70%]", is_rep, initial_equity)
+            _print_report(f"{symbol} [Out-of-Sample 30%]", oos_rep, initial_equity)
+    finally:
+        if store is not None:
+            store.close()
 
 
 if __name__ == "__main__":

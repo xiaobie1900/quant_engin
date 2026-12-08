@@ -100,3 +100,11 @@ class SignalSource(StrEnum):
 class RiskDecision(StrEnum):
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+
+
+class EnvMode(StrEnum):
+    """Execution environment category used to isolate backtest, demo, and live data."""
+
+    BACKTEST = "BACKTEST"
+    DEMO = "DEMO"
+    MAINNET = "MAINNET"

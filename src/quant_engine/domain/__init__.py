@@ -2,6 +2,7 @@
 
 from quant_engine.domain.enums import (
     CloseReason,
+    EnvMode,
     ExitMode,
     MarketRegime,
     OrderPurpose,
@@ -27,6 +28,7 @@ from quant_engine.domain.models import (
     PositionContext,
     PriceZone,
     RiskEvaluation,
+    RunRecord,
     SignalRecord,
     TradePlan,
     TradeRecord,
@@ -38,6 +40,7 @@ __all__ = [
     "CloseReason",
     "ContextSnapshot",
     "EntrySpec",
+    "EnvMode",
     "ExitMode",
     "ExitPolicySpec",
     "FillEvent",
@@ -52,6 +55,7 @@ __all__ = [
     "PriceZone",
     "RiskDecision",
     "RiskEvaluation",
+    "RunRecord",
     "Side",
     "SignalRecord",
     "SignalSource",

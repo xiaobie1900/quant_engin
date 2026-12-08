@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quant Engine — 复盘看板</title>
+  <script src="/static/lightweight-charts.standalone.production.js"></script>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --red: #f85149;
+      --yellow: #d29922;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { font-weight: 700; font-size: 15px; color: var(--accent); margin-right: 8px; }
+    .env-tabs { display: flex; gap: 4px; }
+    .env-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 5px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .env-btn.active { background: var(--accent); color: #0d1117; border-color: var(--accent); font-weight: 600; }
+    select, button.action-btn {
+      background: #0d1117;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 10px;
+    }
+    label.toggle { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); cursor: pointer; }
+    .stats-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      padding: 8px 16px;
+      background: #12171f;
+      border-bottom: 1px solid var(--border);
+    }
+    .stat-item span.k { color: var(--muted); margin-right: 6px; }
+    .stat-item span.v { font-weight: 600; }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1fr 340px;
+      height: 500px;
+      border-bottom: 1px solid var(--border);
+    }
+    #chart-container { width: 100%; height: 100%; position: relative; }
+    .inspector {
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      padding: 12px;
+      overflow-y: auto;
+    }
+    .inspector h3 { margin: 0 0 8px 0; font-size: 13px; color: var(--accent); }
+    .kv-list { display: grid; grid-template-columns: 110px 1fr; gap: 4px 8px; margin-bottom: 12px; }
+    .kv-list .k { color: var(--muted); }
+    .zone-pill {
+      padding: 5px 8px;
+      margin-bottom: 5px;
+      border-radius: 4px;
+      background: #0d1117;
+      border-left: 3px solid var(--accent);
+      font-size: 12px;
+    }
+    .zone-pill.res { border-left-color: var(--red); }
+    .zone-pill.sup { border-left-color: var(--green); }
+    .bottom-section { padding: 10px 16px; }
+    .sub-tabs { display: flex; gap: 8px; margin-bottom: 8px; }
+    .sub-tab {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .sub-tab.active { color: var(--text); border-color: var(--accent); }
+    .table-wrap { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 600; }
+    tr.clickable:hover { background: #1f2937; cursor: pointer; }
+    .badge { padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+    .badge.BACKTEST { background: #1f6feb33; color: #79c0ff; }
+    .badge.DEMO { background: #d2992233; color: #e3b341; }
+    .badge.MAINNET { background: #f8514933; color: #ff7b72; }
+    .badge.APPROVED, .badge.LONG { background: #3fb95022; color: var(--green); }
+    .badge.REJECTED, .badge.SHORT { background: #f8514922; color: var(--red); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">Quant Engine 复盘看板</div>
+    <div class="env-tabs">
+      <button class="env-btn active" data-env="">全部</button>
+      <button class="env-btn" data-env="BACKTEST">回测</button>
+      <button class="env-btn" data-env="DEMO">模拟盘</button>
+      <button class="env-btn" data-env="MAINNET">实盘</button>
+    </div>
+    <select id="run-select" style="min-width: 320px;"></select>
+    <select id="symbol-select"></select>
+    <select id="tf-select">
+      <option value="5m">5m</option>
+      <option value="1h">1H</option>
+    </select>
+    <label class="toggle"><input type="checkbox" id="toggle-zones" checked /> 显示 1H 关键区</label>
+    <label class="toggle"><input type="checkbox" id="toggle-rejects" /> 显示被拒信号</label>
+    <button class="action-btn" id="refresh-btn">刷新</button>
+  </header>
+
+  <div class="stats-bar" id="stats-bar">
+    <div class="stat-item"><span class="k">环境:</span><span class="v" id="st-env">-</span></div>
+    <div class="stat-item"><span class="k">Run ID:</span><span class="v" id="st-runid">-</span></div>
+    <div class="stat-item"><span class="k">K 线数:</span><span class="v" id="st-bars">0</span></div>
+    <div class="stat-item"><span class="k">信号数:</span><span class="v" id="st-signals">0</span></div>
+    <div class="stat-item"><span class="k">委托数:</span><span class="v" id="st-orders">0</span></div>
+    <div class="stat-item"><span class="k">已平仓:</span><span class="v" id="st-trades">0</span></div>
+    <div class="stat-item"><span class="k">净盈亏:</span><span class="v" id="st-pnl">0.00</span></div>
+  </div>
+
+  <div class="main-grid">
+    <div id="chart-container"></div>
+    <aside class="inspector">
+      <h3>当前快照与选中详情</h3>
+      <div id="inspector-detail" class="kv-list">
+        <div class="k">提示</div><div>点击下方交易或信号行，自动定位 K 线并还原当时 1H 支撑阻力带。</div>
+      </div>
+      <h3>1H KeyZones 快照</h3>
+      <div id="zones-list"></div>
+    </aside>
+  </div>
+
+  <div class="bottom-section">
+    <div class="sub-tabs">
+      <button class="sub-tab active" data-tab="trades">已平仓交易 (<span id="cnt-trades">0</span>)</button>
+      <button class="sub-tab" data-tab="signals">信号审计 (<span id="cnt-signals">0</span>)</button>
+      <button class="sub-tab" data-tab="orders">委托单 (<span id="cnt-orders">0</span>)</button>
+    </div>
+    <div class="table-wrap" id="table-container"></div>
+  </div>
+
+  <script>
+    let currentEnv = "";
+    let currentRunId = "";
+    let currentDetail = null;
+    let currentTab = "trades";
+    let priceLines = [];
+
+    const chartEl = document.getElementById("chart-container");
+    const chart = LightweightCharts.createChart(chartEl, {
+      layout: { background: { color: "#0d1117" }, textColor: "#c9d1d9" },
+      grid: { vertLines: { color: "#1c2128" }, horzLines: { color: "#1c2128" } },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      timeScale: { timeVisible: true, secondsVisible: false, borderColor: "#30363d" },
+      rightPriceScale: { borderColor: "#30363d" },
+    });
+    const candleSeries = chart.addCandlestickSeries({
+      upColor: "#3fb950",
+      downColor: "#f85149",
+      borderVisible: false,
+      wickUpColor: "#3fb950",
+      wickDownColor: "#f85149",
+    });
+
+    new ResizeObserver(() => {
+      chart.applyOptions({ width: chartEl.clientWidth, height: chartEl.clientHeight });
+    }).observe(chartEl);
+
+    function fmtTs(ms) {
+      if (!ms) return "-";
+      const d = new Date(ms);
+      return d.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+    }
+
+    function clearPriceLines() {
+      for (const line of priceLines) {
+        candleSeries.removePriceLine(line);
+      }
+      priceLines = [];
+    }
+
+    function alignBarTime(tsMs, tf) {
+      const step = tf === "1h" ? 3600 : 300;
+      const sec = Math.floor(tsMs / 1000);
+      return Math.floor(sec / step) * step;
+    }
+
+    function findClosestSnapshot(tsMs) {
+      if (!currentDetail || !currentDetail.snapshots.length) return null;
+      let best = currentDetail.snapshots[0];
+      let bestDiff = Math.abs(best.ts_event - tsMs);
+      for (const sn of currentDetail.snapshots) {
+        const diff = Math.abs(sn.ts_event - tsMs);
+        if (diff < bestDiff) {
+          best = sn;
+          bestDiff = diff;
+        }
+      }
+      return best;
+    }
+
+    function renderSnapshotZones(snapshot, extraLines = []) {
+      clearPriceLines();
+      const zonesEl = document.getElementById("zones-list");
+      zonesEl.innerHTML = "";
+      const showZones = document.getElementById("toggle-zones").checked;
+
+      if (snapshot && snapshot.htf_zones) {
+        for (const z of snapshot.htf_zones) {
+          const isRes = (z.role || "").includes("RESISTANCE");
+          const div = document.createElement("div");
+          div.className = "zone-pill " + (isRes ? "res" : "sup");
+          div.textContent = `${z.role} [${Number(z.low).toFixed(2)} - ${Number(z.high).toFixed(2)}] 强度:${z.strength}${z.flipped ? " (S/R翻转)" : ""}`;
+          zonesEl.appendChild(div);
+
+          if (showZones) {
+            const color = isRes ? "#f8514988" : "#3fb95088";
+            priceLines.push(candleSeries.createPriceLine({
+              price: Number(z.low),
+              color,
+              lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: false,
+              title: isRes ? "1H阻力下沿" : "1H支撑下沿",
+            }));
+            priceLines.push(candleSeries.createPriceLine({
+              price: Number(z.high),
+              color,
+              lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: false,
+              title: isRes ? "1H阻力上沿" : "1H支撑上沿",
+            }));
+          }
+        }
+      }
+
+      for (const line of extraLines) {
+        if (line.price && !Number.isNaN(Number(line.price))) {
+          priceLines.push(candleSeries.createPriceLine({
+            price: Number(line.price),
+            color: line.color,
+            lineWidth: 2,
+            lineStyle: LightweightCharts.LineStyle.Solid,
+            axisLabelVisible: true,
+            title: line.title,
+          }));
+        }
+      }
+    }
+
+    function renderMarkers() {
+      if (!currentDetail) return;
+      const tf = currentDetail.timeframe;
+      const showRejects = document.getElementById("toggle-rejects").checked;
+      const markers = [];
+
+      for (const t of currentDetail.trades) {
+        const isLong = t.side === "LONG";
+        markers.push({
+          time: alignBarTime(t.open_ts, tf),
+          position: isLong ? "belowBar" : "aboveBar",
+          color: isLong ? "#3fb950" : "#f85149",
+          shape: isLong ? "arrowUp" : "arrowDown",
+          text: `${t.side} ${t.open_scenario}`,
+        });
+        const win = Number(t.net_pnl) >= 0;
+        markers.push({
+          time: alignBarTime(t.close_ts, tf),
+          position: isLong ? "aboveBar" : "belowBar",
+          color: win ? "#58a6ff" : "#d29922",
+          shape: "circle",
+          text: `${t.close_reason} (${Number(t.realized_r) >= 0 ? "+" : ""}${Number(t.realized_r).toFixed(2)}R)`,
+        });
+      }
+
+      // Also plot order placements if run has orders without closed trades (e.g. live/demo)
+      if (currentDetail.trades.length === 0) {
+        for (const o of currentDetail.orders) {
+          const isLong = o.side === "LONG";
+          markers.push({
+            time: alignBarTime(o.ts_event, tf),
+            position: isLong ? "belowBar" : "aboveBar",
+            color: "#e3b341",
+            shape: isLong ? "arrowUp" : "arrowDown",
+            text: `${o.purpose} ${o.order_type}`,
+          });
+        }
+      }
+
+      if (showRejects) {
+        for (const s of currentDetail.signals) {
+          if (s.risk_decision === "REJECTED") {
+            markers.push({
+              time: alignBarTime(s.ts_event, tf),
+              position: "aboveBar",
+              color: "#8b949e",
+              shape: "circle",
+              text: `拒:${s.reject_reason}`,
+            });
+          }
+        }
+      }
+
+      markers.sort((a, b) => a.time - b.time);
+      candleSeries.setMarkers(markers);
+    }
+
+    function focusChartOn(tsStartMs, tsEndMs) {
+      const startSec = Math.floor(tsStartMs / 1000) - 3600 * 2;
+      const endSec = Math.floor((tsEndMs || tsStartMs) / 1000) + 3600 * 2;
+      chart.timeScale().setVisibleRange({ from: startSec, to: endSec });
+    }
+
+    function renderTable() {
+      const container = document.getElementById("table-container");
+      if (!currentDetail) { container.innerHTML = ""; return; }
+
+      if (currentTab === "trades") {
+        const rows = currentDetail.trades.map((t, idx) => {
+          const pnl = Number(t.net_pnl);
+          const cls = pnl >= 0 ? "pos" : "neg";
+          return `<tr class="clickable" data-type="trade" data-idx="${idx}">
+            <td>${t.position_id}</td>
+            <td><span class="badge ${t.side}">${t.side}</span></td>
+            <td>${t.open_scenario}</td>
+            <td>${fmtTs(t.open_ts)}</td>
+            <td>${fmtTs(t.close_ts)}</td>
+            <td>${t.close_reason}</td>
+            <td class="${cls}">${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)}</td>
+            <td class="${cls}">${Number(t.realized_r).toFixed(2)}R</td>
+            <td>+${Number(t.mfe_r).toFixed(2)}R</td>
+            <td>${Number(t.mae_r).toFixed(2)}R</td>
+          </tr>`;
+        }).join("");
+        container.innerHTML = `<table>
+          <thead><tr><th>ID</th><th>方向</th><th>场景</th><th>开仓时间</th><th>平仓时间</th><th>平仓原因</th><th>净盈亏</th><th>实现 R</th><th>MFE</th><th>MAE</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="10">暂无平仓交易记录</td></tr>'}</tbody>
+        </table>`;
+      } else if (currentTab === "signals") {
+        const rows = currentDetail.signals.map((s, idx) => `
+          <tr class="clickable" data-type="signal" data-idx="${idx}">
+            <td>${fmtTs(s.ts_event)}</td>
+            <td>${s.scenario_tag}</td>
+            <td><span class="badge ${s.plan.side || ''}">${s.plan.side || '-'}</span></td>
+            <td>${s.plan.entry_spec ? s.plan.entry_spec.order_type + ' @ ' + s.plan.entry_spec.entry_price : '-'}</td>
+            <td>${s.plan.initial_stop_loss || '-'}</td>
+            <td><span class="badge ${s.risk_decision}">${s.risk_decision}</span></td>
+            <td>${s.reject_reason || '-'}</td>
+          </tr>`).join("");
+        container.innerHTML = `<table>
+          <thead><tr><th>时间</th><th>场景</th><th>方向</th><th>入场计划</th><th>初始止损</th><th>风控审批</th><th>拒绝原因</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="7">暂无信号记录</td></tr>'}</tbody>
+        </table>`;
+      } else {
+        const rows = currentDetail.orders.map((o, idx) => `
+          <tr class="clickable" data-type="order" data-idx="${idx}">
+            <td>${fmtTs(o.ts_event)}</td>
+            <td>${o.client_order_id}</td>
+            <td>${o.position_id}</td>
+            <td><span class="badge ${o.side}">${o.side}</span></td>
+            <td>${o.purpose}</td>
+            <td>${o.order_type}</td>
+            <td>${o.quantity}</td>
+            <td>${o.price || o.stop_price || 'MARKET'}</td>
+          </tr>`).join("");
+        container.innerHTML = `<table>
+          <thead><tr><th>时间</th><th>ClientOrderId</th><th>PositionId</th><th>方向</th><th>用途</th><th>类型</th><th>数量</th><th>价格/触发价</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="8">暂无委托记录</td></tr>'}</tbody>
+        </table>`;
+      }
+
+      container.querySelectorAll("tr.clickable").forEach(tr => {
+        tr.addEventListener("click", () => {
+          const type = tr.dataset.type;
+          const idx = Number(tr.dataset.idx);
+          const insp = document.getElementById("inspector-detail");
+          if (type === "trade") {
+            const t = currentDetail.trades[idx];
+            const snap = findClosestSnapshot(t.open_ts);
+            const sig = currentDetail.signals.find(s => s.ts_event === t.open_ts && s.scenario_tag === t.open_scenario);
+            const extra = sig && sig.plan ? [
+              { price: sig.plan.entry_spec?.entry_price, color: "#58a6ff", title: "Entry" },
+              { price: sig.plan.initial_stop_loss, color: "#f85149", title: "Init SL" },
+              { price: sig.plan.exit_policy?.take_profit_price, color: "#3fb950", title: "TP" },
+            ] : [];
+            renderSnapshotZones(snap, extra);
+            focusChartOn(t.open_ts, t.close_ts);
+            insp.innerHTML = `
+              <div class="k">交易 ID</div><div>${t.position_id}</div>
+              <div class="k">场景 / 方向</div><div>${t.open_scenario} / ${t.side}</div>
+              <div class="k">实现 R</div><div>${Number(t.realized_r).toFixed(2)}R (净盈亏 ${Number(t.net_pnl).toFixed(2)})</div>
+              <div class="k">MFE / MAE</div><div>+${Number(t.mfe_r).toFixed(2)}R / ${Number(t.mae_r).toFixed(2)}R</div>
+              <div class="k">状态机</div><div>${snap ? snap.regime : '-'}</div>
+              <div class="k">ATR(1H / 5m)</div><div>${snap ? Number(snap.indicators.atr_1h || 0).toFixed(2) + ' / ' + Number(snap.indicators.atr_5m || 0).toFixed(2) : '-'}</div>
+            `;
+          } else if (type === "signal") {
+            const s = currentDetail.signals[idx];
+            const snap = findClosestSnapshot(s.ts_event);
+            const extra = s.plan ? [
+              { price: s.plan.entry_spec?.entry_price, color: "#58a6ff", title: "计划入场" },
+              { price: s.plan.initial_stop_loss, color: "#f85149", title: "计划止损" },
+            ] : [];
+            renderSnapshotZones(snap, extra);
+            focusChartOn(s.ts_event, s.ts_event);
+            insp.innerHTML = `
+              <div class="k">信号 ID</div><div>${s.signal_id}</div>
+              <div class="k">场景 / 审批</div><div>${s.scenario_tag} / ${s.risk_decision}</div>
+              <div class="k">拒绝原因</div><div>${s.reject_reason || '-'}</div>
+              <div class="k">市场状态</div><div>${snap ? snap.regime : '-'}</div>
+              <div class="k">EMA20(1H / 5m)</div><div>${snap ? Number(snap.indicators.ema20_1h || 0).toFixed(2) + ' / ' + Number(snap.indicators.ema20_5m || 0).toFixed(2) : '-'}</div>
+            `;
+          } else {
+            const o = currentDetail.orders[idx];
+            const snap = findClosestSnapshot(o.ts_event);
+            renderSnapshotZones(snap, [
+              { price: o.price || o.stop_price, color: "#e3b341", title: o.purpose },
+            ]);
+            focusChartOn(o.ts_event, o.ts_event);
+          }
+        });
+      });
+    }
+
+    async function loadRunDetail(runId, symbol = null) {
+      if (!runId) return;
+      const tf = document.getElementById("tf-select").value;
+      const params = new URLSearchParams({ timeframe: tf });
+      if (symbol) params.set("symbol", symbol);
+      const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/detail?${params}`);
+      if (!res.ok) return;
+      currentDetail = await res.json();
+
+      const symSel = document.getElementById("symbol-select");
+      symSel.innerHTML = currentDetail.available_symbols.map(s =>
+        `<option value="${s}" ${s === currentDetail.symbol ? "selected" : ""}>${s}</option>`
+      ).join("");
+
+      const netPnl = currentDetail.trades.reduce((acc, t) => acc + Number(t.net_pnl), 0);
+      document.getElementById("st-env").innerHTML = `<span class="badge ${currentDetail.run.env_mode}">${currentDetail.run.env_mode}</span>`;
+      document.getElementById("st-runid").textContent = currentDetail.run.run_id;
+      document.getElementById("st-bars").textContent = currentDetail.bars.length;
+      document.getElementById("st-signals").textContent = currentDetail.signals.length;
+      document.getElementById("st-orders").textContent = currentDetail.orders.length;
+      document.getElementById("st-trades").textContent = currentDetail.trades.length;
+      const pnlEl = document.getElementById("st-pnl");
+      pnlEl.textContent = `${netPnl >= 0 ? "+" : ""}${netPnl.toFixed(2)} USDT`;
+      pnlEl.className = "v " + (netPnl >= 0 ? "pos" : "neg");
+
+      document.getElementById("cnt-trades").textContent = currentDetail.trades.length;
+      document.getElementById("cnt-signals").textContent = currentDetail.signals.length;
+      document.getElementById("cnt-orders").textContent = currentDetail.orders.length;
+
+      candleSeries.setData(currentDetail.bars);
+      renderMarkers();
+      const latestSnap = currentDetail.snapshots.length
+        ? currentDetail.snapshots[currentDetail.snapshots.length - 1]
+        : null;
+      renderSnapshotZones(latestSnap);
+      chart.timeScale().fitContent();
+      renderTable();
+    }
+
+    async function loadRuns() {
+      const qs = currentEnv ? `?env_mode=${encodeURIComponent(currentEnv)}` : "";
+      const res = await fetch(`/api/runs${qs}`);
+      const runs = await res.json();
+      const sel = document.getElementById("run-select");
+      if (!runs.length) {
+        sel.innerHTML = `<option value="">暂无运行记录 (先跑回测或模拟盘)</option>`;
+        return;
+      }
+      sel.innerHTML = runs.map(r => {
+        const tag = `[${r.env_mode}]`;
+        const stats = r.trade_count > 0 ? `${r.trade_count}笔 · ${r.net_pnl}U` : `${r.order_count}单 · ${r.signal_count}信号`;
+        return `<option value="${r.run_id}">${tag} ${r.name} (${stats})</option>`;
+      }).join("");
+      if (!currentRunId || !runs.some(r => r.run_id === currentRunId)) {
+        currentRunId = runs[0].run_id;
+      }
+      sel.value = currentRunId;
+      await loadRunDetail(currentRunId);
+    }
+
+    document.querySelectorAll(".env-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".env-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentEnv = btn.dataset.env;
+        currentRunId = "";
+        loadRuns();
+      });
+    });
+
+    document.getElementById("run-select").addEventListener("change", e => {
+      currentRunId = e.target.value;
+      loadRunDetail(currentRunId);
+    });
+    document.getElementById("symbol-select").addEventListener("change", e => {
+      loadRunDetail(currentRunId, e.target.value);
+    });
+    document.getElementById("tf-select").addEventListener("change", () => {
+      loadRunDetail(currentRunId, document.getElementById("symbol-select").value);
+    });
+    document.getElementById("toggle-zones").addEventListener("change", () => {
+      if (currentDetail && currentDetail.snapshots.length) {
+        renderSnapshotZones(currentDetail.snapshots[currentDetail.snapshots.length - 1]);
+      }
+    });
+    document.getElementById("toggle-rejects").addEventListener("change", renderMarkers);
+    document.getElementById("refresh-btn").addEventListener("click", () => loadRuns());
+
+    document.querySelectorAll(".sub-tab").forEach(tab => {
+      tab.addEventListener("click", () => {
+        document.querySelectorAll(".sub-tab").forEach(t => t.classList.remove("active"));
+        tab.classList.add("active");
+        currentTab = tab.dataset.tab;
+        renderTable();
+      });
+    });
+
+    loadRuns();
+  </script>
+</body>
+</html>

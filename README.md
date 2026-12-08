@@ -28,7 +28,8 @@ quant_engine/
 ├── scripts/
 │   ├── run_backtest.py            # 70/30 样本内外回测（缓存优先 + 增量拉取）
 │   ├── smoke_demo_order.py        # 币安合约模拟盘 3 秒下单/撤单冒烟测试
-│   └── run_live_demo.py           # 币安合约模拟盘实时闭环引擎
+│   ├── run_live_demo.py           # 币安合约模拟盘实时闭环引擎
+│   └── run_dashboard.py           # 本地复盘看板 Web 服务 (FastAPI + lightweight-charts)
 ├── src/quant_engine/
 │   ├── domain/                    # 纯领域模型与枚举（Decimal + ts_event）
 │   ├── strategy/                  # 单源合成器、增量指标、1H KeyZone 与 PA 插件
@@ -69,6 +70,10 @@ python -m venv .venv
 - **启动模拟盘实时闭环**（支持 `--dry-run` 仅听行情不发单）：
   ```powershell
   .\.venv\Scripts\python.exe scripts/run_live_demo.py
+  ```
+- **启动本地复盘看板**（浏览器打开 `http://127.0.0.1:8000`）：
+  ```powershell
+  .\.venv\Scripts\python.exe scripts/run_dashboard.py
   ```
 - **运行全部单元测试**：
   ```powershell

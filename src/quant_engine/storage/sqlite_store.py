@@ -1,4 +1,4 @@
-"""SQLite runtime store implementing the 5 core audit & chart-review tables."""
+"""SQLite runtime store with run_id & env_mode isolation across backtest, demo, and live."""
 
 import json
 import sqlite3
@@ -7,7 +7,7 @@ from pathlib import Path
 
 from quant_engine.domain.enums import (
     CloseReason,
-    MarketRegime,
+    EnvMode,
     OrderPurpose,
     OrderStatus,
     OrderType,
@@ -15,34 +15,67 @@ from quant_engine.domain.enums import (
     Side,
     SignalSource,
     Timeframe,
+    MarketRegime,
 )
 from quant_engine.domain.models import (
     Bar,
     ContextSnapshot,
     FillEvent,
     OrderSpec,
+    RunRecord,
     SignalRecord,
     TradeRecord,
 )
 
 
 class SQLiteStore:
-    """Manages SQLite persistence for bars, contexts, signals, orders/fills, and trades."""
+    """Manages isolated SQLite persistence keyed by run_id and env_mode."""
+
+    DATA_TABLES = (
+        "bars_snapshot",
+        "context_snapshots",
+        "signals",
+        "orders",
+        "fills",
+        "trades",
+    )
 
     def __init__(self, db_path: Path | str) -> None:
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self._db_path))
+        # Allow multi-threaded FastAPI read endpoints to share/open connections cleanly
+        self._conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 
-    def _init_schema(self) -> None:
-        cur = self._conn.cursor()
-        cur.executescript(
+    def _table_has_column(self, table: str, column: str) -> bool:
+        rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+        return any(r["name"] == column for r in rows)
+
+    def _table_exists(self, table: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        return row is not None
+
+    def _create_tables(self) -> None:
+        self._conn.executescript(
             """
             PRAGMA journal_mode=WAL;
 
+            CREATE TABLE IF NOT EXISTS runs (
+                run_id TEXT PRIMARY KEY,
+                env_mode TEXT NOT NULL,
+                name TEXT NOT NULL,
+                symbol TEXT NOT NULL DEFAULT '',
+                started_at INTEGER NOT NULL,
+                finished_at INTEGER,
+                params_json TEXT NOT NULL DEFAULT '{}',
+                summary_json TEXT NOT NULL DEFAULT '{}'
+            );
+
             CREATE TABLE IF NOT EXISTS bars_snapshot (
+                run_id TEXT NOT NULL DEFAULT 'default',
                 symbol TEXT NOT NULL,
                 timeframe TEXT NOT NULL,
                 ts_open INTEGER NOT NULL,
@@ -53,31 +86,36 @@ class SQLiteStore:
                 close TEXT NOT NULL,
                 volume TEXT NOT NULL,
                 is_closed INTEGER NOT NULL,
-                PRIMARY KEY (symbol, timeframe, ts_open)
+                PRIMARY KEY (run_id, symbol, timeframe, ts_open)
             );
 
             CREATE TABLE IF NOT EXISTS context_snapshots (
-                snapshot_id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL DEFAULT 'default',
+                snapshot_id TEXT NOT NULL,
                 symbol TEXT NOT NULL,
                 ts_event INTEGER NOT NULL,
                 regime TEXT NOT NULL,
                 htf_zones_json TEXT NOT NULL,
-                indicators_json TEXT NOT NULL
+                indicators_json TEXT NOT NULL,
+                PRIMARY KEY (run_id, snapshot_id)
             );
 
             CREATE TABLE IF NOT EXISTS signals (
-                signal_id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL DEFAULT 'default',
+                signal_id TEXT NOT NULL,
                 ts_event INTEGER NOT NULL,
                 symbol TEXT NOT NULL,
                 source TEXT NOT NULL,
                 scenario_tag TEXT NOT NULL,
                 plan_json TEXT NOT NULL,
                 risk_decision TEXT NOT NULL,
-                reject_reason TEXT NOT NULL
+                reject_reason TEXT NOT NULL,
+                PRIMARY KEY (run_id, signal_id)
             );
 
             CREATE TABLE IF NOT EXISTS orders (
-                client_order_id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL DEFAULT 'default',
+                client_order_id TEXT NOT NULL,
                 position_id TEXT NOT NULL,
                 symbol TEXT NOT NULL,
                 side TEXT NOT NULL,
@@ -87,11 +125,13 @@ class SQLiteStore:
                 price TEXT,
                 stop_price TEXT,
                 reduce_only INTEGER NOT NULL,
-                ts_event INTEGER NOT NULL
+                ts_event INTEGER NOT NULL,
+                PRIMARY KEY (run_id, client_order_id)
             );
 
             CREATE TABLE IF NOT EXISTS fills (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL DEFAULT 'default',
                 client_order_id TEXT NOT NULL,
                 exchange_order_id TEXT NOT NULL,
                 position_id TEXT NOT NULL,
@@ -110,7 +150,8 @@ class SQLiteStore:
             );
 
             CREATE TABLE IF NOT EXISTS trades (
-                position_id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL DEFAULT 'default',
+                position_id TEXT NOT NULL,
                 symbol TEXT NOT NULL,
                 side TEXT NOT NULL,
                 open_scenario TEXT NOT NULL,
@@ -122,20 +163,186 @@ class SQLiteStore:
                 net_pnl TEXT NOT NULL,
                 realized_r TEXT NOT NULL,
                 mfe_r TEXT NOT NULL,
-                mae_r TEXT NOT NULL
+                mae_r TEXT NOT NULL,
+                PRIMARY KEY (run_id, position_id)
             );
+
+            CREATE INDEX IF NOT EXISTS idx_ctx_run_sym_ts ON context_snapshots(run_id, symbol, ts_event);
+            CREATE INDEX IF NOT EXISTS idx_sig_run_sym_ts ON signals(run_id, symbol, ts_event);
+            CREATE INDEX IF NOT EXISTS idx_ord_run_sym_ts ON orders(run_id, symbol, ts_event);
+            CREATE INDEX IF NOT EXISTS idx_fills_run_pos ON fills(run_id, position_id);
+            CREATE INDEX IF NOT EXISTS idx_trades_run_sym_ts ON trades(run_id, symbol, open_ts);
             """
         )
         self._conn.commit()
 
-    def save_bar(self, bar: Bar) -> None:
+    def _init_schema(self) -> None:
+        # Migrate legacy single-tenant tables (pre-run_id) without losing existing demo records
+        if self._table_exists("bars_snapshot") and not self._table_has_column("bars_snapshot", "run_id"):
+            self._migrate_legacy_schema()
+        else:
+            self._create_tables()
+
+    def _migrate_legacy_schema(self) -> None:
+        legacy_run_id = "demo_legacy"
+        cur = self._conn.cursor()
+        for tbl in self.DATA_TABLES:
+            if self._table_exists(tbl):
+                cur.execute(f"ALTER TABLE {tbl} RENAME TO _legacy_{tbl}")
+        self._conn.commit()
+
+        self._create_tables()
+
+        if self._table_exists("_legacy_bars_snapshot"):
+            self._conn.execute(
+                """
+                INSERT INTO bars_snapshot (run_id, symbol, timeframe, ts_open, ts_close, open, high, low, close, volume, is_closed)
+                SELECT ?, symbol, timeframe, ts_open, ts_close, open, high, low, close, volume, is_closed FROM _legacy_bars_snapshot
+                """,
+                (legacy_run_id,),
+            )
+        if self._table_exists("_legacy_context_snapshots"):
+            self._conn.execute(
+                """
+                INSERT INTO context_snapshots (run_id, snapshot_id, symbol, ts_event, regime, htf_zones_json, indicators_json)
+                SELECT ?, snapshot_id, symbol, ts_event, regime, htf_zones_json, indicators_json FROM _legacy_context_snapshots
+                """,
+                (legacy_run_id,),
+            )
+        if self._table_exists("_legacy_signals"):
+            self._conn.execute(
+                """
+                INSERT INTO signals (run_id, signal_id, ts_event, symbol, source, scenario_tag, plan_json, risk_decision, reject_reason)
+                SELECT ?, signal_id, ts_event, symbol, source, scenario_tag, plan_json, risk_decision, reject_reason FROM _legacy_signals
+                """,
+                (legacy_run_id,),
+            )
+        if self._table_exists("_legacy_orders"):
+            self._conn.execute(
+                """
+                INSERT INTO orders (run_id, client_order_id, position_id, symbol, side, purpose, order_type, quantity, price, stop_price, reduce_only, ts_event)
+                SELECT ?, client_order_id, position_id, symbol, side, purpose, order_type, quantity, price, stop_price, reduce_only, ts_event FROM _legacy_orders
+                """,
+                (legacy_run_id,),
+            )
+        if self._table_exists("_legacy_fills"):
+            self._conn.execute(
+                """
+                INSERT INTO fills (run_id, client_order_id, exchange_order_id, position_id, symbol, purpose, side, order_type, expected_price, fill_price, slippage_bps, quantity, fee, fee_asset, status, ts_event)
+                SELECT ?, client_order_id, exchange_order_id, position_id, symbol, purpose, side, order_type, expected_price, fill_price, slippage_bps, quantity, fee, fee_asset, status, ts_event FROM _legacy_fills
+                """,
+                (legacy_run_id,),
+            )
+        if self._table_exists("_legacy_trades"):
+            self._conn.execute(
+                """
+                INSERT INTO trades (run_id, position_id, symbol, side, open_scenario, open_ts, close_ts, close_reason, gross_pnl, total_fee, net_pnl, realized_r, mfe_r, mae_r)
+                SELECT ?, position_id, symbol, side, open_scenario, open_ts, close_ts, close_reason, gross_pnl, total_fee, net_pnl, realized_r, mfe_r, mae_r FROM _legacy_trades
+                """,
+                (legacy_run_id,),
+            )
+
+        row = self._conn.execute(
+            "SELECT MIN(ts_open) AS min_ts, MAX(ts_close) AS max_ts FROM bars_snapshot WHERE run_id = ?",
+            (legacy_run_id,),
+        ).fetchone()
+        started_at = int(row["min_ts"]) if row and row["min_ts"] is not None else 0
+        finished_at = int(row["max_ts"]) if row and row["max_ts"] is not None else None
+        self.upsert_run(
+            RunRecord(
+                run_id=legacy_run_id,
+                env_mode=EnvMode.DEMO,
+                name="模拟盘历史记录 (迁移)",
+                symbol="ALL",
+                started_at=started_at,
+                finished_at=finished_at,
+            )
+        )
+
+        for tbl in self.DATA_TABLES:
+            self._conn.execute(f"DROP TABLE IF EXISTS _legacy_{tbl}")
+        self._conn.commit()
+
+    def upsert_run(self, run: RunRecord) -> None:
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO runs
+            (run_id, env_mode, name, symbol, started_at, finished_at, params_json, summary_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run.run_id,
+                run.env_mode.value,
+                run.name,
+                run.symbol,
+                run.started_at,
+                run.finished_at,
+                run.params_json,
+                run.summary_json,
+            ),
+        )
+        self._conn.commit()
+
+    def get_run(self, run_id: str) -> RunRecord | None:
+        row = self._conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        if row is None:
+            return None
+        return RunRecord(
+            run_id=row["run_id"],
+            env_mode=EnvMode(row["env_mode"]),
+            name=row["name"],
+            symbol=row["symbol"],
+            started_at=int(row["started_at"]),
+            finished_at=int(row["finished_at"]) if row["finished_at"] is not None else None,
+            params_json=row["params_json"],
+            summary_json=row["summary_json"],
+        )
+
+    def list_runs(
+        self, env_mode: EnvMode | None = None, symbol: str | None = None
+    ) -> list[RunRecord]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if env_mode is not None:
+            clauses.append("env_mode = ?")
+            params.append(env_mode.value)
+        if symbol:
+            clauses.append("(symbol = ? OR symbol = 'ALL')")
+            params.append(symbol)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn.execute(
+            f"SELECT * FROM runs {where_sql} ORDER BY started_at DESC, rowid DESC", params
+        ).fetchall()
+        return [
+            RunRecord(
+                run_id=row["run_id"],
+                env_mode=EnvMode(row["env_mode"]),
+                name=row["name"],
+                symbol=row["symbol"],
+                started_at=int(row["started_at"]),
+                finished_at=int(row["finished_at"]) if row["finished_at"] is not None else None,
+                params_json=row["params_json"],
+                summary_json=row["summary_json"],
+            )
+            for row in rows
+        ]
+
+    def list_run_symbols(self, run_id: str) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT symbol FROM bars_snapshot WHERE run_id = ? ORDER BY symbol ASC",
+            (run_id,),
+        ).fetchall()
+        return [str(r["symbol"]) for r in rows]
+
+    def save_bar(self, bar: Bar, run_id: str = "default") -> None:
         self._conn.execute(
             """
             INSERT OR REPLACE INTO bars_snapshot
-            (symbol, timeframe, ts_open, ts_close, open, high, low, close, volume, is_closed)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (run_id, symbol, timeframe, ts_open, ts_close, open, high, low, close, volume, is_closed)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                run_id,
                 bar.symbol,
                 bar.timeframe.value,
                 bar.ts_open,
@@ -150,14 +357,44 @@ class SQLiteStore:
         )
         self._conn.commit()
 
-    def save_context_snapshot(self, snapshot: ContextSnapshot) -> None:
+    def save_bars_bulk(self, bars: list[Bar], run_id: str = "default") -> None:
+        """Batch-insert bars in a single transaction for fast backtest persistence."""
+        if not bars:
+            return
+        self._conn.executemany(
+            """
+            INSERT OR REPLACE INTO bars_snapshot
+            (run_id, symbol, timeframe, ts_open, ts_close, open, high, low, close, volume, is_closed)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    run_id,
+                    b.symbol,
+                    b.timeframe.value,
+                    b.ts_open,
+                    b.ts_close,
+                    str(b.open),
+                    str(b.high),
+                    str(b.low),
+                    str(b.close),
+                    str(b.volume),
+                    1 if b.is_closed else 0,
+                )
+                for b in bars
+            ],
+        )
+        self._conn.commit()
+
+    def save_context_snapshot(self, snapshot: ContextSnapshot, run_id: str = "default") -> None:
         self._conn.execute(
             """
             INSERT OR REPLACE INTO context_snapshots
-            (snapshot_id, symbol, ts_event, regime, htf_zones_json, indicators_json)
-            VALUES (?, ?, ?, ?, ?, ?)
+            (run_id, snapshot_id, symbol, ts_event, regime, htf_zones_json, indicators_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                run_id,
                 snapshot.snapshot_id,
                 snapshot.symbol,
                 snapshot.ts_event,
@@ -168,14 +405,15 @@ class SQLiteStore:
         )
         self._conn.commit()
 
-    def save_signal(self, record: SignalRecord) -> None:
+    def save_signal(self, record: SignalRecord, run_id: str = "default") -> None:
         self._conn.execute(
             """
             INSERT OR REPLACE INTO signals
-            (signal_id, ts_event, symbol, source, scenario_tag, plan_json, risk_decision, reject_reason)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            (run_id, signal_id, ts_event, symbol, source, scenario_tag, plan_json, risk_decision, reject_reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                run_id,
                 record.signal_id,
                 record.ts_event,
                 record.symbol,
@@ -188,14 +426,15 @@ class SQLiteStore:
         )
         self._conn.commit()
 
-    def save_order(self, order: OrderSpec) -> None:
+    def save_order(self, order: OrderSpec, run_id: str = "default") -> None:
         self._conn.execute(
             """
             INSERT OR REPLACE INTO orders
-            (client_order_id, position_id, symbol, side, purpose, order_type, quantity, price, stop_price, reduce_only, ts_event)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (run_id, client_order_id, position_id, symbol, side, purpose, order_type, quantity, price, stop_price, reduce_only, ts_event)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                run_id,
                 order.client_order_id,
                 order.position_id,
                 order.symbol,
@@ -211,15 +450,16 @@ class SQLiteStore:
         )
         self._conn.commit()
 
-    def save_fill(self, fill: FillEvent) -> None:
+    def save_fill(self, fill: FillEvent, run_id: str = "default") -> None:
         self._conn.execute(
             """
             INSERT INTO fills
-            (client_order_id, exchange_order_id, position_id, symbol, purpose, side, order_type,
+            (run_id, client_order_id, exchange_order_id, position_id, symbol, purpose, side, order_type,
              expected_price, fill_price, slippage_bps, quantity, fee, fee_asset, status, ts_event)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                run_id,
                 fill.client_order_id,
                 fill.exchange_order_id,
                 fill.position_id,
@@ -239,15 +479,16 @@ class SQLiteStore:
         )
         self._conn.commit()
 
-    def save_trade(self, trade: TradeRecord) -> None:
+    def save_trade(self, trade: TradeRecord, run_id: str = "default") -> None:
         self._conn.execute(
             """
             INSERT OR REPLACE INTO trades
-            (position_id, symbol, side, open_scenario, open_ts, close_ts, close_reason,
+            (run_id, position_id, symbol, side, open_scenario, open_ts, close_ts, close_reason,
              gross_pnl, total_fee, net_pnl, realized_r, mfe_r, mae_r)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                run_id,
                 trade.position_id,
                 trade.symbol,
                 trade.side.value,
@@ -265,8 +506,151 @@ class SQLiteStore:
         )
         self._conn.commit()
 
-    def list_trades(self) -> list[TradeRecord]:
-        rows = self._conn.execute("SELECT * FROM trades ORDER BY open_ts ASC").fetchall()
+    def list_bars(self, run_id: str, symbol: str, timeframe: Timeframe) -> list[Bar]:
+        rows = self._conn.execute(
+            """
+            SELECT * FROM bars_snapshot
+            WHERE run_id = ? AND symbol = ? AND timeframe = ?
+            ORDER BY ts_open ASC
+            """,
+            (run_id, symbol, timeframe.value),
+        ).fetchall()
+        return [
+            Bar(
+                symbol=row["symbol"],
+                timeframe=Timeframe(row["timeframe"]),
+                ts_open=int(row["ts_open"]),
+                ts_close=int(row["ts_close"]),
+                open=Decimal(row["open"]),
+                high=Decimal(row["high"]),
+                low=Decimal(row["low"]),
+                close=Decimal(row["close"]),
+                volume=Decimal(row["volume"]),
+                is_closed=bool(row["is_closed"]),
+            )
+            for row in rows
+        ]
+
+    def list_context_snapshots(self, run_id: str, symbol: str | None = None) -> list[ContextSnapshot]:
+        if symbol:
+            rows = self._conn.execute(
+                "SELECT * FROM context_snapshots WHERE run_id = ? AND symbol = ? ORDER BY ts_event ASC",
+                (run_id, symbol),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM context_snapshots WHERE run_id = ? ORDER BY ts_event ASC",
+                (run_id,),
+            ).fetchall()
+        return [
+            ContextSnapshot(
+                snapshot_id=row["snapshot_id"],
+                symbol=row["symbol"],
+                ts_event=int(row["ts_event"]),
+                regime=MarketRegime(row["regime"]),
+                htf_zones=json.loads(row["htf_zones_json"]),
+                indicators=json.loads(row["indicators_json"]),
+            )
+            for row in rows
+        ]
+
+    def list_signals(self, run_id: str, symbol: str | None = None) -> list[SignalRecord]:
+        if symbol:
+            rows = self._conn.execute(
+                "SELECT * FROM signals WHERE run_id = ? AND symbol = ? ORDER BY ts_event ASC",
+                (run_id, symbol),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM signals WHERE run_id = ? ORDER BY ts_event ASC",
+                (run_id,),
+            ).fetchall()
+        return [
+            SignalRecord(
+                signal_id=row["signal_id"],
+                ts_event=int(row["ts_event"]),
+                symbol=row["symbol"],
+                source=SignalSource(row["source"]),
+                scenario_tag=row["scenario_tag"],
+                plan_json=row["plan_json"],
+                risk_decision=RiskDecision(row["risk_decision"]),
+                reject_reason=row["reject_reason"],
+            )
+            for row in rows
+        ]
+
+    def list_orders(self, run_id: str, symbol: str | None = None) -> list[OrderSpec]:
+        if symbol:
+            rows = self._conn.execute(
+                "SELECT * FROM orders WHERE run_id = ? AND symbol = ? ORDER BY ts_event ASC",
+                (run_id, symbol),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM orders WHERE run_id = ? ORDER BY ts_event ASC",
+                (run_id,),
+            ).fetchall()
+        return [
+            OrderSpec(
+                client_order_id=row["client_order_id"],
+                position_id=row["position_id"],
+                symbol=row["symbol"],
+                side=Side(row["side"]),
+                purpose=OrderPurpose(row["purpose"]),
+                order_type=OrderType(row["order_type"]),
+                quantity=Decimal(row["quantity"]),
+                price=Decimal(row["price"]) if row["price"] is not None else None,
+                stop_price=Decimal(row["stop_price"]) if row["stop_price"] is not None else None,
+                reduce_only=bool(row["reduce_only"]),
+                ts_event=int(row["ts_event"]),
+            )
+            for row in rows
+        ]
+
+    def list_fills(self, run_id: str, symbol: str | None = None) -> list[FillEvent]:
+        if symbol:
+            rows = self._conn.execute(
+                "SELECT * FROM fills WHERE run_id = ? AND symbol = ? ORDER BY ts_event ASC",
+                (run_id, symbol),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM fills WHERE run_id = ? ORDER BY ts_event ASC",
+                (run_id,),
+            ).fetchall()
+        return [
+            FillEvent(
+                client_order_id=row["client_order_id"],
+                exchange_order_id=row["exchange_order_id"],
+                position_id=row["position_id"],
+                symbol=row["symbol"],
+                purpose=OrderPurpose(row["purpose"]),
+                side=Side(row["side"]),
+                order_type=OrderType(row["order_type"]),
+                expected_price=Decimal(row["expected_price"]) if row["expected_price"] is not None else None,
+                fill_price=Decimal(row["fill_price"]),
+                quantity=Decimal(row["quantity"]),
+                fee=Decimal(row["fee"]),
+                fee_asset=row["fee_asset"],
+                status=OrderStatus(row["status"]),
+                ts_event=int(row["ts_event"]),
+            )
+            for row in rows
+        ]
+
+    def list_trades(self, run_id: str | None = None, symbol: str | None = None) -> list[TradeRecord]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
+        if symbol is not None:
+            clauses.append("symbol = ?")
+            params.append(symbol)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn.execute(
+            f"SELECT * FROM trades {where_sql} ORDER BY open_ts ASC", params
+        ).fetchall()
         return [
             TradeRecord(
                 position_id=row["position_id"],
@@ -286,11 +670,16 @@ class SQLiteStore:
             for row in rows
         ]
 
-    def count_rows(self, table: str) -> int:
-        allowed = {"bars_snapshot", "context_snapshots", "signals", "orders", "fills", "trades"}
+    def count_rows(self, table: str, run_id: str | None = None) -> int:
+        allowed = {"runs", *self.DATA_TABLES}
         if table not in allowed:
             raise ValueError(f"Unsupported table: {table}")
-        row = self._conn.execute(f"SELECT COUNT(*) AS cnt FROM {table}").fetchone()
+        if run_id is not None and table != "runs":
+            row = self._conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM {table} WHERE run_id = ?", (run_id,)
+            ).fetchone()
+        else:
+            row = self._conn.execute(f"SELECT COUNT(*) AS cnt FROM {table}").fetchone()
         return int(row["cnt"])
 
     def close(self) -> None:

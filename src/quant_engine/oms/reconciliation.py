@@ -56,6 +56,7 @@ class ReconciliationEngine:
         config: ReconciliationConfig | None = None,
         store: SQLiteStore | None = None,
         notifier: Notifier | None = None,
+        run_id: str = "default",
     ) -> None:
         self._executor = executor
         self._oms = oms
@@ -63,6 +64,7 @@ class ReconciliationEngine:
         self._cfg = config or ReconciliationConfig()
         self._store = store
         self._notifier = notifier or ConsoleNotifier()
+        self._run_id = run_id
         self.is_reconciling: bool = False
 
     def reconcile(self, reason: str, now_ts_ms: int) -> ReconciliationReport:
@@ -178,7 +180,7 @@ class ReconciliationEngine:
             self._executor.place_order(sl_order)
             ctx.active_sl_order_id = sl_cid
             if self._store is not None:
-                self._store.save_order(sl_order)
+                self._store.save_order(sl_order, run_id=self._run_id)
             report.restored_sl_orders.append(sl_cid)
 
         self._oms.positions[pos_id] = ctx
@@ -243,7 +245,7 @@ class ReconciliationEngine:
             mae_r=ctx.mae_r,
         )
         if self._store is not None:
-            self._store.save_trade(record)
+            self._store.save_trade(record, run_id=self._run_id)
         report.settled_offline_closes.append(ctx.position_id)
         self._notifier.send(
             "对账结算: 断线期间已平仓",
@@ -283,7 +285,7 @@ class ReconciliationEngine:
         self._executor.place_order(sl_order)
         ctx.active_sl_order_id = sl_cid
         if self._store is not None:
-            self._store.save_order(sl_order)
+            self._store.save_order(sl_order, run_id=self._run_id)
         report.restored_sl_orders.append(sl_cid)
         self._notifier.send(
             "对账补单: 已恢复原生止损单",

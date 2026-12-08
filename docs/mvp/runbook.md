@@ -73,6 +73,7 @@
 | `--days` | `int` | `90` | 冷启动或 `--refresh` 时向前回溯的天数 |
 | `--update` | `flag` | `false` | 增量拉取自缓存最后一根 K 线之后的新数据 |
 | `--refresh` | `flag` | `false` | 强制重新拉取全量 `--days` 天数据并覆盖缓存 |
+| `--no-save-db` | `flag` | `false` | 不将本轮回测记录写入 SQLite（默认每轮自动以独立 `run_id` 落盘供看板复盘） |
 | `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 
 ---
@@ -104,7 +105,23 @@
 
 ---
 
-## 4. 运行单元测试
+## 4. 启动本地复盘看板（`scripts/run_dashboard.py`）
+
+启动本地 Web 服务（`FastAPI + TradingView lightweight-charts`），按 **回测 / 模拟盘 / 实盘** 及独立 `run_id` 隔离展示各轮历史记录：
+
+```powershell
+.\.venv\Scripts\python.exe scripts/run_dashboard.py
+```
+
+| 参数 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `--host` | `str` | `127.0.0.1` | 监听地址 |
+| `--port` | `int` | `8000` | Web 服务端口（浏览器访问 `http://127.0.0.1:8000`） |
+| `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
+
+---
+
+## 5. 运行单元测试
 
 ```powershell
 .\.venv\Scripts\pytest.exe -v

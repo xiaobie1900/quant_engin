@@ -6,6 +6,7 @@ from typing import Any
 
 from quant_engine.domain.enums import (
     CloseReason,
+    EnvMode,
     ExitMode,
     MarketRegime,
     OrderPurpose,
@@ -289,3 +290,17 @@ class TradeRecord:
     realized_r: Decimal
     mfe_r: Decimal
     mae_r: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class RunRecord:
+    """Metadata describing an isolated backtest round or live/demo session."""
+
+    run_id: str
+    env_mode: EnvMode
+    name: str
+    symbol: str
+    started_at: int
+    finished_at: int | None = None
+    params_json: str = "{}"
+    summary_json: str = "{}"
