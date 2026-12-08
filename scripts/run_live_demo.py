@@ -6,7 +6,7 @@ import asyncio
 from quant_engine.adapters.binance_demo import BinanceDemoExecutor
 from quant_engine.adapters.notifier import build_notifier
 from quant_engine.config import AppConfig
-from quant_engine.domain.enums import Timeframe
+from quant_engine.domain.enums import EnvMode, Timeframe
 from quant_engine.live.engine import LiveTradingEngine
 from quant_engine.storage.parquet_store import ParquetBarStore
 from quant_engine.storage.sqlite_store import SQLiteStore
@@ -26,7 +26,8 @@ def parse_args() -> argparse.Namespace:
 async def _run() -> None:
     args = parse_args()
     cfg = AppConfig.from_yaml(args.config)
-    store = SQLiteStore(cfg.storage.sqlite_path)
+    env_mode = EnvMode.DEMO if cfg.binance.use_demo else EnvMode.MAINNET
+    store = SQLiteStore(cfg.storage.db_path_for(env_mode))
     notifier = build_notifier(cfg.notifier, cfg.proxy)
     executor = BinanceDemoExecutor(cfg.binance, cfg.proxy)
 

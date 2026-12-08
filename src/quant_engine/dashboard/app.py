@@ -16,11 +16,15 @@ STATIC_DIR = Path(__file__).parent / "static"
 ZERO = Decimal("0")
 
 
-def create_app(db_path: Path | str) -> FastAPI:
-    """Create the FastAPI review dashboard application bound to SQLiteStore."""
+def create_app(db_paths: dict[EnvMode, Path | str] | Path | str) -> FastAPI:
+    """Create the FastAPI review dashboard bound to isolated per-environment SQLite stores."""
     app = FastAPI(title="Quant Engine 复盘看板", version="0.1.0")
-    store = SQLiteStore(db_path)
-    app.state.store = store
+    if isinstance(db_paths, (Path, str)):
+        stores: dict[EnvMode, SQLiteStore] = {EnvMode.BACKTEST: SQLiteStore(db_paths)}
+    else:
+        # Open one independent SQLiteStore per environment (backtest.db / demo.db / mainnet.db)
+        stores = {mode: SQLiteStore(path) for mode, path in db_paths.items()}
+    app.state.stores = stores
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -35,37 +39,42 @@ def create_app(db_path: Path | str) -> FastAPI:
         symbol: str | None = Query(default=None),
     ) -> list[dict[str, Any]]:
         parsed_mode = EnvMode(env_mode) if env_mode else None
-        runs = store.list_runs(env_mode=parsed_mode, symbol=symbol or None)
+        target_stores = (
+            [stores[parsed_mode]] if (parsed_mode and parsed_mode in stores) else list(stores.values())
+        )
         payload: list[dict[str, Any]] = []
 
-        for r in runs:
-            trades = store.list_trades(run_id=r.run_id)
-            trade_count = len(trades)
-            net_pnl = sum((t.net_pnl for t in trades), ZERO)
-            wins = sum(1 for t in trades if t.net_pnl > ZERO)
-            win_rate = (wins / trade_count * 100.0) if trade_count > 0 else 0.0
-            signal_count = store.count_rows("signals", run_id=r.run_id)
-            order_count = store.count_rows("orders", run_id=r.run_id)
-            symbols = store.list_run_symbols(r.run_id)
+        for store in target_stores:
+            runs = store.list_runs(env_mode=parsed_mode, symbol=symbol or None)
+            for r in runs:
+                trades = store.list_trades(run_id=r.run_id)
+                trade_count = len(trades)
+                net_pnl = sum((t.net_pnl for t in trades), ZERO)
+                wins = sum(1 for t in trades if t.net_pnl > ZERO)
+                win_rate = (wins / trade_count * 100.0) if trade_count > 0 else 0.0
+                signal_count = store.count_rows("signals", run_id=r.run_id)
+                order_count = store.count_rows("orders", run_id=r.run_id)
+                symbols = store.list_run_symbols(r.run_id)
 
-            payload.append(
-                {
-                    "run_id": r.run_id,
-                    "env_mode": r.env_mode.value,
-                    "name": r.name,
-                    "symbol": r.symbol,
-                    "symbols": symbols,
-                    "started_at": r.started_at,
-                    "finished_at": r.finished_at,
-                    "params": json.loads(r.params_json or "{}"),
-                    "summary": json.loads(r.summary_json or "{}"),
-                    "trade_count": trade_count,
-                    "signal_count": signal_count,
-                    "order_count": order_count,
-                    "net_pnl": f"{net_pnl:.2f}",
-                    "win_rate": round(win_rate, 1),
-                }
-            )
+                payload.append(
+                    {
+                        "run_id": r.run_id,
+                        "env_mode": r.env_mode.value,
+                        "name": r.name,
+                        "symbol": r.symbol,
+                        "symbols": symbols,
+                        "started_at": r.started_at,
+                        "finished_at": r.finished_at,
+                        "params": json.loads(r.params_json or "{}"),
+                        "summary": json.loads(r.summary_json or "{}"),
+                        "trade_count": trade_count,
+                        "signal_count": signal_count,
+                        "order_count": order_count,
+                        "net_pnl": f"{net_pnl:.2f}",
+                        "win_rate": round(win_rate, 1),
+                    }
+                )
+        payload.sort(key=lambda item: item["started_at"], reverse=True)
         return payload
 
     @app.get("/api/runs/{run_id}/detail")
@@ -74,8 +83,15 @@ def create_app(db_path: Path | str) -> FastAPI:
         symbol: str | None = Query(default=None),
         timeframe: str = Query(default="5m"),
     ) -> dict[str, Any]:
-        run = store.get_run(run_id)
-        if run is None:
+        store: SQLiteStore | None = None
+        run = None
+        for candidate in stores.values():
+            found = candidate.get_run(run_id)
+            if found is not None:
+                store = candidate
+                run = found
+                break
+        if run is None or store is None:
             raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
 
         available_symbols = store.list_run_symbols(run_id)

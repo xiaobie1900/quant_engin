@@ -8,6 +8,7 @@ import yaml
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from quant_engine.domain.enums import EnvMode
 from quant_engine.domain.models import InstrumentSpec
 
 
@@ -28,8 +29,26 @@ class ProxyConfig(BaseModel):
 
 
 class StorageConfig(BaseModel):
-    sqlite_path: Path = Path("data/quant_engine.db")
+    """Per-environment physical SQLite DB paths plus Parquet historical cache dir."""
+
+    backtest_db_path: Path = Path("data/backtest.db")
+    demo_db_path: Path = Path("data/demo.db")
+    mainnet_db_path: Path = Path("data/mainnet.db")
     parquet_dir: Path = Path("data/parquet")
+
+    def db_path_for(self, env_mode: EnvMode) -> Path:
+        if env_mode is EnvMode.BACKTEST:
+            return self.backtest_db_path
+        if env_mode is EnvMode.DEMO:
+            return self.demo_db_path
+        return self.mainnet_db_path
+
+    def all_db_paths(self) -> dict[EnvMode, Path]:
+        return {
+            EnvMode.BACKTEST: self.backtest_db_path,
+            EnvMode.DEMO: self.demo_db_path,
+            EnvMode.MAINNET: self.mainnet_db_path,
+        }
 
 
 class RiskConfig(BaseModel):

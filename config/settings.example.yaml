@@ -6,7 +6,9 @@ proxy:
   timeout_seconds: 15.0
 
 storage:
-  sqlite_path: "data/quant_engine.db"
+  backtest_db_path: "data/backtest.db"
+  demo_db_path: "data/demo.db"
+  mainnet_db_path: "data/mainnet.db"
   parquet_dir: "data/parquet"
 
 risk:

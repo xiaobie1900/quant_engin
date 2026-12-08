@@ -94,24 +94,58 @@ def test_legacy_sqlite_migration_preserves_demo_data(tmp_path: Path) -> None:
     store.close()
 
 
-def test_dashboard_isolates_multiple_backtest_rounds(tmp_path: Path) -> None:
-    db_file = tmp_path / "dash.db"
-    store = SQLiteStore(db_file)
+def test_dashboard_isolates_multiple_backtest_rounds_and_three_dbs(tmp_path: Path) -> None:
+    bt_db = tmp_path / "backtest.db"
+    demo_db = tmp_path / "demo.db"
+    live_db = tmp_path / "mainnet.db"
+
+    bt_store = SQLiteStore(bt_db)
     inst = InstrumentSpec("BTCUSDT", Decimal("0.1"), Decimal("0.001"), Decimal("5"), "CRYPTO_MAJOR")
-    runner = BacktestRunner(inst, [BreakoutAILScenario()], store=store)
+    runner = BacktestRunner(inst, [BreakoutAILScenario()], store=bt_store)
     bars = _make_bars(40)
 
     r1 = runner.run(bars, run_name="第1轮回测")
     r2 = runner.run(bars, run_name="第2轮回测")
     assert r1.run_id != r2.run_id
-    store.close()
+    bt_store.close()
 
-    client = TestClient(create_app(db_file))
-    resp_runs = client.get("/api/runs?env_mode=BACKTEST")
-    assert resp_runs.status_code == 200
-    runs_data = resp_runs.json()
-    assert len(runs_data) == 2
-    assert {r["run_id"] for r in runs_data} == {r1.run_id, r2.run_id}
+    # Seed an independent DEMO run in demo.db to verify physical 3-DB isolation
+    from quant_engine.domain.models import RunRecord
+
+    demo_store = SQLiteStore(demo_db)
+    demo_store.upsert_run(
+        RunRecord(
+            run_id="demo_session_1",
+            env_mode=EnvMode.DEMO,
+            name="模拟盘测试",
+            symbol="BTCUSDT",
+            started_at=1700009999000,
+        )
+    )
+    demo_store.close()
+
+    client = TestClient(
+        create_app(
+            {
+                EnvMode.BACKTEST: bt_db,
+                EnvMode.DEMO: demo_db,
+                EnvMode.MAINNET: live_db,
+            }
+        )
+    )
+    all_runs = client.get("/api/runs").json()
+    assert len(all_runs) == 3
+
+    bt_runs = client.get("/api/runs?env_mode=BACKTEST").json()
+    assert len(bt_runs) == 2
+    assert {r["run_id"] for r in bt_runs} == {r1.run_id, r2.run_id}
+
+    demo_runs = client.get("/api/runs?env_mode=DEMO").json()
+    assert len(demo_runs) == 1
+    assert demo_runs[0]["run_id"] == "demo_session_1"
+
+    live_runs = client.get("/api/runs?env_mode=MAINNET").json()
+    assert live_runs == []
 
     resp_detail = client.get(f"/api/runs/{r1.run_id}/detail?timeframe=5m")
     assert resp_detail.status_code == 200

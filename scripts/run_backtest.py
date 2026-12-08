@@ -14,7 +14,7 @@ import time
 from quant_engine.adapters.binance_history import BinanceHistoryFetcher
 from quant_engine.backtest.runner import BacktestReport, BacktestRunner
 from quant_engine.config import AppConfig
-from quant_engine.domain.enums import Timeframe
+from quant_engine.domain.enums import EnvMode, Timeframe
 from quant_engine.domain.models import Bar
 from quant_engine.storage.parquet_store import ParquetBarStore
 from quant_engine.storage.sqlite_store import SQLiteStore
@@ -113,7 +113,7 @@ def main() -> None:
     instruments = cfg.instrument_map()
     fetcher = BinanceHistoryFetcher(proxy_config=cfg.proxy, binance_config=cfg.binance)
     pq_store = ParquetBarStore(cfg.storage.parquet_dir)
-    store = None if args.no_save_db else SQLiteStore(cfg.storage.sqlite_path)
+    store = None if args.no_save_db else SQLiteStore(cfg.storage.db_path_for(EnvMode.BACKTEST))
     initial_equity = Decimal("10000")
     run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
 

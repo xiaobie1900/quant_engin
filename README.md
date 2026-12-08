@@ -12,7 +12,7 @@
 - **组合风控门控（`PortfolioRiskGate`）**：信号去重、跨 UTC 自然日熔断、最小止损幅度保护、1H 空间 `R:R` 过滤、以损定仓，以及同向相关性分组风险上限。
 - **多持仓状态机 & 自动对账**：按 `position_id` 管理生命周期（`Buy/Sell Stop` TTL、保本/追踪止损、`PremiseInvalidation`、`TimeStop`、`MFE/MAE`）；支持启动/重连自动对账（`ReconciliationEngine`）。
 - **双引擎数据通道**：支持主网 5m WebSocket 实时流，并在代理环境下自动降级/切换为 REST 5m 收盘轮询（严格去重）。
-- **全链路持久化**：`Parquet`（历史 5m K 线缓存）+ `SQLite`（6 张运行期审计与复盘表）。
+- **全链路持久化与物理隔离**：`Parquet`（历史 5m K 线缓存）+ 按环境物理分库（`data/backtest.db`、`data/demo.db`、`data/mainnet.db`），回测库内以 `run_id` 隔离多轮回测互不覆盖。
 
 ---
 

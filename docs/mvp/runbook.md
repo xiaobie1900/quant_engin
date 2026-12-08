@@ -29,7 +29,9 @@
 核心配置位于 [settings.example.yaml](file:///e:/Files/quant/quant_engine/config/settings.example.yaml)：
 
 - **`storage`**：
-  - `sqlite_path`：运行期业务库路径（默认 `data/quant_engine.db`）
+  - `backtest_db_path`：回测专用 SQLite 库（默认 `data/backtest.db`，库内按 `run_id` 隔离多轮回测）
+  - `demo_db_path`：模拟盘专用 SQLite 库（默认 `data/demo.db`）
+  - `mainnet_db_path`：实盘专用 SQLite 库（默认 `data/mainnet.db`）
   - `parquet_dir`：历史 5m K 线缓存目录（默认 `data/parquet`）
 - **`risk`**：
   - `risk_per_trade_pct`：单笔止损风险占权益比例（默认 `0.01`，即 `1%`）
