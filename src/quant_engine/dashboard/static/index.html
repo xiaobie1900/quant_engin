@@ -106,6 +106,11 @@
     table { width: 100%; border-collapse: collapse; }
     th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
     th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 600; }
+    th.sortable { cursor: pointer; user-select: none; }
+    th.sortable:hover { color: var(--text); background: #1c222b; }
+    th.sortable.sorted { color: var(--accent); }
+    .sort-icon { display: inline-block; margin-left: 4px; font-size: 10px; opacity: 0.45; }
+    th.sortable.sorted .sort-icon { opacity: 1; color: var(--accent); }
     tr.clickable:hover { background: #1f2937; cursor: pointer; }
     .badge { padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
     .badge.BACKTEST { background: #1f6feb33; color: #79c0ff; }
@@ -172,6 +177,80 @@
     let currentDetail = null;
     let currentTab = "trades";
     let priceLines = [];
+    const sortState = {
+      trades: { key: null, dir: "asc" },
+      signals: { key: null, dir: "asc" },
+      orders: { key: null, dir: "asc" },
+    };
+
+    const TABLE_COLUMNS = {
+      trades: [
+        { key: "position_id", label: "ID", type: "string", get: t => t.position_id },
+        { key: "side", label: "方向", type: "string", get: t => t.side },
+        { key: "open_scenario", label: "场景", type: "string", get: t => t.open_scenario },
+        { key: "open_ts", label: "开仓时间", type: "number", get: t => t.open_ts },
+        { key: "close_ts", label: "平仓时间", type: "number", get: t => t.close_ts },
+        { key: "close_reason", label: "平仓原因", type: "string", get: t => t.close_reason },
+        { key: "net_pnl", label: "净盈亏", type: "number", get: t => Number(t.net_pnl) },
+        { key: "realized_r", label: "实现 R", type: "number", get: t => Number(t.realized_r) },
+        { key: "mfe_r", label: "MFE", type: "number", get: t => Number(t.mfe_r) },
+        { key: "mae_r", label: "MAE", type: "number", get: t => Number(t.mae_r) },
+      ],
+      signals: [
+        { key: "ts_event", label: "时间", type: "number", get: s => s.ts_event },
+        { key: "scenario_tag", label: "场景", type: "string", get: s => s.scenario_tag },
+        { key: "side", label: "方向", type: "string", get: s => s.plan?.side || "" },
+        { key: "entry_plan", label: "入场计划", type: "string", get: s => s.plan?.entry_spec ? `${s.plan.entry_spec.order_type} @ ${s.plan.entry_spec.entry_price}` : "" },
+        { key: "initial_stop_loss", label: "初始止损", type: "number", get: s => s.plan?.initial_stop_loss ?? null },
+        { key: "risk_decision", label: "风控审批", type: "string", get: s => s.risk_decision },
+        { key: "reject_reason", label: "拒绝原因", type: "string", get: s => s.reject_reason || "" },
+      ],
+      orders: [
+        { key: "ts_event", label: "时间", type: "number", get: o => o.ts_event },
+        { key: "client_order_id", label: "ClientOrderId", type: "string", get: o => o.client_order_id },
+        { key: "position_id", label: "PositionId", type: "string", get: o => o.position_id },
+        { key: "side", label: "方向", type: "string", get: o => o.side },
+        { key: "purpose", label: "用途", type: "string", get: o => o.purpose },
+        { key: "order_type", label: "类型", type: "string", get: o => o.order_type },
+        { key: "quantity", label: "数量", type: "number", get: o => Number(o.quantity) },
+        { key: "price", label: "价格/触发价", type: "number", get: o => (o.price || o.stop_price) ? Number(o.price || o.stop_price) : null },
+      ],
+    };
+
+    function compareSortValues(a, b, type, dir) {
+      const aEmpty = a === null || a === undefined || a === "" || (type === "number" && Number.isNaN(Number(a)));
+      const bEmpty = b === null || b === undefined || b === "" || (type === "number" && Number.isNaN(Number(b)));
+      if (aEmpty && bEmpty) return 0;
+      if (aEmpty) return 1;
+      if (bEmpty) return -1;
+      let cmp = 0;
+      if (type === "number") {
+        cmp = Number(a) - Number(b);
+      } else {
+        cmp = String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+      }
+      return dir === "asc" ? cmp : -cmp;
+    }
+
+    function getSortedEntries(tab, items) {
+      const entries = items.map((item, origIdx) => ({ item, origIdx }));
+      const st = sortState[tab];
+      if (!st || !st.key) return entries;
+      const col = TABLE_COLUMNS[tab].find(c => c.key === st.key);
+      if (!col) return entries;
+      return entries.sort((a, b) => compareSortValues(col.get(a.item), col.get(b.item), col.type, st.dir));
+    }
+
+    function renderTableHeader(tab) {
+      const st = sortState[tab];
+      const ths = TABLE_COLUMNS[tab].map(col => {
+        const isSorted = st.key === col.key;
+        const icon = isSorted ? (st.dir === "asc" ? "▲" : "▼") : "⇅";
+        const cls = isSorted ? "sortable sorted" : "sortable";
+        return `<th class="${cls}" data-sort="${col.key}">${col.label}<span class="sort-icon">${icon}</span></th>`;
+      }).join("");
+      return `<thead><tr>${ths}</tr></thead>`;
+    }
 
     const chartEl = document.getElementById("chart-container");
     const chart = LightweightCharts.createChart(chartEl, {
@@ -344,10 +423,10 @@
       if (!currentDetail) { container.innerHTML = ""; return; }
 
       if (currentTab === "trades") {
-        const rows = currentDetail.trades.map((t, idx) => {
+        const rows = getSortedEntries("trades", currentDetail.trades).map(({ item: t, origIdx }) => {
           const pnl = Number(t.net_pnl);
           const cls = pnl >= 0 ? "pos" : "neg";
-          return `<tr class="clickable" data-type="trade" data-idx="${idx}">
+          return `<tr class="clickable" data-type="trade" data-idx="${origIdx}">
             <td>${t.position_id}</td>
             <td><span class="badge ${t.side}">${t.side}</span></td>
             <td>${t.open_scenario}</td>
@@ -361,12 +440,12 @@
           </tr>`;
         }).join("");
         container.innerHTML = `<table>
-          <thead><tr><th>ID</th><th>方向</th><th>场景</th><th>开仓时间</th><th>平仓时间</th><th>平仓原因</th><th>净盈亏</th><th>实现 R</th><th>MFE</th><th>MAE</th></tr></thead>
+          ${renderTableHeader("trades")}
           <tbody>${rows || '<tr><td colspan="10">暂无平仓交易记录</td></tr>'}</tbody>
         </table>`;
       } else if (currentTab === "signals") {
-        const rows = currentDetail.signals.map((s, idx) => `
-          <tr class="clickable" data-type="signal" data-idx="${idx}">
+        const rows = getSortedEntries("signals", currentDetail.signals).map(({ item: s, origIdx }) => `
+          <tr class="clickable" data-type="signal" data-idx="${origIdx}">
             <td>${fmtTs(s.ts_event)}</td>
             <td>${s.scenario_tag}</td>
             <td><span class="badge ${s.plan.side || ''}">${s.plan.side || '-'}</span></td>
@@ -376,12 +455,12 @@
             <td>${s.reject_reason || '-'}</td>
           </tr>`).join("");
         container.innerHTML = `<table>
-          <thead><tr><th>时间</th><th>场景</th><th>方向</th><th>入场计划</th><th>初始止损</th><th>风控审批</th><th>拒绝原因</th></tr></thead>
+          ${renderTableHeader("signals")}
           <tbody>${rows || '<tr><td colspan="7">暂无信号记录</td></tr>'}</tbody>
         </table>`;
       } else {
-        const rows = currentDetail.orders.map((o, idx) => `
-          <tr class="clickable" data-type="order" data-idx="${idx}">
+        const rows = getSortedEntries("orders", currentDetail.orders).map(({ item: o, origIdx }) => `
+          <tr class="clickable" data-type="order" data-idx="${origIdx}">
             <td>${fmtTs(o.ts_event)}</td>
             <td>${o.client_order_id}</td>
             <td>${o.position_id}</td>
@@ -392,10 +471,29 @@
             <td>${o.price || o.stop_price || 'MARKET'}</td>
           </tr>`).join("");
         container.innerHTML = `<table>
-          <thead><tr><th>时间</th><th>ClientOrderId</th><th>PositionId</th><th>方向</th><th>用途</th><th>类型</th><th>数量</th><th>价格/触发价</th></tr></thead>
+          ${renderTableHeader("orders")}
           <tbody>${rows || '<tr><td colspan="8">暂无委托记录</td></tr>'}</tbody>
         </table>`;
       }
+
+      container.querySelectorAll("th.sortable").forEach(th => {
+        th.addEventListener("click", () => {
+          const key = th.dataset.sort;
+          const st = sortState[currentTab];
+          if (st.key === key) {
+            if (st.dir === "asc") {
+              st.dir = "desc";
+            } else {
+              st.key = null;
+              st.dir = "asc";
+            }
+          } else {
+            st.key = key;
+            st.dir = "asc";
+          }
+          renderTable();
+        });
+      });
 
       container.querySelectorAll("tr.clickable").forEach(tr => {
         tr.addEventListener("click", () => {
