@@ -7,7 +7,7 @@
 ## 1. 环境与配置文件
 
 ### 1.1 环境变量（`.env`）
-复制 [.env.example](file:///e:/Files/quant/quant_engine/.env.example) 为 `.env`，按需填写：
+复制 [.env.example](../../.env.example) 为 `.env`，按需填写：
 
 | 变量名 | 必填 | 默认值 | 说明 |
 | :--- | :---: | :--- | :--- |
@@ -26,7 +26,7 @@
 > 币安合约接口（`fapi.binance.com` / `demo-fapi.binance.com`）需使用 **台湾 / 日本 / 韩国** 等非受限地区节点。
 
 ### 1.2 策略与风控配置（`config/settings.example.yaml`）
-核心配置位于 [settings.example.yaml](file:///e:/Files/quant/quant_engine/config/settings.example.yaml)：
+核心配置位于 [settings.example.yaml](../../config/settings.example.yaml)：
 
 - **`storage`**：
   - `backtest_db_path`：回测专用 SQLite 库（默认 `data/backtest.db`，库内按 `run_id` 隔离多轮回测）

@@ -1,7 +1,7 @@
 # Quant Engine Phase 2 — PA v2 策略体系重构与自动化演进架构规格书
 
 > [!NOTE]
-> 本文档为经架构评审定稿的 Phase 2 执行蓝图，严格延续 [architecture_handoff.md](file:///e:/Files/quant/quant_engine/docs/mvp/architecture_handoff.md) 中的 **ADR-01 ~ ADR-06**（六边形分层、零系统时钟、增量滑窗、`Decimal` 定点精度、三库物理隔离、NautilusTrader 平滑迁移）。
+> 本文档为经架构评审定稿的 Phase 2 执行蓝图，严格延续 [architecture_handoff.md](../mvp/architecture_handoff.md) 中的 **ADR-01 ~ ADR-06**（六边形分层、零系统时钟、增量滑窗、`Decimal` 定点精度、三库物理隔离、NautilusTrader 平滑迁移）。
 > 新会话可直接读取本文档并按 **Phase A → Phase B → Phase C → Phase D** 顺序分步落地。
 
 ---
@@ -218,7 +218,7 @@ flowchart TB
 1. **零回归**：`.\.venv\Scripts\pytest.exe -v` 原有 20 项单测 100% 通过，`pa_v1_mvp` 行为完全兼容。
 2. **新增单测覆盖**：多周期合成防未来函数、BOS/CHoCH 与 H2/L2 识别、SignalBarScorer、真实 `LIMIT` 分批止盈与结构追踪、理由落盘与 SQLite 无损迁移、3 层参数继承、WFO 无泄漏、参数高原与 `DriftMonitor` 退化告警。
 3. **实证对比**：在 `BTCUSDT` / `ETHUSDT` 90~180 天数据上运行 `pa_v1_mvp` vs `pa_v2`（`5m+1h`、`15m+1h`、`15m+4h`），输出完整 OOS 期望、胜率、MaxDD、MFE 捕获率与 `close_reason` 归因，并在本地复盘看板验证中文理由展示。
-4. **文档同步**：所有新增/变更 CLI 命令与配置同步更新至 [runbook.md](file:///e:/Files/quant/quant_engine/docs/mvp/runbook.md)。
+4. **文档同步**：所有新增/变更 CLI 命令与配置同步更新至 [runbook.md](../mvp/runbook.md)。
 
 ### 新会话一键启动话术
 > 请先阅读 `docs/mvp/architecture_handoff.md`、`docs/mvp/runbook.md` 和 `docs/phase2/pa_v2_evolution_architecture.md`，然后按规格书的 **Phase A → Phase B → Phase C → Phase D** 顺序分步实施与测试验证（每完成一个 Phase 运行 pytest 并汇报结果）。

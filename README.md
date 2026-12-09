@@ -55,7 +55,7 @@ python -m venv .venv
 
 ### 2. 配置环境变量
 
-复制 [.env.example](file:///e:/Files/quant/quant_engine/.env.example) 为 `.env`，按需填入币安模拟盘 API 密钥与代理设置。
+复制 [.env.example](.env.example) 为 `.env`，按需填入币安模拟盘 API 密钥与代理设置。
 
 ### 3. 常用入口
 
@@ -80,4 +80,4 @@ python -m venv .venv
   .\.venv\Scripts\pytest.exe -v
   ```
 
-详细命令行参数与配置项说明请查阅 [runbook.md](file:///e:/Files/quant/quant_engine/docs/mvp/runbook.md)，完整架构设计请查阅 [architecture_blueprint.md](file:///e:/Files/quant/quant_engine/docs/mvp/architecture_blueprint.md)。
+详细命令行参数与配置项说明请查阅 [runbook.md](docs/mvp/runbook.md)，完整架构设计请查阅 [architecture_blueprint.md](docs/mvp/architecture_blueprint.md)。

@@ -68,8 +68,8 @@
 ## 3. 当前已落地代码模块索引
 
 - **架构与运行文档**：
-  - 设计蓝图：[architecture_blueprint.md](file:///e:/Files/quant/quant_engine/docs/mvp/architecture_blueprint.md)
-  - 命令与配置手册：[runbook.md](file:///e:/Files/quant/quant_engine/docs/mvp/runbook.md)
+  - 设计蓝图：[architecture_blueprint.md](./architecture_blueprint.md)
+  - 命令与配置手册：[runbook.md](./runbook.md)
   - 工作区约定：`.agents/rules/`（中文 Git 提交、命令变更同步维护 `runbook.md`、关键代码适当注释）
 - **核心源码（`src/quant_engine/`）**：
   - `config.py`：全局配置、`ProxyConfig`、三库路径 `StorageConfig`、`RiskConfig`
