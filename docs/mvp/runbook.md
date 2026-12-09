@@ -45,7 +45,11 @@
   - `max_consecutive_losses`：连续亏损熔断笔数（默认 `5`）
   - `max_leverage`：单笔最大名义杠杆（默认 `5`）
   - `max_signal_staleness_ms`：外部信号最大允许延迟毫秒数（默认 `10000`）
-- **`symbols`**：配置交易对的 `symbol`、`tick_size`、`step_size`、`min_notional`、`correlation_group`。
+  - `max_fee_to_risk_ratio`：预估双边手续费+滑点占 1R 上限（默认 `0.15`，超过则拒单）
+- **`strategy`**：3 层参数继承配置（Global → AssetClassProfile → SymbolOverride → ActiveParamSnapshot）：
+  - `default_strategy_id`：默认策略 ID（`pa_v1_mvp` / `pa_v2`）
+  - `exec_tf` / `ctx_tf`：执行周期与大周期（如 `5m`/`15m` + `1h`/`4h`）
+- **`symbols`**：配置交易对的 `symbol`、`tick_size`、`step_size`、`min_notional`、`correlation_group`、`asset_class`。
 
 ---
 
@@ -57,13 +61,16 @@
 # 1. 默认离线回测（直接读取 data/parquet/ 本地缓存，不请求网络）
 .\.venv\Scripts\python.exe scripts/run_backtest.py
 
-# 2. 只回测指定币种
-.\.venv\Scripts\python.exe scripts/run_backtest.py --symbols BTCUSDT
+# 2. 使用 PA_V2 在 15m+1h 周期上回测
+.\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2 --exec-tf 15m --ctx-tf 1h
 
-# 3. 从本地最后一根 K 线增量补齐最新数据后回测
+# 3. 同场 A/B 对比 pa_v1_mvp (5m+1h) 与 pa_v2 (15m+1h) 并输出 close_reason 归因
+.\.venv\Scripts\python.exe scripts/run_backtest.py --compare pa_v1_mvp pa_v2 --exec-tf 15m --ctx-tf 1h
+
+# 4. 从本地最后一根 K 线增量补齐最新数据后回测
 .\.venv\Scripts\python.exe scripts/run_backtest.py --update
 
-# 4. 强制全量重新拉取最近 90 天数据并覆盖缓存
+# 5. 强制全量重新拉取最近 90 天数据并覆盖缓存
 .\.venv\Scripts\python.exe scripts/run_backtest.py --refresh --days 90
 ```
 
@@ -72,10 +79,43 @@
 | 参数 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `--symbols` | `str[]` | `BTCUSDT ETHUSDT` | 要回测的交易对列表，空格分隔 |
+| `--strategy` | `str` | `pa_v1_mvp` | 策略 ID（`pa_v1_mvp` 或 `pa_v2`） |
+| `--compare` | `str[]` | 空 | 同场 A/B 对比多个策略（如 `--compare pa_v1_mvp pa_v2`） |
+| `--exec-tf` | `str` | `5m` | 执行周期（`5m` / `15m` / `30m` / `1h`） |
+| `--ctx-tf` | `str` | `1h` | 大周期背景（`1h` / `4h` / `1d`） |
 | `--days` | `int` | `90` | 冷启动或 `--refresh` 时向前回溯的天数 |
 | `--update` | `flag` | `false` | 增量拉取自缓存最后一根 K 线之后的新数据 |
 | `--refresh` | `flag` | `false` | 强制重新拉取全量 `--days` 天数据并覆盖缓存 |
 | `--no-save-db` | `flag` | `false` | 不将本轮回测记录写入 SQLite（默认每轮自动以独立 `run_id` 落盘供看板复盘） |
+| `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
+
+---
+
+## 2.3 自动化策略演进（`scripts/run_evolution.py`）
+
+执行 Stage 1（周期/模块消融）+ Stage 2（Optuna TPE Rolling WFO）+ 4 道防过拟合晋升闸门，并将 Top-K 候选落盘至 `backtest.db` 供复盘看板审查：
+
+```powershell
+# 默认近期自适应模式演进 BTCUSDT
+.\.venv\Scripts\python.exe scripts/run_evolution.py --symbols BTCUSDT --n-trials 20 --workers 4
+
+# 跨行情均衡模式演进 BTCUSDT 与 ETHUSDT
+.\.venv\Scripts\python.exe scripts/run_evolution.py --symbols BTCUSDT ETHUSDT --slice-mode REGIME_BALANCED --days 90
+```
+
+| 参数 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `--symbols` | `str[]` | `BTCUSDT` | 目标交易对列表 |
+| `--strategy` | `str` | `pa_v2` | 目标策略 ID |
+| `--slice-mode` | `str` | `RECENT_ADAPTIVE` | 市场背景切片模式（`RECENT_ADAPTIVE` / `REGIME_BALANCED` / `CUSTOM_SLICE`） |
+| `--days` | `int` | `90` | 背景筛选回溯天数 |
+| `--tf-pairs` | `str[]` | `5m+1h 15m+1h 15m+4h` | Stage 1 消融周期对列表 |
+| `--n-trials` | `int` | `20` | Stage 2 Optuna TPE 试验轮数 |
+| `--n-folds` | `int` | `3` | Rolling WFO 折数 |
+| `--top-k` | `int` | `2` | 全量落盘至 `backtest.db` 供复盘的 Top-K 候选数 |
+| `--workers` | `int` | `1` | Stage 1 消融多进程数 |
+| `--min-oos-trades` | `int` | `25` | 晋升闸门 OOS 最小闭环交易数 |
+| `--no-save-db` | `flag` | `false` | 跳过写入 SQLite |
 | `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 
 ---

@@ -155,6 +155,12 @@ def create_app(db_paths: dict[EnvMode, Path | str] | Path | str) -> FastAPI:
                     "realized_r": str(t.realized_r),
                     "mfe_r": str(t.mfe_r),
                     "mae_r": str(t.mae_r),
+                    "strategy_id": t.strategy_id,
+                    "strategy_version": t.strategy_version,
+                    "timeframe_pair": t.timeframe_pair,
+                    "entry_rationale": json.loads(t.entry_rationale_json or "{}"),
+                    "exit_rationale": json.loads(t.exit_rationale_json or "{}"),
+                    "fee_r_cost": str(t.fee_r_cost),
                 }
                 for t in trades
             ],
@@ -167,6 +173,10 @@ def create_app(db_paths: dict[EnvMode, Path | str] | Path | str) -> FastAPI:
                     "scenario_tag": s.scenario_tag,
                     "risk_decision": s.risk_decision.value,
                     "reject_reason": s.reject_reason,
+                    "strategy_id": s.strategy_id,
+                    "strategy_version": s.strategy_version,
+                    "timeframe_pair": s.timeframe_pair,
+                    "signal_rationale": json.loads(s.signal_rationale_json or "{}"),
                     "plan": json.loads(s.plan_json or "{}"),
                 }
                 for s in signals
@@ -184,6 +194,8 @@ def create_app(db_paths: dict[EnvMode, Path | str] | Path | str) -> FastAPI:
                     "stop_price": str(o.stop_price) if o.stop_price is not None else None,
                     "reduce_only": o.reduce_only,
                     "ts_event": o.ts_event,
+                    "reason_code": o.reason_code,
+                    "reason_detail": o.reason_detail,
                 }
                 for o in orders
             ],
@@ -215,5 +227,59 @@ def create_app(db_paths: dict[EnvMode, Path | str] | Path | str) -> FastAPI:
                 for sn in snapshots
             ],
         }
+
+    @app.get("/api/experiments")
+    def list_experiments(
+        strategy_id: str | None = Query(default=None),
+        symbol: str | None = Query(default=None),
+    ) -> list[dict[str, Any]]:
+        payload: list[dict[str, Any]] = []
+        for mode, store in stores.items():
+            for exp in store.list_experiments(strategy_id=strategy_id, symbol=symbol):
+                payload.append(
+                    {
+                        "env_mode": mode.value,
+                        "experiment_id": exp.experiment_id,
+                        "strategy_id": exp.strategy_id,
+                        "symbol": exp.symbol,
+                        "timeframe_pair": exp.timeframe_pair,
+                        "slice_mode": exp.slice_mode,
+                        "created_at": exp.created_at,
+                        "params": json.loads(exp.params_json or "{}"),
+                        "is_metrics": json.loads(exp.is_metrics_json or "{}"),
+                        "oos_metrics": json.loads(exp.oos_metrics_json or "{}"),
+                        "gate_passed": exp.gate_passed,
+                        "gate_report": json.loads(exp.gate_report_json or "{}"),
+                        "status": exp.status,
+                    }
+                )
+        payload.sort(key=lambda x: x["created_at"], reverse=True)
+        return payload
+
+    @app.get("/api/param-versions")
+    def list_param_versions(
+        strategy_id: str | None = Query(default=None),
+        symbol: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+    ) -> list[dict[str, Any]]:
+        payload: list[dict[str, Any]] = []
+        for mode, store in stores.items():
+            for pv in store.list_param_versions(strategy_id=strategy_id, symbol=symbol, status=status):
+                payload.append(
+                    {
+                        "env_mode": mode.value,
+                        "version_id": pv.version_id,
+                        "strategy_id": pv.strategy_id,
+                        "symbol": pv.symbol,
+                        "timeframe_pair": pv.timeframe_pair,
+                        "created_at": pv.created_at,
+                        "params": json.loads(pv.params_json or "{}"),
+                        "source_experiment_id": pv.source_experiment_id,
+                        "status": pv.status,
+                        "notes": pv.notes,
+                    }
+                )
+        payload.sort(key=lambda x: x["created_at"], reverse=True)
+        return payload
 
     return app

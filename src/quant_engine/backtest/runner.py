@@ -1,15 +1,16 @@
-"""Event-driven 5m backtest runner producing per-scenario expectancy and MFE/MAE reports."""
+"""Event-driven multi-strategy, multi-timeframe backtest runner with close_reason attribution."""
 
 import json
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Any
 from uuid import uuid4
 
 from quant_engine.adapters.paper_executor import FeeSlippageModel, PaperExecutor
 from quant_engine.config import RiskConfig
-from quant_engine.domain.enums import EnvMode, RiskDecision
+from quant_engine.domain.enums import EnvMode, RiskDecision, Timeframe
 from quant_engine.domain.models import (
     AccountState,
     Bar,
@@ -23,8 +24,12 @@ from quant_engine.domain.models import (
 from quant_engine.oms.position_sm import PositionManager
 from quant_engine.risk.portfolio_gate import PortfolioRiskGate
 from quant_engine.storage.sqlite_store import SQLiteStore
-from quant_engine.strategy.htf_context import HTFContextEngine
-from quant_engine.strategy.resampler import SingleSourceResampler
+from quant_engine.strategy.multi_resampler import MultiTimeframeResampler
+from quant_engine.strategy.registry import (
+    PaV1MvpEngine,
+    StrategyEngineProtocol,
+    default_strategy_registry,
+)
 from quant_engine.strategy.scenarios.base import ScenarioPlugin
 
 ZERO = Decimal("0")
@@ -53,26 +58,92 @@ class BacktestReport:
     trades: list[TradeRecord]
     by_scenario: dict[str, ScenarioStats]
     reject_reasons: dict[str, int]
+    strategy_id: str = "pa_v1_mvp"
+    timeframe_pair: str = "5m+1h"
+    by_close_reason: dict[str, ScenarioStats] = field(default_factory=dict)
+
+    @property
+    def total_trades(self) -> int:
+        return len(self.trades)
+
+    @property
+    def win_rate(self) -> Decimal:
+        if not self.trades:
+            return ZERO
+        wins = Decimal(sum(1 for t in self.trades if t.net_pnl > ZERO))
+        return wins / Decimal(len(self.trades))
+
+    @property
+    def expectancy_r(self) -> Decimal:
+        if not self.trades:
+            return ZERO
+        return sum((t.realized_r for t in self.trades), ZERO) / Decimal(len(self.trades))
+
+    @property
+    def max_drawdown_r(self) -> Decimal:
+        cum = ZERO
+        peak = ZERO
+        max_dd = ZERO
+        for t in self.trades:
+            cum += t.realized_r
+            peak = max(peak, cum)
+            max_dd = max(max_dd, peak - cum)
+        return max_dd
+
+    @property
+    def mfe_capture_ratio(self) -> Decimal:
+        """Average realized_r / mfe_r across trades with positive MFE (> 0.2R)."""
+        valid = [t for t in self.trades if t.mfe_r > Decimal("0.2")]
+        if not valid:
+            return ZERO
+        return sum((t.realized_r / t.mfe_r for t in valid), ZERO) / Decimal(len(valid))
 
 
 class BacktestRunner:
-    """Replays 5m bars through Resampler -> HTFContext -> Scenarios -> RiskGate -> OMS -> PaperExecutor."""
+    """Replays base bars through MultiTimeframeResampler -> StrategyEngine -> RiskGate -> OMS -> PaperExecutor."""
 
     def __init__(
         self,
         instrument: InstrumentSpec,
-        scenarios: list[ScenarioPlugin],
+        scenarios: list[ScenarioPlugin] | None = None,
         risk_config: RiskConfig | None = None,
         fee_model: FeeSlippageModel | None = None,
         initial_equity: Decimal = Decimal("10000"),
         store: SQLiteStore | None = None,
+        strategy_id: str = "pa_v1_mvp",
+        exec_tf: Timeframe = Timeframe.M5,
+        ctx_tf: Timeframe = Timeframe.H1,
+        strategy_params: dict[str, Any] | None = None,
+        fast_eval: bool = False,
     ) -> None:
         self._instrument = instrument
         self._scenarios = scenarios
         self._risk_cfg = risk_config or RiskConfig()
-        self._fee_model = fee_model or FeeSlippageModel()
+        self._fee_model = fee_model or FeeSlippageModel.from_instrument(instrument)
         self._initial_equity = initial_equity
-        self._store = store
+        self._store = None if fast_eval else store
+        self._strategy_id = strategy_id
+        self._exec_tf = exec_tf
+        self._ctx_tf = ctx_tf
+        self._strategy_params = dict(strategy_params or {})
+        self._fast_eval = fast_eval
+
+    def _build_engine(self) -> StrategyEngineProtocol:
+        if self._strategy_id == "pa_v1_mvp" and self._scenarios is not None:
+            return PaV1MvpEngine(
+                symbol=self._instrument.symbol,
+                exec_tf=self._exec_tf,
+                ctx_tf=self._ctx_tf,
+                scenarios=self._scenarios,
+                params=self._strategy_params,
+            )
+        return default_strategy_registry.create(
+            self._strategy_id,
+            symbol=self._instrument.symbol,
+            exec_tf=self._exec_tf,
+            ctx_tf=self._ctx_tf,
+            params=self._strategy_params,
+        )
 
     def run(
         self,
@@ -80,11 +151,39 @@ class BacktestRunner:
         run_id: str | None = None,
         run_name: str | None = None,
     ) -> BacktestReport:
-        # Generate a unique run_id per backtest round so prior rounds are never overwritten
-        effective_run_id = run_id or f"bt_{self._instrument.symbol}_{uuid4().hex[:8]}"
-        effective_name = run_name or f"回测 {self._instrument.symbol} ({len(bars_5m)} bars)"
+        tf_pair = f"{self._exec_tf.value}+{self._ctx_tf.value}"
+        effective_run_id = run_id or f"bt_{self._strategy_id}_{self._instrument.symbol}_{uuid4().hex[:8]}"
+        effective_name = (
+            run_name or f"回测 {self._strategy_id} {self._instrument.symbol} [{tf_pair}] ({len(bars_5m)} bars)"
+        )
         started_at = bars_5m[0].ts_open if bars_5m else 0
         finished_at = bars_5m[-1].ts_close if bars_5m else 0
+        base_tf = bars_5m[0].timeframe if bars_5m else Timeframe.M5
+
+        engine = self._build_engine()
+        resampler = MultiTimeframeResampler(
+            symbol=self._instrument.symbol,
+            base_tf=base_tf,
+            target_tfs=(self._exec_tf, self._ctx_tf),
+        )
+        instruments = {self._instrument.symbol: self._instrument}
+        gate = PortfolioRiskGate(self._risk_cfg, instruments)
+        oms = PositionManager(instruments)
+        executor = PaperExecutor(self._fee_model)
+        account = AccountState(equity=self._initial_equity)
+
+        params_meta: dict[str, Any] = {
+            "strategy_id": engine.strategy_id,
+            "strategy_version": engine.strategy_version,
+            "timeframe_pair": tf_pair,
+            "initial_equity": str(self._initial_equity),
+            "min_stop_loss_pct": str(self._risk_cfg.min_stop_loss_pct),
+            "min_rr_ratio": str(self._risk_cfg.min_rr_ratio),
+            "max_fee_to_risk_ratio": str(self._risk_cfg.max_fee_to_risk_ratio),
+            "strategy_params": self._strategy_params,
+        }
+        if self._scenarios is not None:
+            params_meta["scenarios"] = [s.name for s in self._scenarios]
 
         if self._store is not None:
             self._store.upsert_run(
@@ -95,33 +194,17 @@ class BacktestRunner:
                     symbol=self._instrument.symbol,
                     started_at=started_at,
                     finished_at=finished_at,
-                    params_json=json.dumps(
-                        {
-                            "initial_equity": str(self._initial_equity),
-                            "scenarios": [s.name for s in self._scenarios],
-                            "min_stop_loss_pct": str(self._risk_cfg.min_stop_loss_pct),
-                            "min_rr_ratio": str(self._risk_cfg.min_rr_ratio),
-                        },
-                        ensure_ascii=False,
-                    ),
+                    params_json=json.dumps(params_meta, ensure_ascii=False, default=str),
                 )
             )
             self._store.save_bars_bulk(bars_5m, run_id=effective_run_id)
-
-        resampler = SingleSourceResampler(self._instrument.symbol)
-        ctx = HTFContextEngine(self._instrument.symbol)
-        instruments = {self._instrument.symbol: self._instrument}
-        gate = PortfolioRiskGate(self._risk_cfg, instruments)
-        oms = PositionManager(instruments)
-        executor = PaperExecutor(self._fee_model)
-        account = AccountState(equity=self._initial_equity)
 
         total_signals = 0
         approved_signals = 0
         rejected_signals = 0
         reject_counter: Counter[str] = Counter()
         closed_trades: list[TradeRecord] = []
-        h1_bars_to_store: list[Bar] = []
+        extra_bars_to_store: list[Bar] = []
 
         def _dispatch_order(order: OrderSpec, ref_price: Decimal) -> None:
             if self._store is not None:
@@ -157,47 +240,59 @@ class BacktestRunner:
                 account.daily_halted = False
                 account.consecutive_losses = 0
 
-            # 1. Simulate fills on resting orders first
+            # 1. Simulate fills on resting orders at base-bar resolution (conservative SL-first)
             for fill in executor.on_bar(bar):
                 _process_fill(fill, bar.close)
 
-            # 2. Update active position state machines (TTL, MFE/MAE, trailing, premise)
-            oms_orders, oms_cancels = oms.on_5m_bar(bar, list(ctx.m5_bars))
-            for cid in oms_cancels:
-                executor.cancel_order(cid)
-            for no in oms_orders:
-                _dispatch_order(no, bar.close)
+            # 2. Resample base bar into closed ExecTF and ContextTF bars (strictly anti-lookahead)
+            closed_tfs = resampler.on_bar(bar)
+            ctx_bar = closed_tfs.get(self._ctx_tf)
+            exec_bar = closed_tfs.get(self._exec_tf)
 
-            # 3. Resample 5m -> 1H (strictly closed 1H bars only)
-            h1_bar = resampler.on_5m_bar(bar)
-            if h1_bar is not None:
-                ctx.on_1h_bar(h1_bar)
-                h1_bars_to_store.append(h1_bar)
+            # 3. Update active OMS positions on closed ExecTF bars
+            if exec_bar is not None:
+                oms_orders, oms_cancels = oms.on_bar(exec_bar, engine.exec_bars)
+                for cid in oms_cancels:
+                    executor.cancel_order(cid)
+                for no in oms_orders:
+                    _dispatch_order(no, exec_bar.close)
 
-            # 4. Update 5m context & regime
-            ctx.on_5m_bar(bar)
-            snapshot_id = f"snap_{bar.symbol}_{bar.ts_close}"
+            # 4. Update ContextTF state before ExecTF evaluation if both closed on the same timestamp
+            if ctx_bar is not None:
+                engine.on_context_bar(ctx_bar)
+                if self._ctx_tf is not base_tf:
+                    extra_bars_to_store.append(ctx_bar)
 
-            # 5. Evaluate scenario plugins
-            for plugin in self._scenarios:
-                plan: TradePlan | None = plugin.evaluate(bar, ctx, self._instrument, snapshot_id)
-                if plan is None:
-                    continue
+            if exec_bar is None:
+                continue
 
+            if self._exec_tf is not base_tf:
+                extra_bars_to_store.append(exec_bar)
+
+            # 5. Evaluate strategy engine on closed ExecTF bar
+            snapshot_id = f"snap_{exec_bar.symbol}_{exec_bar.ts_close}"
+            plans: list[TradePlan] = engine.on_exec_bar(exec_bar, self._instrument, snapshot_id)
+
+            for plan in plans:
                 total_signals += 1
                 evaluation = gate.evaluate(
                     plan=plan,
                     account=account,
                     active_positions=oms.active_positions(),
-                    zone_registry=ctx.registry,
-                    current_price=bar.close,
-                    now_ts_ms=bar.ts_close,
+                    zone_registry=engine.zone_registry,
+                    current_price=exec_bar.close,
+                    now_ts_ms=exec_bar.ts_close,
                 )
 
                 if self._store is not None:
                     self._store.save_context_snapshot(
-                        ctx.build_snapshot(snapshot_id, bar.ts_close),
+                        engine.build_snapshot(snapshot_id, exec_bar.ts_close),
                         run_id=effective_run_id,
+                    )
+                    sig_rat_json = (
+                        json.dumps(plan.rationale.to_dict(), ensure_ascii=False)
+                        if plan.rationale is not None
+                        else "{}"
                     )
                     self._store.save_signal(
                         SignalRecord(
@@ -209,55 +304,26 @@ class BacktestRunner:
                             plan_json=json.dumps(asdict(plan), default=str),
                             risk_decision=evaluation.decision,
                             reject_reason=evaluation.reject_reason,
+                            strategy_id=plan.strategy_id,
+                            strategy_version=plan.strategy_version,
+                            timeframe_pair=plan.timeframe_pair,
+                            signal_rationale_json=sig_rat_json,
                         ),
                         run_id=effective_run_id,
                     )
 
                 if evaluation.decision is RiskDecision.APPROVED:
                     approved_signals += 1
-                    _, entry_order = oms.submit_plan(plan, evaluation.approved_quantity, bar.ts_close)
-                    _dispatch_order(entry_order, bar.close)
+                    _, entry_order = oms.submit_plan(plan, evaluation.approved_quantity, exec_bar.ts_close)
+                    _dispatch_order(entry_order, exec_bar.close)
                 else:
                     rejected_signals += 1
                     reject_counter[evaluation.reject_reason] += 1
 
-        by_scenario = self._aggregate_by_scenario(closed_trades)
-        if self._store is not None:
-            self._store.save_bars_bulk(h1_bars_to_store, run_id=effective_run_id)
-            ret_pct = ((account.equity - self._initial_equity) / self._initial_equity) * Decimal("100")
-            self._store.upsert_run(
-                RunRecord(
-                    run_id=effective_run_id,
-                    env_mode=EnvMode.BACKTEST,
-                    name=effective_name,
-                    symbol=self._instrument.symbol,
-                    started_at=started_at,
-                    finished_at=finished_at,
-                    params_json=json.dumps(
-                        {
-                            "initial_equity": str(self._initial_equity),
-                            "scenarios": [s.name for s in self._scenarios],
-                            "min_stop_loss_pct": str(self._risk_cfg.min_stop_loss_pct),
-                            "min_rr_ratio": str(self._risk_cfg.min_rr_ratio),
-                        },
-                        ensure_ascii=False,
-                    ),
-                    summary_json=json.dumps(
-                        {
-                            "total_bars": len(bars_5m),
-                            "total_signals": total_signals,
-                            "approved_signals": approved_signals,
-                            "rejected_signals": rejected_signals,
-                            "trades": len(closed_trades),
-                            "ending_equity": f"{account.equity:.2f}",
-                            "return_pct": f"{ret_pct:+.2f}",
-                        },
-                        ensure_ascii=False,
-                    ),
-                )
-            )
+        by_scenario = self._aggregate_by_key(closed_trades, lambda t: t.open_scenario)
+        by_close_reason = self._aggregate_by_key(closed_trades, lambda t: t.close_reason.value)
 
-        return BacktestReport(
+        report = BacktestReport(
             run_id=effective_run_id,
             total_bars=len(bars_5m),
             total_signals=total_signals,
@@ -267,7 +333,46 @@ class BacktestRunner:
             trades=closed_trades,
             by_scenario=by_scenario,
             reject_reasons=dict(reject_counter),
+            strategy_id=engine.strategy_id,
+            timeframe_pair=tf_pair,
+            by_close_reason=by_close_reason,
         )
+
+        if self._store is not None:
+            if extra_bars_to_store:
+                self._store.save_bars_bulk(extra_bars_to_store, run_id=effective_run_id)
+            ret_pct = ((account.equity - self._initial_equity) / self._initial_equity) * Decimal("100")
+            self._store.upsert_run(
+                RunRecord(
+                    run_id=effective_run_id,
+                    env_mode=EnvMode.BACKTEST,
+                    name=effective_name,
+                    symbol=self._instrument.symbol,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    params_json=json.dumps(params_meta, ensure_ascii=False, default=str),
+                    summary_json=json.dumps(
+                        {
+                            "strategy_id": engine.strategy_id,
+                            "timeframe_pair": tf_pair,
+                            "total_bars": len(bars_5m),
+                            "total_signals": total_signals,
+                            "approved_signals": approved_signals,
+                            "rejected_signals": rejected_signals,
+                            "trades": len(closed_trades),
+                            "win_rate": f"{report.win_rate * 100:.1f}",
+                            "expectancy_r": f"{report.expectancy_r:+.3f}",
+                            "max_drawdown_r": f"{report.max_drawdown_r:.2f}",
+                            "mfe_capture": f"{report.mfe_capture_ratio:.2f}",
+                            "ending_equity": f"{account.equity:.2f}",
+                            "return_pct": f"{ret_pct:+.2f}",
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+            )
+
+        return report
 
     def run_is_oos_split(
         self,
@@ -277,26 +382,29 @@ class BacktestRunner:
     ) -> tuple[BacktestReport, BacktestReport]:
         split_idx = int(len(bars_5m) * in_sample_ratio)
         tag = run_tag or uuid4().hex[:6]
+        tf_pair = f"{self._exec_tf.value}+{self._ctx_tf.value}"
         is_report = self.run(
             bars_5m[:split_idx],
-            run_id=f"bt_{self._instrument.symbol}_is_{tag}",
-            run_name=f"回测 {self._instrument.symbol} [IS 70%] #{tag}",
+            run_id=f"bt_{self._strategy_id}_{self._instrument.symbol}_is_{tag}",
+            run_name=f"回测 {self._strategy_id} {self._instrument.symbol} [{tf_pair} IS 70%] #{tag}",
         )
         oos_report = self.run(
             bars_5m[split_idx:],
-            run_id=f"bt_{self._instrument.symbol}_oos_{tag}",
-            run_name=f"回测 {self._instrument.symbol} [OOS 30%] #{tag}",
+            run_id=f"bt_{self._strategy_id}_{self._instrument.symbol}_oos_{tag}",
+            run_name=f"回测 {self._strategy_id} {self._instrument.symbol} [{tf_pair} OOS 30%] #{tag}",
         )
         return is_report, oos_report
 
     @staticmethod
-    def _aggregate_by_scenario(trades: list[TradeRecord]) -> dict[str, ScenarioStats]:
+    def _aggregate_by_key(
+        trades: list[TradeRecord], key_fn
+    ) -> dict[str, ScenarioStats]:
         grouped: dict[str, list[TradeRecord]] = {}
         for t in trades:
-            grouped.setdefault(t.open_scenario, []).append(t)
+            grouped.setdefault(key_fn(t), []).append(t)
 
         stats: dict[str, ScenarioStats] = {}
-        for scenario, items in grouped.items():
+        for key, items in grouped.items():
             count = Decimal(len(items))
             wins = Decimal(sum(1 for t in items if t.net_pnl > ZERO))
             net_pnl = sum((t.net_pnl for t in items), ZERO)
@@ -312,8 +420,8 @@ class BacktestRunner:
                 peak_r = max(peak_r, cum_r)
                 max_dd_r = max(max_dd_r, peak_r - cum_r)
 
-            stats[scenario] = ScenarioStats(
-                scenario=scenario,
+            stats[key] = ScenarioStats(
+                scenario=key,
                 trades=len(items),
                 win_rate=wins / count,
                 expectancy_r=sum_r / count,

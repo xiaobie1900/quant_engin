@@ -23,6 +23,12 @@ risk:
   max_consecutive_losses: 5
   max_leverage: "5"
   max_signal_staleness_ms: 10000
+  max_fee_to_risk_ratio: "0.15"       # max estimated round-trip friction / 1R (15%)
+
+strategy:
+  default_strategy_id: "pa_v2"
+  exec_tf: "15m"
+  ctx_tf: "1h"
 
 symbols:
   - symbol: "BTCUSDT"
@@ -30,8 +36,10 @@ symbols:
     step_size: "0.001"
     min_notional: "100"
     correlation_group: "CRYPTO_MAJOR"
+    asset_class: "CRYPTO_PERP"
   - symbol: "ETHUSDT"
     tick_size: "0.01"
     step_size: "0.001"
     min_notional: "100"
     correlation_group: "CRYPTO_MAJOR"
+    asset_class: "CRYPTO_PERP"

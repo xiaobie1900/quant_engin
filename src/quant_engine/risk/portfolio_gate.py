@@ -3,9 +3,10 @@
 from decimal import Decimal
 
 from quant_engine.config import RiskConfig
-from quant_engine.domain.enums import PositionState, RiskDecision, Side, SignalSource
+from quant_engine.domain.enums import ExitMode, OrderType, PositionState, RiskDecision, Side, SignalSource
 from quant_engine.domain.models import (
     AccountState,
+    FeeProfile,
     InstrumentSpec,
     PositionContext,
     RiskEvaluation,
@@ -62,8 +63,44 @@ class PortfolioRiskGate:
         stop_dist = plan.stop_distance
         if entry_price <= ZERO or stop_dist <= ZERO:
             return RiskEvaluation(RiskDecision.REJECTED, reject_reason="INVALID_SL_DISTANCE")
-        if (stop_dist / entry_price) < self._cfg.min_stop_loss_pct:
-            return RiskEvaluation(RiskDecision.REJECTED, reject_reason="SL_TOO_TIGHT")
+        sl_pct = stop_dist / entry_price
+        if sl_pct < self._cfg.min_stop_loss_pct:
+            return RiskEvaluation(
+                RiskDecision.REJECTED,
+                reject_reason="SL_TOO_TIGHT",
+                details={"sl_pct": f"{sl_pct:.5f}", "min_sl_pct": str(self._cfg.min_stop_loss_pct)},
+            )
+
+        # 3b. Phase 2 friction-to-risk gate (estimated round-trip fee + slippage vs 1R)
+        fee_profile = instrument.fee_profile or FeeProfile()
+        slip_rate = fee_profile.slippage_bps / Decimal("10000")
+        entry_cost_rate = (
+            fee_profile.maker_fee_rate
+            if plan.entry_spec.order_type is OrderType.LIMIT
+            else (fee_profile.taker_fee_rate + slip_rate)
+        )
+        # Worst-case exit is protective SL (taker + slippage), or maker for fixed limit TP average
+        exit_cost_rate = (
+            fee_profile.maker_fee_rate
+            if plan.exit_policy.exit_mode is ExitMode.FIXED_LIMIT_TP
+            else (fee_profile.taker_fee_rate + slip_rate)
+        )
+        round_trip_cost_pct = entry_cost_rate + exit_cost_rate
+        fee_to_risk_ratio = round_trip_cost_pct / sl_pct
+        if (
+            ZERO < self._cfg.max_fee_to_risk_ratio < Decimal("1")
+            and fee_to_risk_ratio > self._cfg.max_fee_to_risk_ratio
+        ):
+            return RiskEvaluation(
+                RiskDecision.REJECTED,
+                reject_reason="FEE_TO_RISK_TOO_HIGH",
+                fee_to_risk_ratio=fee_to_risk_ratio,
+                details={
+                    "fee_to_risk_ratio": f"{fee_to_risk_ratio:.4f}",
+                    "max_fee_to_risk_ratio": str(self._cfg.max_fee_to_risk_ratio),
+                    "sl_pct": f"{sl_pct:.5f}",
+                },
+            )
 
         # 4. R:R space to nearest opposing 1H zone
         opposing = zone_registry.nearest_opposing_zone(plan.side, entry_price)
@@ -137,4 +174,11 @@ class PortfolioRiskGate:
             approved_quantity=qty,
             estimated_rr=estimated_rr,
             risk_amount=actual_risk,
+            fee_to_risk_ratio=fee_to_risk_ratio,
+            details={
+                "sl_pct": f"{sl_pct:.5f}",
+                "fee_to_risk_ratio": f"{fee_to_risk_ratio:.4f}",
+                "estimated_rr": f"{estimated_rr:.2f}",
+                "risk_pct": f"{actual_risk_pct:.4f}",
+            },
         )

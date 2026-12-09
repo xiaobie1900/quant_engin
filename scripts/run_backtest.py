@@ -1,15 +1,17 @@
-"""Run 70/30 IS/OOS PA backtest reports with cache-first Parquet loading.
+"""Run 70/30 IS/OOS PA backtest reports with multi-strategy, multi-TF, and A/B comparison support.
 
 Usage:
-  python scripts/run_backtest.py                  # Cache-first (no network if Parquet exists)
-  python scripts/run_backtest.py --update         # Incrementally append latest bars to cache
-  python scripts/run_backtest.py --refresh --days 90  # Force full re-download of N days
+  python scripts/run_backtest.py                              # Default pa_v1_mvp on 5m+1h (cache-first)
+  python scripts/run_backtest.py --strategy pa_v2 --exec-tf 15m --ctx-tf 1h
+  python scripts/run_backtest.py --compare pa_v1_mvp pa_v2 --exec-tf 15m --ctx-tf 1h
+  python scripts/run_backtest.py --update                     # Incrementally append latest bars
+  python scripts/run_backtest.py --refresh --days 90          # Force full re-download
 """
 
 import argparse
+import time
 from datetime import datetime, timezone
 from decimal import Decimal
-import time
 
 from quant_engine.adapters.binance_history import BinanceHistoryFetcher
 from quant_engine.backtest.runner import BacktestReport, BacktestRunner
@@ -18,9 +20,6 @@ from quant_engine.domain.enums import EnvMode, Timeframe
 from quant_engine.domain.models import Bar
 from quant_engine.storage.parquet_store import ParquetBarStore
 from quant_engine.storage.sqlite_store import SQLiteStore
-from quant_engine.strategy.scenarios.breakout_ail import BreakoutAILScenario
-from quant_engine.strategy.scenarios.range_sweep import RangeSweepScenario
-from quant_engine.strategy.scenarios.trend_pullback import TrendPullbackScenario
 
 
 def _fmt_ts(ts_ms: int) -> str:
@@ -29,11 +28,14 @@ def _fmt_ts(ts_ms: int) -> str:
 
 def _print_report(label: str, report: BacktestReport, initial_equity: Decimal) -> None:
     ret_pct = ((report.ending_equity - initial_equity) / initial_equity) * Decimal("100")
-    print(f"\n--- {label} (run_id={report.run_id}) ---")
+    print(f"\n--- {label} (strategy={report.strategy_id}, tf={report.timeframe_pair}, run_id={report.run_id}) ---")
     print(
         f"Bars: {report.total_bars} | Signals: {report.total_signals} "
         f"(Approved: {report.approved_signals}, Rejected: {report.rejected_signals}) | "
-        f"Trades: {len(report.trades)} | Equity: {report.ending_equity:.2f} USDT ({ret_pct:+.2f}%)"
+        f"Trades: {report.total_trades} | WinRate: {report.win_rate * 100:.1f}% | "
+        f"Exp(R): {report.expectancy_r:+.3f} | MaxDD(R): {report.max_drawdown_r:.2f} | "
+        f"MFE Capture: {report.mfe_capture_ratio:.2f} | "
+        f"Equity: {report.ending_equity:.2f} USDT ({ret_pct:+.2f}%)"
     )
     if report.reject_reasons:
         reasons_str = ", ".join(
@@ -51,6 +53,34 @@ def _print_report(label: str, report: BacktestReport, initial_equity: Decimal) -
         print(
             f"  {name:<18} {s.trades:>6} {s.win_rate * 100:>7.1f}% {s.expectancy_r:>+8.3f} "
             f"{s.net_pnl:>+10.2f} {s.max_drawdown_r:>9.2f} {s.avg_mfe_r:>+10.2f} {s.avg_mae_r:>+10.2f}"
+        )
+    if report.by_close_reason:
+        print("  Close Reason Attribution:")
+        print(
+            f"  {'CloseReason':<18} {'Trades':>6} {'WinRate':>8} {'Exp(R)':>8} "
+            f"{'NetPnL':>10} {'AvgMFE(R)':>10} {'AvgMAE(R)':>10}"
+        )
+        for reason, s in sorted(report.by_close_reason.items()):
+            print(
+                f"  {reason:<18} {s.trades:>6} {s.win_rate * 100:>7.1f}% {s.expectancy_r:>+8.3f} "
+                f"{s.net_pnl:>+10.2f} {s.avg_mfe_r:>+10.2f} {s.avg_mae_r:>+10.2f}"
+            )
+
+
+def _print_compare_table(
+    symbol: str, rows: list[tuple[str, str, BacktestReport, BacktestReport]], initial_equity: Decimal
+) -> None:
+    print(f"\n=== A/B Comparison Summary: {symbol} ===")
+    print(
+        f"  {'Strategy':<12} {'TF':<8} {'IS_Tr':>5} {'IS_ExpR':>8} "
+        f"{'OOS_Tr':>6} {'OOS_WR':>7} {'OOS_ExpR':>9} {'OOS_DD':>7} {'OOS_MFE%':>9} {'OOS_Ret%':>9}"
+    )
+    for strat_id, tf_pair, is_rep, oos_rep in rows:
+        ret_pct = ((oos_rep.ending_equity - initial_equity) / initial_equity) * Decimal("100")
+        print(
+            f"  {strat_id:<12} {tf_pair:<8} {is_rep.total_trades:>5} {is_rep.expectancy_r:>+8.3f} "
+            f"{oos_rep.total_trades:>6} {oos_rep.win_rate * 100:>6.1f}% {oos_rep.expectancy_r:>+9.3f} "
+            f"{oos_rep.max_drawdown_r:>7.2f} {oos_rep.mfe_capture_ratio * 100:>8.1f}% {ret_pct:>+8.2f}%"
         )
 
 
@@ -97,8 +127,12 @@ def _load_or_fetch_bars(
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run PA 70/30 IS/OOS backtest.")
+    parser = argparse.ArgumentParser(description="Run PA 70/30 IS/OOS backtest or A/B comparison.")
     parser.add_argument("--symbols", nargs="+", default=["BTCUSDT", "ETHUSDT"], help="Symbols to backtest")
+    parser.add_argument("--strategy", default="pa_v1_mvp", help="Strategy ID (pa_v1_mvp | pa_v2)")
+    parser.add_argument("--compare", nargs="+", default=None, help="Run A/B comparison across strategies, e.g. --compare pa_v1_mvp pa_v2")
+    parser.add_argument("--exec-tf", default="5m", help="Execution timeframe (5m, 15m, 30m, 1h)")
+    parser.add_argument("--ctx-tf", default="1h", help="Context timeframe (1h, 4h, 1d)")
     parser.add_argument("--days", type=int, default=90, help="Lookback days for --refresh or cold start")
     parser.add_argument("--update", action="store_true", help="Incrementally fetch new bars since last cached bar")
     parser.add_argument("--refresh", action="store_true", help="Force full re-fetch of --days history")
@@ -117,6 +151,10 @@ def main() -> None:
     initial_equity = Decimal("10000")
     run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
 
+    exec_tf = Timeframe(args.exec_tf)
+    ctx_tf = Timeframe(args.ctx_tf)
+    strategy_list = args.compare if args.compare else [args.strategy]
+
     try:
         for symbol in args.symbols:
             print(f"\n==========================================")
@@ -129,20 +167,34 @@ def main() -> None:
                 fetcher=fetcher,
                 pq_store=pq_store,
             )
-            runner = BacktestRunner(
-                instrument=instruments[symbol],
-                scenarios=[
-                    BreakoutAILScenario(),
-                    TrendPullbackScenario(),
-                    RangeSweepScenario(),
-                ],
-                risk_config=cfg.risk,
-                initial_equity=initial_equity,
-                store=store,
-            )
-            is_rep, oos_rep = runner.run_is_oos_split(bars, in_sample_ratio=0.7, run_tag=run_tag)
-            _print_report(f"{symbol} [In-Sample 70%]", is_rep, initial_equity)
-            _print_report(f"{symbol} [Out-of-Sample 30%]", oos_rep, initial_equity)
+            instrument = instruments[symbol]
+            compare_rows: list[tuple[str, str, BacktestReport, BacktestReport]] = []
+
+            for strat_id in strategy_list:
+                strat_exec_tf = Timeframe.M5 if strat_id == "pa_v1_mvp" and args.compare else exec_tf
+                strat_ctx_tf = Timeframe.H1 if strat_id == "pa_v1_mvp" and args.compare else ctx_tf
+                resolved_params = cfg.strategy.resolve_params(
+                    strategy_id=strat_id,
+                    symbol=symbol,
+                    asset_class=instrument.asset_class,
+                )
+                runner = BacktestRunner(
+                    instrument=instrument,
+                    risk_config=cfg.risk,
+                    initial_equity=initial_equity,
+                    store=store,
+                    strategy_id=strat_id,
+                    exec_tf=strat_exec_tf,
+                    ctx_tf=strat_ctx_tf,
+                    strategy_params=resolved_params,
+                )
+                is_rep, oos_rep = runner.run_is_oos_split(bars, in_sample_ratio=0.7, run_tag=run_tag)
+                _print_report(f"{symbol} [In-Sample 70%]", is_rep, initial_equity)
+                _print_report(f"{symbol} [Out-of-Sample 30%]", oos_rep, initial_equity)
+                compare_rows.append((strat_id, f"{strat_exec_tf.value}+{strat_ctx_tf.value}", is_rep, oos_rep))
+
+            if args.compare:
+                _print_compare_table(symbol, compare_rows, initial_equity)
     finally:
         if store is not None:
             store.close()

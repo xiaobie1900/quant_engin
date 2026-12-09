@@ -133,7 +133,9 @@
     <select id="symbol-select"></select>
     <select id="tf-select">
       <option value="5m">5m</option>
+      <option value="15m">15m</option>
       <option value="1h">1H</option>
+      <option value="4h">4H</option>
     </select>
     <label class="toggle"><input type="checkbox" id="toggle-zones" checked /> 显示 1H 关键区</label>
     <label class="toggle"><input type="checkbox" id="toggle-rejects" /> 显示被拒信号</label>
@@ -167,6 +169,7 @@
       <button class="sub-tab active" data-tab="trades">已平仓交易 (<span id="cnt-trades">0</span>)</button>
       <button class="sub-tab" data-tab="signals">信号审计 (<span id="cnt-signals">0</span>)</button>
       <button class="sub-tab" data-tab="orders">委托单 (<span id="cnt-orders">0</span>)</button>
+      <button class="sub-tab" data-tab="experiments">演进与版本对比 (<span id="cnt-experiments">0</span>)</button>
     </div>
     <div class="table-wrap" id="table-container"></div>
   </div>
@@ -175,17 +178,20 @@
     let currentEnv = "";
     let currentRunId = "";
     let currentDetail = null;
+    let currentExperiments = [];
     let currentTab = "trades";
     let priceLines = [];
     const sortState = {
       trades: { key: null, dir: "asc" },
       signals: { key: null, dir: "asc" },
       orders: { key: null, dir: "asc" },
+      experiments: { key: null, dir: "asc" },
     };
 
     const TABLE_COLUMNS = {
       trades: [
         { key: "position_id", label: "ID", type: "string", get: t => t.position_id },
+        { key: "strategy_id", label: "策略/周期", type: "string", get: t => `${t.strategy_id || 'pa_v1_mvp'} (${t.timeframe_pair || '5m+1h'})` },
         { key: "side", label: "方向", type: "string", get: t => t.side },
         { key: "open_scenario", label: "场景", type: "string", get: t => t.open_scenario },
         { key: "open_ts", label: "开仓时间", type: "number", get: t => t.open_ts },
@@ -195,15 +201,18 @@
         { key: "realized_r", label: "实现 R", type: "number", get: t => Number(t.realized_r) },
         { key: "mfe_r", label: "MFE", type: "number", get: t => Number(t.mfe_r) },
         { key: "mae_r", label: "MAE", type: "number", get: t => Number(t.mae_r) },
+        { key: "rationale", label: "开仓理由摘要", type: "string", get: t => t.entry_rationale?.signal?.summary || "" },
       ],
       signals: [
         { key: "ts_event", label: "时间", type: "number", get: s => s.ts_event },
+        { key: "strategy_id", label: "策略", type: "string", get: s => s.strategy_id || "pa_v1_mvp" },
         { key: "scenario_tag", label: "场景", type: "string", get: s => s.scenario_tag },
         { key: "side", label: "方向", type: "string", get: s => s.plan?.side || "" },
         { key: "entry_plan", label: "入场计划", type: "string", get: s => s.plan?.entry_spec ? `${s.plan.entry_spec.order_type} @ ${s.plan.entry_spec.entry_price}` : "" },
         { key: "initial_stop_loss", label: "初始止损", type: "number", get: s => s.plan?.initial_stop_loss ?? null },
         { key: "risk_decision", label: "风控审批", type: "string", get: s => s.risk_decision },
         { key: "reject_reason", label: "拒绝原因", type: "string", get: s => s.reject_reason || "" },
+        { key: "rationale", label: "决策理由", type: "string", get: s => s.signal_rationale?.signal?.summary || s.plan?.notes || "" },
       ],
       orders: [
         { key: "ts_event", label: "时间", type: "number", get: o => o.ts_event },
@@ -214,6 +223,20 @@
         { key: "order_type", label: "类型", type: "string", get: o => o.order_type },
         { key: "quantity", label: "数量", type: "number", get: o => Number(o.quantity) },
         { key: "price", label: "价格/触发价", type: "number", get: o => (o.price || o.stop_price) ? Number(o.price || o.stop_price) : null },
+        { key: "reason_code", label: "触发码", type: "string", get: o => o.reason_code || "" },
+        { key: "reason_detail", label: "订单理由", type: "string", get: o => o.reason_detail || "" },
+      ],
+      experiments: [
+        { key: "created_at", label: "时间", type: "number", get: e => e.created_at },
+        { key: "experiment_id", label: "实验 ID", type: "string", get: e => e.experiment_id },
+        { key: "strategy_id", label: "策略", type: "string", get: e => e.strategy_id },
+        { key: "symbol", label: "标的", type: "string", get: e => e.symbol },
+        { key: "timeframe_pair", label: "周期对", type: "string", get: e => e.timeframe_pair },
+        { key: "slice_mode", label: "背景模式", type: "string", get: e => e.slice_mode },
+        { key: "is_exp", label: "IS Exp(R)", type: "number", get: e => Number(e.is_metrics?.expectancy_r ?? 0) },
+        { key: "oos_exp", label: "OOS Exp(R)", type: "number", get: e => Number(e.oos_metrics?.expectancy_r ?? 0) },
+        { key: "oos_trades", label: "OOS 笔数", type: "number", get: e => Number(e.oos_metrics?.trades ?? 0) },
+        { key: "status", label: "闸门状态", type: "string", get: e => e.status },
       ],
     };
 
@@ -286,7 +309,8 @@
     }
 
     function alignBarTime(tsMs, tf) {
-      const step = tf === "1h" ? 3600 : 300;
+      const stepMap = { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400 };
+      const step = stepMap[tf] || 300;
       const sec = Math.floor(tsMs / 1000);
       return Math.floor(sec / step) * step;
     }
@@ -426,8 +450,10 @@
         const rows = getSortedEntries("trades", currentDetail.trades).map(({ item: t, origIdx }) => {
           const pnl = Number(t.net_pnl);
           const cls = pnl >= 0 ? "pos" : "neg";
+          const ratSummary = t.entry_rationale?.signal?.summary || "-";
           return `<tr class="clickable" data-type="trade" data-idx="${origIdx}">
             <td>${t.position_id}</td>
+            <td>${t.strategy_id || 'pa_v1_mvp'} (${t.timeframe_pair || '5m+1h'})</td>
             <td><span class="badge ${t.side}">${t.side}</span></td>
             <td>${t.open_scenario}</td>
             <td>${fmtTs(t.open_ts)}</td>
@@ -437,28 +463,33 @@
             <td class="${cls}">${Number(t.realized_r).toFixed(2)}R</td>
             <td>+${Number(t.mfe_r).toFixed(2)}R</td>
             <td>${Number(t.mae_r).toFixed(2)}R</td>
+            <td title="${ratSummary}">${ratSummary.slice(0, 40)}${ratSummary.length > 40 ? '...' : ''}</td>
           </tr>`;
         }).join("");
         container.innerHTML = `<table>
           ${renderTableHeader("trades")}
-          <tbody>${rows || '<tr><td colspan="10">暂无平仓交易记录</td></tr>'}</tbody>
+          <tbody>${rows || '<tr><td colspan="12">暂无平仓交易记录</td></tr>'}</tbody>
         </table>`;
       } else if (currentTab === "signals") {
-        const rows = getSortedEntries("signals", currentDetail.signals).map(({ item: s, origIdx }) => `
-          <tr class="clickable" data-type="signal" data-idx="${origIdx}">
+        const rows = getSortedEntries("signals", currentDetail.signals).map(({ item: s, origIdx }) => {
+          const ratSummary = s.signal_rationale?.signal?.summary || s.plan?.notes || "-";
+          return `<tr class="clickable" data-type="signal" data-idx="${origIdx}">
             <td>${fmtTs(s.ts_event)}</td>
+            <td>${s.strategy_id || 'pa_v1_mvp'}</td>
             <td>${s.scenario_tag}</td>
             <td><span class="badge ${s.plan.side || ''}">${s.plan.side || '-'}</span></td>
             <td>${s.plan.entry_spec ? s.plan.entry_spec.order_type + ' @ ' + s.plan.entry_spec.entry_price : '-'}</td>
             <td>${s.plan.initial_stop_loss || '-'}</td>
             <td><span class="badge ${s.risk_decision}">${s.risk_decision}</span></td>
             <td>${s.reject_reason || '-'}</td>
-          </tr>`).join("");
+            <td title="${ratSummary}">${ratSummary.slice(0, 42)}${ratSummary.length > 42 ? '...' : ''}</td>
+          </tr>`;
+        }).join("");
         container.innerHTML = `<table>
           ${renderTableHeader("signals")}
-          <tbody>${rows || '<tr><td colspan="7">暂无信号记录</td></tr>'}</tbody>
+          <tbody>${rows || '<tr><td colspan="9">暂无信号记录</td></tr>'}</tbody>
         </table>`;
-      } else {
+      } else if (currentTab === "orders") {
         const rows = getSortedEntries("orders", currentDetail.orders).map(({ item: o, origIdx }) => `
           <tr class="clickable" data-type="order" data-idx="${origIdx}">
             <td>${fmtTs(o.ts_event)}</td>
@@ -469,10 +500,34 @@
             <td>${o.order_type}</td>
             <td>${o.quantity}</td>
             <td>${o.price || o.stop_price || 'MARKET'}</td>
+            <td>${o.reason_code || '-'}</td>
+            <td title="${o.reason_detail || ''}">${(o.reason_detail || '-').slice(0, 38)}</td>
           </tr>`).join("");
         container.innerHTML = `<table>
           ${renderTableHeader("orders")}
-          <tbody>${rows || '<tr><td colspan="8">暂无委托记录</td></tr>'}</tbody>
+          <tbody>${rows || '<tr><td colspan="10">暂无委托记录</td></tr>'}</tbody>
+        </table>`;
+      } else {
+        const rows = getSortedEntries("experiments", currentExperiments).map(({ item: e, origIdx }) => {
+          const isExp = Number(e.is_metrics?.expectancy_r ?? 0);
+          const oosExp = Number(e.oos_metrics?.expectancy_r ?? 0);
+          const badgeCls = e.gate_passed ? "APPROVED" : "REJECTED";
+          return `<tr class="clickable" data-type="experiment" data-idx="${origIdx}">
+            <td>${fmtTs(e.created_at)}</td>
+            <td>${e.experiment_id}</td>
+            <td>${e.strategy_id}</td>
+            <td>${e.symbol}</td>
+            <td>${e.timeframe_pair}</td>
+            <td>${e.slice_mode}</td>
+            <td class="${isExp >= 0 ? 'pos' : 'neg'}">${isExp >= 0 ? '+' : ''}${isExp.toFixed(3)}R</td>
+            <td class="${oosExp >= 0 ? 'pos' : 'neg'}">${oosExp >= 0 ? '+' : ''}${oosExp.toFixed(3)}R</td>
+            <td>${e.oos_metrics?.trades ?? 0}</td>
+            <td><span class="badge ${badgeCls}">${e.status}</span></td>
+          </tr>`;
+        }).join("");
+        container.innerHTML = `<table>
+          ${renderTableHeader("experiments")}
+          <tbody>${rows || '<tr><td colspan="10">暂无演进实验记录 (运行 scripts/run_evolution.py 生成)</td></tr>'}</tbody>
         </table>`;
       }
 
@@ -511,13 +566,18 @@
             ] : [];
             renderSnapshotZones(snap, extra);
             focusChartOn(t.open_ts, t.close_ts);
+            const entrySummary = t.entry_rationale?.signal?.summary || "-";
+            const exitSummary = t.exit_rationale?.summary || t.close_reason;
+            const sbScore = t.entry_rationale?.signal_bar_score || "-";
             insp.innerHTML = `
-              <div class="k">交易 ID</div><div>${t.position_id}</div>
+              <div class="k">交易 ID</div><div>${t.position_id} (${t.strategy_id || 'pa_v1_mvp'} ${t.timeframe_pair || ''})</div>
               <div class="k">场景 / 方向</div><div>${t.open_scenario} / ${t.side}</div>
-              <div class="k">实现 R</div><div>${Number(t.realized_r).toFixed(2)}R (净盈亏 ${Number(t.net_pnl).toFixed(2)})</div>
+              <div class="k">实现 R</div><div>${Number(t.realized_r).toFixed(2)}R (净盈亏 ${Number(t.net_pnl).toFixed(2)}, 费用 ${Number(t.fee_r_cost || 0).toFixed(2)}R)</div>
               <div class="k">MFE / MAE</div><div>+${Number(t.mfe_r).toFixed(2)}R / ${Number(t.mae_r).toFixed(2)}R</div>
+              <div class="k">信号评分</div><div>${sbScore}</div>
+              <div class="k">开仓理由</div><div>${entrySummary}</div>
+              <div class="k">平仓理由</div><div>${exitSummary}</div>
               <div class="k">状态机</div><div>${snap ? snap.regime : '-'}</div>
-              <div class="k">ATR(1H / 5m)</div><div>${snap ? Number(snap.indicators.atr_1h || 0).toFixed(2) + ' / ' + Number(snap.indicators.atr_5m || 0).toFixed(2) : '-'}</div>
             `;
           } else if (type === "signal") {
             const s = currentDetail.signals[idx];
@@ -528,20 +588,42 @@
             ] : [];
             renderSnapshotZones(snap, extra);
             focusChartOn(s.ts_event, s.ts_event);
+            const sigSummary = s.signal_rationale?.signal?.summary || s.plan?.notes || "-";
+            const slSummary = s.signal_rationale?.stop_loss?.summary || "-";
+            const tpSummary = s.signal_rationale?.take_profit?.summary || "-";
             insp.innerHTML = `
               <div class="k">信号 ID</div><div>${s.signal_id}</div>
+              <div class="k">策略 / 周期</div><div>${s.strategy_id || 'pa_v1_mvp'} (${s.timeframe_pair || '5m+1h'})</div>
               <div class="k">场景 / 审批</div><div>${s.scenario_tag} / ${s.risk_decision}</div>
               <div class="k">拒绝原因</div><div>${s.reject_reason || '-'}</div>
+              <div class="k">信号理由</div><div>${sigSummary}</div>
+              <div class="k">止损规划</div><div>${slSummary}</div>
+              <div class="k">止盈规划</div><div>${tpSummary}</div>
               <div class="k">市场状态</div><div>${snap ? snap.regime : '-'}</div>
-              <div class="k">EMA20(1H / 5m)</div><div>${snap ? Number(snap.indicators.ema20_1h || 0).toFixed(2) + ' / ' + Number(snap.indicators.ema20_5m || 0).toFixed(2) : '-'}</div>
             `;
-          } else {
+          } else if (type === "order") {
             const o = currentDetail.orders[idx];
             const snap = findClosestSnapshot(o.ts_event);
             renderSnapshotZones(snap, [
               { price: o.price || o.stop_price, color: "#e3b341", title: o.purpose },
             ]);
             focusChartOn(o.ts_event, o.ts_event);
+            insp.innerHTML = `
+              <div class="k">委托 ID</div><div>${o.client_order_id}</div>
+              <div class="k">用途 / 类型</div><div>${o.purpose} / ${o.order_type}</div>
+              <div class="k">触发码</div><div>${o.reason_code || '-'}</div>
+              <div class="k">订单理由</div><div>${o.reason_detail || '-'}</div>
+            `;
+          } else if (type === "experiment") {
+            const e = currentExperiments[idx];
+            const checks = (e.gate_report?.checks || []).map(c => `[${c.passed ? 'OK' : 'FAIL'}] ${c.name}: ${c.detail}`).join('<br/>');
+            insp.innerHTML = `
+              <div class="k">实验 ID</div><div>${e.experiment_id}</div>
+              <div class="k">策略 / 周期</div><div>${e.strategy_id} / ${e.timeframe_pair}</div>
+              <div class="k">闸门状态</div><div>${e.status}</div>
+              <div class="k">闸门明细</div><div>${checks || '-'}</div>
+              <div class="k">核心参数</div><div style="word-break:break-all;">${JSON.stringify(e.params)}</div>
+            `;
           }
         });
       });
@@ -586,7 +668,16 @@
       renderTable();
     }
 
+    async function loadExperiments() {
+      const res = await fetch("/api/experiments");
+      if (res.ok) {
+        currentExperiments = await res.json();
+        document.getElementById("cnt-experiments").textContent = currentExperiments.length;
+      }
+    }
+
     async function loadRuns() {
+      await loadExperiments();
       const qs = currentEnv ? `?env_mode=${encodeURIComponent(currentEnv)}` : "";
       const res = await fetch(`/api/runs${qs}`);
       const runs = await res.json();

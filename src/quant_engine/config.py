@@ -8,8 +8,8 @@ import yaml
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from quant_engine.domain.enums import EnvMode
-from quant_engine.domain.models import InstrumentSpec
+from quant_engine.domain.enums import AssetClass, EnvMode, SessionCalendar, Timeframe
+from quant_engine.domain.models import FeeProfile, InstrumentSpec
 
 
 class ProxyConfig(BaseModel):
@@ -63,6 +63,143 @@ class RiskConfig(BaseModel):
     max_consecutive_losses: int = 5
     max_leverage: Decimal = Decimal("5")
     max_signal_staleness_ms: int = 10_000
+    # Phase 2: friction-to-risk gate (set to "0" or >= "1" to disable; default 0.15 = 15% of 1R)
+    max_fee_to_risk_ratio: Decimal = Decimal("0.15")
+
+
+class AssetClassProfile(BaseModel):
+    """Layer 1 cross-asset parameter overrides (Crypto / US Equity / Metals / Energy)."""
+
+    asset_class: AssetClass
+    session_calendar: SessionCalendar = SessionCalendar.CRYPTO_24X7
+    default_exec_tf: Timeframe = Timeframe.M15
+    default_ctx_tf: Timeframe = Timeframe.H1
+    overnight_gap_policy: str = "NONE"
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class SymbolOverride(BaseModel):
+    """Layer 2 per-symbol parameter overrides."""
+
+    symbol: str
+    exec_tf: Timeframe | None = None
+    ctx_tf: Timeframe | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge override dictionary into a copy of base."""
+    merged = dict(base)
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = _deep_merge(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
+
+
+class StrategyProfileConfig(BaseModel):
+    """3-layer strategy parameter inheritance: Global -> AssetClass -> Symbol -> ActiveSnapshot."""
+
+    default_strategy_id: str = "pa_v1_mvp"
+    exec_tf: Timeframe = Timeframe.M5
+    ctx_tf: Timeframe = Timeframe.H1
+    global_defaults: dict[str, dict[str, Any]] = Field(
+        default_factory=lambda: {
+            "pa_v1_mvp": {},
+            "pa_v2": {
+                "enable_h2_l2": True,
+                "enable_bo_retest": True,
+                "enable_failed_bo_sweep": True,
+                "enable_mtr_reversal": False,
+                "allow_h1_in_strong_trend": True,
+                "min_clv": "0.60",
+                "min_body_ratio": "0.50",
+                "min_wick_ratio": "0.45",
+                "min_bar_atr": "0.35",
+                "max_bar_atr": "2.4",
+                "sl_buffer_atr": "0.15",
+                "entry_mode": "STOP_CONFIRM",
+                "be_trigger_r": "1.2",
+                "be_fee_buffer_r": "0.08",
+                "partial_close_pct": "0.5",
+                "partial_target_r": "1.5",
+                "use_limit_partial_tp": True,
+                "trail_mode": "STRUCTURE_SWING",
+                "time_stop_bars": 24,
+                "premise_invalid_bars": 2,
+            },
+        }
+    )
+    asset_class_profiles: dict[str, AssetClassProfile] = Field(
+        default_factory=lambda: {
+            AssetClass.CRYPTO_PERP.value: AssetClassProfile(
+                asset_class=AssetClass.CRYPTO_PERP,
+                session_calendar=SessionCalendar.CRYPTO_24X7,
+                default_exec_tf=Timeframe.M15,
+                default_ctx_tf=Timeframe.H1,
+                overnight_gap_policy="NONE",
+                params={"sl_buffer_atr": "0.15"},
+            ),
+            AssetClass.US_EQUITY.value: AssetClassProfile(
+                asset_class=AssetClass.US_EQUITY,
+                session_calendar=SessionCalendar.US_RTH,
+                default_exec_tf=Timeframe.M15,
+                default_ctx_tf=Timeframe.H1,
+                overnight_gap_policy="FLATTEN_BEFORE_CLOSE",
+                params={"sl_buffer_atr": "0.20"},
+            ),
+            AssetClass.PRECIOUS_METAL.value: AssetClassProfile(
+                asset_class=AssetClass.PRECIOUS_METAL,
+                session_calendar=SessionCalendar.COMEX_GLOBEX,
+                default_exec_tf=Timeframe.M15,
+                default_ctx_tf=Timeframe.H4,
+                overnight_gap_policy="REDUCE_SIZE",
+                params={"sl_buffer_atr": "0.18"},
+            ),
+            AssetClass.ENERGY_FUTURES.value: AssetClassProfile(
+                asset_class=AssetClass.ENERGY_FUTURES,
+                session_calendar=SessionCalendar.COMEX_GLOBEX,
+                default_exec_tf=Timeframe.M15,
+                default_ctx_tf=Timeframe.H4,
+                overnight_gap_policy="REDUCE_SIZE",
+                params={"sl_buffer_atr": "0.20"},
+            ),
+        }
+    )
+    symbol_overrides: dict[str, SymbolOverride] = Field(default_factory=dict)
+    active_snapshots: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+    def resolve_params(
+        self,
+        strategy_id: str,
+        symbol: str,
+        asset_class: AssetClass = AssetClass.CRYPTO_PERP,
+        active_snapshot: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Resolve effective parameters via Layer 0 -> Layer 1 -> Layer 2 -> Layer 3 merge."""
+        # Layer 0: Strategy Global Defaults
+        resolved: dict[str, Any] = dict(self.global_defaults.get(strategy_id, {}))
+
+        # Layer 1: AssetClassProfile
+        ac_profile = self.asset_class_profiles.get(asset_class.value)
+        if ac_profile is not None and ac_profile.params:
+            resolved = _deep_merge(resolved, ac_profile.params)
+
+        # Layer 2: SymbolOverride
+        sym_override = self.symbol_overrides.get(symbol)
+        if sym_override is not None and sym_override.params:
+            resolved = _deep_merge(resolved, sym_override.params)
+
+        # Layer 3: ActiveParamSnapshot (configured or passed directly)
+        snap_key = f"{strategy_id}:{symbol}"
+        configured_snap = self.active_snapshots.get(snap_key) or self.active_snapshots.get(symbol)
+        if configured_snap:
+            resolved = _deep_merge(resolved, configured_snap)
+        if active_snapshot:
+            resolved = _deep_merge(resolved, active_snapshot)
+
+        return resolved
 
 
 class SymbolConfig(BaseModel):
@@ -71,6 +208,13 @@ class SymbolConfig(BaseModel):
     step_size: Decimal
     min_notional: Decimal = Decimal("5")
     correlation_group: str = "CRYPTO_MAJOR"
+    asset_class: AssetClass = AssetClass.CRYPTO_PERP
+    session_calendar: SessionCalendar = SessionCalendar.CRYPTO_24X7
+    maker_fee_rate: Decimal = Decimal("0.0002")
+    taker_fee_rate: Decimal = Decimal("0.0005")
+    slippage_bps: Decimal = Decimal("2")
+    funding_rate_8h: Decimal = Decimal("0")
+    overnight_gap_policy: str = "NONE"
 
     def to_instrument(self) -> InstrumentSpec:
         return InstrumentSpec(
@@ -79,6 +223,15 @@ class SymbolConfig(BaseModel):
             step_size=self.step_size,
             min_notional=self.min_notional,
             correlation_group=self.correlation_group,
+            asset_class=self.asset_class,
+            session_calendar=self.session_calendar,
+            fee_profile=FeeProfile(
+                maker_fee_rate=self.maker_fee_rate,
+                taker_fee_rate=self.taker_fee_rate,
+                slippage_bps=self.slippage_bps,
+                funding_rate_8h=self.funding_rate_8h,
+            ),
+            overnight_gap_policy=self.overnight_gap_policy,
         )
 
 
@@ -118,6 +271,7 @@ class AppConfig(BaseSettings):
     proxy: ProxyConfig = Field(default_factory=ProxyConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     risk: RiskConfig = Field(default_factory=RiskConfig)
+    strategy: StrategyProfileConfig = Field(default_factory=StrategyProfileConfig)
     binance: BinanceConfig = Field(default_factory=BinanceConfig)
     notifier: NotifierConfig = Field(default_factory=NotifierConfig)
     reconciliation: ReconciliationConfig = Field(default_factory=ReconciliationConfig)

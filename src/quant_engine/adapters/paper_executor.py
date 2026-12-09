@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from quant_engine.domain.enums import OrderStatus, OrderType, Side
-from quant_engine.domain.models import Bar, FillEvent, OrderSpec
+from quant_engine.domain.models import Bar, FillEvent, InstrumentSpec, OrderSpec
 
 ZERO = Decimal("0")
 
@@ -14,6 +14,21 @@ class FeeSlippageModel:
     maker_fee_rate: Decimal = Decimal("0.0002")
     taker_fee_rate: Decimal = Decimal("0.0005")
     slippage_bps: Decimal = Decimal("2")
+    funding_rate_8h: Decimal = ZERO
+    commission_per_unit: Decimal = ZERO
+
+    @classmethod
+    def from_instrument(cls, instrument: InstrumentSpec) -> "FeeSlippageModel":
+        if instrument.fee_profile is None:
+            return cls()
+        fp = instrument.fee_profile
+        return cls(
+            maker_fee_rate=fp.maker_fee_rate,
+            taker_fee_rate=fp.taker_fee_rate,
+            slippage_bps=fp.slippage_bps,
+            funding_rate_8h=fp.funding_rate_8h,
+            commission_per_unit=fp.commission_per_unit,
+        )
 
 
 class PaperExecutor:
@@ -39,7 +54,7 @@ class PaperExecutor:
     ) -> FillEvent:
         fill_price = self._apply_slippage(raw_price, order.side, is_taker)
         fee_rate = self._model.taker_fee_rate if is_taker else self._model.maker_fee_rate
-        fee = fill_price * order.quantity * fee_rate
+        fee = fill_price * order.quantity * fee_rate + (self._model.commission_per_unit * order.quantity)
         return FillEvent(
             client_order_id=order.client_order_id,
             exchange_order_id=self._next_exec_id(),

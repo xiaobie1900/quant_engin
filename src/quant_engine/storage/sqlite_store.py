@@ -20,8 +20,10 @@ from quant_engine.domain.enums import (
 from quant_engine.domain.models import (
     Bar,
     ContextSnapshot,
+    ExperimentRecord,
     FillEvent,
     OrderSpec,
+    ParamVersionRecord,
     RunRecord,
     SignalRecord,
     TradeRecord,
@@ -110,6 +112,10 @@ class SQLiteStore:
                 plan_json TEXT NOT NULL,
                 risk_decision TEXT NOT NULL,
                 reject_reason TEXT NOT NULL,
+                strategy_id TEXT NOT NULL DEFAULT 'pa_v1_mvp',
+                strategy_version TEXT NOT NULL DEFAULT '1.0',
+                timeframe_pair TEXT NOT NULL DEFAULT '5m+1h',
+                signal_rationale_json TEXT NOT NULL DEFAULT '{}',
                 PRIMARY KEY (run_id, signal_id)
             );
 
@@ -126,6 +132,8 @@ class SQLiteStore:
                 stop_price TEXT,
                 reduce_only INTEGER NOT NULL,
                 ts_event INTEGER NOT NULL,
+                reason_code TEXT NOT NULL DEFAULT '',
+                reason_detail TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (run_id, client_order_id)
             );
 
@@ -164,7 +172,40 @@ class SQLiteStore:
                 realized_r TEXT NOT NULL,
                 mfe_r TEXT NOT NULL,
                 mae_r TEXT NOT NULL,
+                strategy_id TEXT NOT NULL DEFAULT 'pa_v1_mvp',
+                strategy_version TEXT NOT NULL DEFAULT '1.0',
+                timeframe_pair TEXT NOT NULL DEFAULT '5m+1h',
+                entry_rationale_json TEXT NOT NULL DEFAULT '{}',
+                exit_rationale_json TEXT NOT NULL DEFAULT '{}',
+                fee_r_cost TEXT NOT NULL DEFAULT '0',
                 PRIMARY KEY (run_id, position_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS experiments (
+                experiment_id TEXT PRIMARY KEY,
+                strategy_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                timeframe_pair TEXT NOT NULL,
+                slice_mode TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                params_json TEXT NOT NULL,
+                is_metrics_json TEXT NOT NULL DEFAULT '{}',
+                oos_metrics_json TEXT NOT NULL DEFAULT '{}',
+                gate_passed INTEGER NOT NULL DEFAULT 0,
+                gate_report_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'CANDIDATE'
+            );
+
+            CREATE TABLE IF NOT EXISTS param_versions (
+                version_id TEXT PRIMARY KEY,
+                strategy_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                timeframe_pair TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                params_json TEXT NOT NULL,
+                source_experiment_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'SHADOW',
+                notes TEXT NOT NULL DEFAULT ''
             );
 
             CREATE INDEX IF NOT EXISTS idx_ctx_run_sym_ts ON context_snapshots(run_id, symbol, ts_event);
@@ -172,6 +213,8 @@ class SQLiteStore:
             CREATE INDEX IF NOT EXISTS idx_ord_run_sym_ts ON orders(run_id, symbol, ts_event);
             CREATE INDEX IF NOT EXISTS idx_fills_run_pos ON fills(run_id, position_id);
             CREATE INDEX IF NOT EXISTS idx_trades_run_sym_ts ON trades(run_id, symbol, open_ts);
+            CREATE INDEX IF NOT EXISTS idx_exp_strat_sym ON experiments(strategy_id, symbol, created_at);
+            CREATE INDEX IF NOT EXISTS idx_pv_strat_sym ON param_versions(strategy_id, symbol, status);
             """
         )
         self._conn.commit()
@@ -182,6 +225,41 @@ class SQLiteStore:
             self._migrate_legacy_schema()
         else:
             self._create_tables()
+        # Phase 2 lossless column migrations for existing backtest.db / demo.db
+        self._ensure_phase2_columns()
+
+    def _ensure_phase2_columns(self) -> None:
+        """Add Phase 2 rationale/version columns to pre-existing SQLite tables losslessly."""
+        migrations: dict[str, list[tuple[str, str]]] = {
+            "signals": [
+                ("strategy_id", "TEXT NOT NULL DEFAULT 'pa_v1_mvp'"),
+                ("strategy_version", "TEXT NOT NULL DEFAULT '1.0'"),
+                ("timeframe_pair", "TEXT NOT NULL DEFAULT '5m+1h'"),
+                ("signal_rationale_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ],
+            "orders": [
+                ("reason_code", "TEXT NOT NULL DEFAULT ''"),
+                ("reason_detail", "TEXT NOT NULL DEFAULT ''"),
+            ],
+            "trades": [
+                ("strategy_id", "TEXT NOT NULL DEFAULT 'pa_v1_mvp'"),
+                ("strategy_version", "TEXT NOT NULL DEFAULT '1.0'"),
+                ("timeframe_pair", "TEXT NOT NULL DEFAULT '5m+1h'"),
+                ("entry_rationale_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("exit_rationale_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("fee_r_cost", "TEXT NOT NULL DEFAULT '0'"),
+            ],
+        }
+        changed = False
+        for table, cols in migrations.items():
+            if not self._table_exists(table):
+                continue
+            for col_name, col_ddl in cols:
+                if not self._table_has_column(table, col_name):
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_ddl}")
+                    changed = True
+        if changed:
+            self._conn.commit()
 
     def _migrate_legacy_schema(self) -> None:
         legacy_run_id = "demo_legacy"
@@ -409,8 +487,9 @@ class SQLiteStore:
         self._conn.execute(
             """
             INSERT OR REPLACE INTO signals
-            (run_id, signal_id, ts_event, symbol, source, scenario_tag, plan_json, risk_decision, reject_reason)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (run_id, signal_id, ts_event, symbol, source, scenario_tag, plan_json, risk_decision, reject_reason,
+             strategy_id, strategy_version, timeframe_pair, signal_rationale_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run_id,
@@ -422,6 +501,10 @@ class SQLiteStore:
                 record.plan_json,
                 record.risk_decision.value,
                 record.reject_reason,
+                record.strategy_id,
+                record.strategy_version,
+                record.timeframe_pair,
+                record.signal_rationale_json,
             ),
         )
         self._conn.commit()
@@ -430,8 +513,9 @@ class SQLiteStore:
         self._conn.execute(
             """
             INSERT OR REPLACE INTO orders
-            (run_id, client_order_id, position_id, symbol, side, purpose, order_type, quantity, price, stop_price, reduce_only, ts_event)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (run_id, client_order_id, position_id, symbol, side, purpose, order_type, quantity, price, stop_price,
+             reduce_only, ts_event, reason_code, reason_detail)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run_id,
@@ -446,6 +530,8 @@ class SQLiteStore:
                 str(order.stop_price) if order.stop_price is not None else None,
                 1 if order.reduce_only else 0,
                 order.ts_event,
+                order.reason_code,
+                order.reason_detail,
             ),
         )
         self._conn.commit()
@@ -484,8 +570,9 @@ class SQLiteStore:
             """
             INSERT OR REPLACE INTO trades
             (run_id, position_id, symbol, side, open_scenario, open_ts, close_ts, close_reason,
-             gross_pnl, total_fee, net_pnl, realized_r, mfe_r, mae_r)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             gross_pnl, total_fee, net_pnl, realized_r, mfe_r, mae_r,
+             strategy_id, strategy_version, timeframe_pair, entry_rationale_json, exit_rationale_json, fee_r_cost)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run_id,
@@ -502,9 +589,131 @@ class SQLiteStore:
                 str(trade.realized_r),
                 str(trade.mfe_r),
                 str(trade.mae_r),
+                trade.strategy_id,
+                trade.strategy_version,
+                trade.timeframe_pair,
+                trade.entry_rationale_json,
+                trade.exit_rationale_json,
+                str(trade.fee_r_cost),
             ),
         )
         self._conn.commit()
+
+    def save_experiment(self, exp: ExperimentRecord) -> None:
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO experiments
+            (experiment_id, strategy_id, symbol, timeframe_pair, slice_mode, created_at,
+             params_json, is_metrics_json, oos_metrics_json, gate_passed, gate_report_json, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                exp.experiment_id,
+                exp.strategy_id,
+                exp.symbol,
+                exp.timeframe_pair,
+                exp.slice_mode,
+                exp.created_at,
+                exp.params_json,
+                exp.is_metrics_json,
+                exp.oos_metrics_json,
+                1 if exp.gate_passed else 0,
+                exp.gate_report_json,
+                exp.status,
+            ),
+        )
+        self._conn.commit()
+
+    def list_experiments(
+        self, strategy_id: str | None = None, symbol: str | None = None
+    ) -> list[ExperimentRecord]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if strategy_id:
+            clauses.append("strategy_id = ?")
+            params.append(strategy_id)
+        if symbol:
+            clauses.append("symbol = ?")
+            params.append(symbol)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn.execute(
+            f"SELECT * FROM experiments {where_sql} ORDER BY created_at DESC", params
+        ).fetchall()
+        return [
+            ExperimentRecord(
+                experiment_id=row["experiment_id"],
+                strategy_id=row["strategy_id"],
+                symbol=row["symbol"],
+                timeframe_pair=row["timeframe_pair"],
+                slice_mode=row["slice_mode"],
+                created_at=int(row["created_at"]),
+                params_json=row["params_json"],
+                is_metrics_json=row["is_metrics_json"],
+                oos_metrics_json=row["oos_metrics_json"],
+                gate_passed=bool(row["gate_passed"]),
+                gate_report_json=row["gate_report_json"],
+                status=row["status"],
+            )
+            for row in rows
+        ]
+
+    def save_param_version(self, pv: ParamVersionRecord) -> None:
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO param_versions
+            (version_id, strategy_id, symbol, timeframe_pair, created_at,
+             params_json, source_experiment_id, status, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pv.version_id,
+                pv.strategy_id,
+                pv.symbol,
+                pv.timeframe_pair,
+                pv.created_at,
+                pv.params_json,
+                pv.source_experiment_id,
+                pv.status,
+                pv.notes,
+            ),
+        )
+        self._conn.commit()
+
+    def list_param_versions(
+        self,
+        strategy_id: str | None = None,
+        symbol: str | None = None,
+        status: str | None = None,
+    ) -> list[ParamVersionRecord]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if strategy_id:
+            clauses.append("strategy_id = ?")
+            params.append(strategy_id)
+        if symbol:
+            clauses.append("symbol = ?")
+            params.append(symbol)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn.execute(
+            f"SELECT * FROM param_versions {where_sql} ORDER BY created_at DESC", params
+        ).fetchall()
+        return [
+            ParamVersionRecord(
+                version_id=row["version_id"],
+                strategy_id=row["strategy_id"],
+                symbol=row["symbol"],
+                timeframe_pair=row["timeframe_pair"],
+                created_at=int(row["created_at"]),
+                params_json=row["params_json"],
+                source_experiment_id=row["source_experiment_id"],
+                status=row["status"],
+                notes=row["notes"],
+            )
+            for row in rows
+        ]
 
     def list_bars(self, run_id: str, symbol: str, timeframe: Timeframe) -> list[Bar]:
         rows = self._conn.execute(
@@ -575,6 +784,12 @@ class SQLiteStore:
                 plan_json=row["plan_json"],
                 risk_decision=RiskDecision(row["risk_decision"]),
                 reject_reason=row["reject_reason"],
+                strategy_id=row["strategy_id"] if "strategy_id" in row.keys() else "pa_v1_mvp",
+                strategy_version=row["strategy_version"] if "strategy_version" in row.keys() else "1.0",
+                timeframe_pair=row["timeframe_pair"] if "timeframe_pair" in row.keys() else "5m+1h",
+                signal_rationale_json=(
+                    row["signal_rationale_json"] if "signal_rationale_json" in row.keys() else "{}"
+                ),
             )
             for row in rows
         ]
@@ -603,6 +818,8 @@ class SQLiteStore:
                 stop_price=Decimal(row["stop_price"]) if row["stop_price"] is not None else None,
                 reduce_only=bool(row["reduce_only"]),
                 ts_event=int(row["ts_event"]),
+                reason_code=row["reason_code"] if "reason_code" in row.keys() else "",
+                reason_detail=row["reason_detail"] if "reason_detail" in row.keys() else "",
             )
             for row in rows
         ]
@@ -666,15 +883,25 @@ class SQLiteStore:
                 realized_r=Decimal(row["realized_r"]),
                 mfe_r=Decimal(row["mfe_r"]),
                 mae_r=Decimal(row["mae_r"]),
+                strategy_id=row["strategy_id"] if "strategy_id" in row.keys() else "pa_v1_mvp",
+                strategy_version=row["strategy_version"] if "strategy_version" in row.keys() else "1.0",
+                timeframe_pair=row["timeframe_pair"] if "timeframe_pair" in row.keys() else "5m+1h",
+                entry_rationale_json=(
+                    row["entry_rationale_json"] if "entry_rationale_json" in row.keys() else "{}"
+                ),
+                exit_rationale_json=(
+                    row["exit_rationale_json"] if "exit_rationale_json" in row.keys() else "{}"
+                ),
+                fee_r_cost=Decimal(row["fee_r_cost"]) if "fee_r_cost" in row.keys() else Decimal("0"),
             )
             for row in rows
         ]
 
     def count_rows(self, table: str, run_id: str | None = None) -> int:
-        allowed = {"runs", *self.DATA_TABLES}
+        allowed = {"runs", "experiments", "param_versions", *self.DATA_TABLES}
         if table not in allowed:
             raise ValueError(f"Unsupported table: {table}")
-        if run_id is not None and table != "runs":
+        if run_id is not None and table not in ("runs", "experiments", "param_versions"):
             row = self._conn.execute(
                 f"SELECT COUNT(*) AS cnt FROM {table} WHERE run_id = ?", (run_id,)
             ).fetchone()
