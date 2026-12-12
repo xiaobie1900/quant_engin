@@ -1,15 +1,43 @@
 """Strongly-typed application configuration with ProxyConfig and YAML/.env loading."""
 
+from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from urllib.request import getproxies
 
 import yaml
 from pydantic import BaseModel, Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from quant_engine.domain.enums import AssetClass, EnvMode, SessionCalendar, Timeframe
 from quant_engine.domain.models import FeeProfile, InstrumentSpec
+
+_YAML_OVERRIDES: ContextVar[dict[str, Any] | None] = ContextVar("_YAML_OVERRIDES", default=None)
+
+
+def detect_system_proxy() -> str | None:
+    """Detect active OS or environment HTTP/HTTPS/SOCKS proxy URL."""
+    proxies = getproxies()
+    for key in ("https", "http", "all"):
+        val = (proxies.get(key) or "").strip()
+        if val:
+            return val
+    return None
+
+
+class _DictSettingsSource(PydanticBaseSettingsSource):
+    """Settings source backed by an in-memory YAML dict with lower priority than .env/env."""
+
+    def __init__(self, settings_cls: type[BaseSettings], data: dict[str, Any]) -> None:
+        super().__init__(settings_cls)
+        self._data = data
+
+    def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
+        return self._data.get(field_name), field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        return dict(self._data)
 
 
 class ProxyConfig(BaseModel):
@@ -26,6 +54,15 @@ class ProxyConfig(BaseModel):
         if not self.enabled:
             return None
         return self.socks5_proxy or self.http_proxy
+
+    def effective_proxy_info(self) -> tuple[str, str]:
+        """Return (mode, url) where mode is 'explicit', 'system', or 'direct'."""
+        if self.enabled and self.httpx_proxy_url:
+            return ("explicit", self.httpx_proxy_url)
+        sys_proxy = detect_system_proxy()
+        if sys_proxy:
+            return ("system", sys_proxy)
+        return ("direct", "")
 
 
 class StorageConfig(BaseModel):
@@ -295,14 +332,40 @@ class AppConfig(BaseSettings):
     )
 
     @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Priority: explicit init > OS env > .env > YAML defaults > file secrets."""
+        yaml_data = _YAML_OVERRIDES.get()
+        if yaml_data:
+            return (
+                init_settings,
+                env_settings,
+                dotenv_settings,
+                _DictSettingsSource(settings_cls, yaml_data),
+                file_secret_settings,
+            )
+        return (init_settings, env_settings, dotenv_settings, file_secret_settings)
+
+    @classmethod
     def from_yaml(cls, path: Path | str) -> "AppConfig":
+        """Load YAML defaults while allowing QE_* env vars and .env to override them."""
         raw: dict[str, Any] = {}
         yaml_path = Path(path)
         if yaml_path.exists():
             loaded = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 raw = loaded
-        return cls(**raw)
+        token = _YAML_OVERRIDES.set(raw)
+        try:
+            return cls()
+        finally:
+            _YAML_OVERRIDES.reset(token)
 
     def instrument_map(self) -> dict[str, InstrumentSpec]:
         return {item.symbol: item.to_instrument() for item in self.symbols}

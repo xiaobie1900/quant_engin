@@ -340,6 +340,7 @@ def create_app(
     # ------------------------------------------------------------------
     @app.get("/api/workbench/meta")
     def get_workbench_meta() -> dict[str, Any]:
+        proxy_mode, effective_proxy = cfg.proxy.effective_proxy_info()
         return {
             "app_name": "Quant Engine Studio",
             "strategies": default_strategy_registry.list_strategies(),
@@ -360,6 +361,8 @@ def create_app(
             "parquet_cache": mgr.get_parquet_summary(),
             "environment": {
                 "proxy_enabled": cfg.proxy.enabled,
+                "proxy_mode": proxy_mode,
+                "effective_proxy": effective_proxy,
                 "http_proxy": cfg.proxy.http_proxy or "",
                 "socks5_proxy": cfg.proxy.socks5_proxy or "",
                 "ws_proxy": cfg.proxy.ws_proxy or "",

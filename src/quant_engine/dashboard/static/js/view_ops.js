@@ -212,12 +212,22 @@ function renderEnvRiskCard(meta) {
     return `<span class="badge ${ok ? "APPROVED" : "ARCHIVED"}">${escHtml(val || "未配置")}</span>`;
   };
 
+  const renderProxyStatus = () => {
+    if (env.proxy_mode === "explicit" || env.proxy_enabled) {
+      return `<span class="badge APPROVED">已显式启用</span> ${escHtml(env.effective_proxy || env.socks5_proxy || env.http_proxy || "-")}`;
+    }
+    if (env.proxy_mode === "system" && env.effective_proxy) {
+      return `<span class="badge APPROVED">跟随系统代理</span> ${escHtml(env.effective_proxy)}`;
+    }
+    return `<span class="badge ARCHIVED">直连（无代理）</span>`;
+  };
+
   host.innerHTML = `
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;">
       <div class="metric-box">
         <div class="k">代理状态 (QE_PROXY)</div>
         <div style="margin-top:4px;font-size:12px;" class="mono">
-          ${env.proxy_enabled ? `<span class="badge APPROVED">已启用</span> ${escHtml(env.socks5_proxy || env.http_proxy || "-")}` : `<span class="badge ARCHIVED">未显式启用</span>`}
+          ${renderProxyStatus()}
         </div>
       </div>
       <div class="metric-box">

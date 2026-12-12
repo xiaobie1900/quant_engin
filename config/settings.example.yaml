@@ -1,4 +1,5 @@
 proxy:
+  # false = 自动跟随操作系统/VPN 系统代理；仅在需要覆盖特定端口时改为 true（或在 .env 中配置 QE_PROXY__*）
   enabled: false
   http_proxy: "http://127.0.0.1:7890"
   socks5_proxy: "socks5://127.0.0.1:7891"

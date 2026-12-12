@@ -11,7 +11,7 @@
 
 | 变量名 | 必填 | 默认值 | 说明 |
 | :--- | :---: | :--- | :--- |
-| `QE_PROXY__ENABLED` | 否 | `false` | 是否显式启用代理（若系统已配全局 `HTTP_PROXY` 可保持 `false`） |
+| `QE_PROXY__ENABLED` | 否 | `false` | 是否显式强制代理（本机已开启 VPN/系统代理时保持 `false` 即可自动跟随系统代理；仅需指定固定端口时设为 `true`，且 `.env` / 环境变量优先级高于 YAML） |
 | `QE_PROXY__HTTP_PROXY` | 否 | `http://127.0.0.1:7890` | HTTP 代理地址 |
 | `QE_PROXY__SOCKS5_PROXY` | 否 | `socks5://127.0.0.1:7891` | SOCKS5 代理地址（优先于 `HTTP_PROXY`） |
 | `QE_PROXY__WS_PROXY` | 否 | `http://127.0.0.1:7890` | WebSocket 代理地址 |

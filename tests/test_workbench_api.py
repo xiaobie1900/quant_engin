@@ -349,3 +349,44 @@ def test_studio_static_assets_and_html_shell(tmp_path: Path) -> None:
             r = client.get(path)
             assert r.status_code == 200, f"Static asset missing: {path}"
 
+
+def test_app_config_from_yaml_env_precedence(tmp_path: Path, monkeypatch: Any) -> None:
+    yaml_file = tmp_path / "settings.yaml"
+    yaml_file.write_text(
+        "proxy:\n  enabled: false\n  http_proxy: 'http://127.0.0.1:7890'\n  socks5_proxy: 'socks5://127.0.0.1:7891'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("QE_PROXY__ENABLED", "true")
+    monkeypatch.setenv("QE_PROXY__SOCKS5_PROXY", "socks5://127.0.0.1:7897")
+
+    cfg = AppConfig.from_yaml(yaml_file)
+    assert cfg.proxy.enabled is True
+    assert cfg.proxy.socks5_proxy == "socks5://127.0.0.1:7897"
+    assert cfg.proxy.httpx_proxy_url == "socks5://127.0.0.1:7897"
+
+
+def test_binance_history_fetcher_connect_error_includes_proxy_hint(monkeypatch: Any) -> None:
+    import httpx
+    import pytest
+    from quant_engine.adapters.binance_history import BinanceHistoryFetcher
+    from quant_engine.config import ProxyConfig
+
+    class _FailClient:
+        def __enter__(self) -> "_FailClient":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def get(self, url: str, params: dict[str, Any] | None = None) -> Any:
+            raise httpx.ConnectError("[WinError 10061] connection refused")
+
+    fetcher = BinanceHistoryFetcher(
+        proxy_config=ProxyConfig(enabled=True, socks5_proxy="socks5://127.0.0.1:7891")
+    )
+    monkeypatch.setattr(fetcher._http_factory, "create_sync_client", lambda _url: _FailClient())
+
+    with pytest.raises(httpx.ConnectError, match="socks5://127.0.0.1:7891"):
+        fetcher.fetch_klines("BTCUSDT", 1700000000000, 1700000300000, Timeframe.M5)
+
+
