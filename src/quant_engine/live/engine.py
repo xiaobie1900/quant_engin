@@ -18,8 +18,8 @@ from quant_engine.oms.position_sm import PositionManager
 from quant_engine.oms.reconciliation import ReconciliationEngine
 from quant_engine.risk.portfolio_gate import PortfolioRiskGate
 from quant_engine.storage.sqlite_store import SQLiteStore
-from quant_engine.strategy.htf_context import HTFContextEngine
-from quant_engine.strategy.resampler import SingleSourceResampler
+from quant_engine.strategy.multi_resampler import MultiTimeframeResampler
+from quant_engine.strategy.registry import StrategyEngineProtocol, default_strategy_registry
 from quant_engine.strategy.scenarios.base import ScenarioPlugin
 
 ZERO = Decimal("0")
@@ -32,12 +32,15 @@ class LiveTradingEngine:
         self,
         config: AppConfig,
         executor: ExecutionAdapter,
-        scenarios: list[ScenarioPlugin],
+        scenarios: list[ScenarioPlugin] | None = None,
         store: SQLiteStore | None = None,
         notifier: Notifier | None = None,
         dry_run: bool = False,
         run_id: str | None = None,
         run_name: str | None = None,
+        strategy_id: str = "pa_v1_mvp",
+        exec_tf: Timeframe = Timeframe.M5,
+        ctx_tf: Timeframe = Timeframe.H1,
     ) -> None:
         self._cfg = config
         self._instruments = config.instrument_map()
@@ -46,15 +49,38 @@ class LiveTradingEngine:
         self._store = store
         self._notifier = notifier or ConsoleNotifier()
         self._dry_run = dry_run
+        self._strategy_id = strategy_id
+        self._exec_tf = exec_tf
+        self._ctx_tf = ctx_tf
 
         self._env_mode = EnvMode.DEMO if config.binance.use_demo else EnvMode.MAINNET
         ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         self.run_id = run_id or f"{self._env_mode.value.lower()}_{ts_tag}"
         mode_label = "模拟盘(DRY-RUN)" if dry_run else ("模拟盘" if self._env_mode is EnvMode.DEMO else "实盘")
-        self._run_name = run_name or f"{mode_label} {ts_tag}"
+        self._run_name = run_name or f"{mode_label} [{strategy_id} {exec_tf.value}+{ctx_tf.value}] {ts_tag}"
 
-        self._resamplers = {sym: SingleSourceResampler(sym) for sym in self._instruments}
-        self._contexts = {sym: HTFContextEngine(sym) for sym in self._instruments}
+        target_tfs = tuple({exec_tf, ctx_tf})
+        self._resamplers = {
+            sym: MultiTimeframeResampler(sym, base_tf=Timeframe.M5, target_tfs=target_tfs)
+            for sym in self._instruments
+        }
+        self._engines: dict[str, StrategyEngineProtocol] = {}
+        for sym, inst in self._instruments.items():
+            resolved_params = config.strategy.resolve_params(
+                strategy_id=strategy_id,
+                symbol=sym,
+                asset_class=inst.asset_class,
+            )
+            extra_kwargs = {"scenarios": scenarios} if (strategy_id == "pa_v1_mvp" and scenarios is not None) else {}
+            self._engines[sym] = default_strategy_registry.create(
+                strategy_id,
+                symbol=sym,
+                exec_tf=exec_tf,
+                ctx_tf=ctx_tf,
+                params=resolved_params,
+                **extra_kwargs,
+            )
+
         self._gate = PortfolioRiskGate(config.risk, self._instruments)
         self._oms = PositionManager(self._instruments)
         self._reconciler = ReconciliationEngine(
@@ -77,18 +103,30 @@ class LiveTradingEngine:
                     name=self._run_name,
                     symbol=",".join(self._instruments.keys()),
                     started_at=int(time.time() * 1000),
+                    params_json=json.dumps(
+                        {
+                            "strategy_id": strategy_id,
+                            "exec_tf": exec_tf.value,
+                            "ctx_tf": ctx_tf.value,
+                            "dry_run": dry_run,
+                        }
+                    ),
                 )
             )
 
     def warmup(self, symbol: str, historical_5m_bars: list[Bar]) -> None:
-        """Warm up 1H/5m indicators and KeyZones without placing orders."""
+        """Warm up context/execution indicators and KeyZones without placing orders."""
         resampler = self._resamplers[symbol]
-        ctx = self._contexts[symbol]
+        engine = self._engines[symbol]
+        inst = self._instruments[symbol]
         for bar in historical_5m_bars:
-            h1 = resampler.on_5m_bar(bar)
-            if h1 is not None:
-                ctx.on_1h_bar(h1)
-            ctx.on_5m_bar(bar)
+            emitted = resampler.on_bar(bar)
+            ctx_bar = emitted.get(self._ctx_tf)
+            if ctx_bar is not None:
+                engine.on_context_bar(ctx_bar)
+            exec_bar = emitted.get(self._exec_tf)
+            if exec_bar is not None:
+                engine.on_exec_bar(exec_bar, inst, f"warmup_{symbol}_{exec_bar.ts_close}")
             self._last_bar_open[symbol] = max(self._last_bar_open.get(symbol, 0), bar.ts_open)
         if self._store is not None and historical_5m_bars:
             # Persist recent warmup bars so the live review chart displays context immediately
@@ -130,19 +168,24 @@ class LiveTradingEngine:
             self._store.save_bar(bar, run_id=self.run_id)
 
         resampler = self._resamplers[bar.symbol]
-        ctx = self._contexts[bar.symbol]
+        engine = self._engines[bar.symbol]
 
-        h1_bar = resampler.on_5m_bar(bar)
-        if h1_bar is not None:
-            ctx.on_1h_bar(h1_bar)
+        emitted = resampler.on_bar(bar)
+        ctx_bar = emitted.get(self._ctx_tf)
+        if ctx_bar is not None:
+            engine.on_context_bar(ctx_bar)
             if self._store is not None:
-                self._store.save_bar(h1_bar, run_id=self.run_id)
+                self._store.save_bar(ctx_bar, run_id=self.run_id)
 
-        ctx.on_5m_bar(bar)
+        exec_bar = emitted.get(self._exec_tf)
+        if exec_bar is not None and exec_bar.timeframe is not Timeframe.M5 and self._store is not None:
+            self._store.save_bar(exec_bar, run_id=self.run_id)
+
         bar_time_utc = datetime.fromtimestamp(bar.ts_close / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        snap_preview = engine.build_snapshot(f"preview_{bar.ts_close}", bar.ts_close)
         print(
             f"[BAR][{source}] {bar_time_utc} {bar.symbol} close={bar.close} "
-            f"regime={ctx.regime.value} active_pos={len(self._oms.active_positions())}",
+            f"regime={snap_preview.regime.value} active_pos={len(self._oms.active_positions())}",
             flush=True,
         )
 
@@ -151,7 +194,7 @@ class LiveTradingEngine:
             return
 
         # Update active position state machines (TTL, trailing SL, premise, time stop)
-        oms_orders, oms_cancels = self._oms.on_5m_bar(bar, list(ctx.m5_bars))
+        oms_orders, oms_cancels = self._oms.on_5m_bar(bar, list(engine.exec_bars))
         if not self._dry_run:
             for cid in oms_cancels:
                 self._executor.cancel_order(bar.symbol, cid)
@@ -160,26 +203,26 @@ class LiveTradingEngine:
                     self._store.save_order(ord_spec, run_id=self.run_id)
                 self._executor.place_order(ord_spec)
 
-        # Evaluate scenario plugins
-        snapshot_id = f"live_{bar.symbol}_{bar.ts_close}"
-        instrument = self._instruments[bar.symbol]
-        for plugin in self._scenarios:
-            plan = plugin.evaluate(bar, ctx, instrument, snapshot_id)
-            if plan is None:
-                continue
+        if exec_bar is None:
+            return
 
+        # Evaluate strategy engine on closed execution-timeframe bar
+        snapshot_id = f"live_{bar.symbol}_{exec_bar.ts_close}"
+        instrument = self._instruments[bar.symbol]
+        plans = engine.on_exec_bar(exec_bar, instrument, snapshot_id)
+        for plan in plans:
             evaluation = self._gate.evaluate(
                 plan=plan,
                 account=self._account,
                 active_positions=self._oms.active_positions(),
-                zone_registry=ctx.registry,
-                current_price=bar.close,
-                now_ts_ms=bar.ts_close,
+                zone_registry=engine.zone_registry,
+                current_price=exec_bar.close,
+                now_ts_ms=exec_bar.ts_close,
             )
 
             if self._store is not None:
                 self._store.save_context_snapshot(
-                    ctx.build_snapshot(snapshot_id, bar.ts_close), run_id=self.run_id
+                    engine.build_snapshot(snapshot_id, exec_bar.ts_close), run_id=self.run_id
                 )
                 self._store.save_signal(
                     SignalRecord(
@@ -191,12 +234,20 @@ class LiveTradingEngine:
                         plan_json=json.dumps(asdict(plan), default=str),
                         risk_decision=evaluation.decision,
                         reject_reason=evaluation.reject_reason,
+                        strategy_id=engine.strategy_id,
+                        strategy_version=engine.strategy_version,
+                        timeframe_pair=engine.timeframe_pair,
+                        signal_rationale_json=(
+                            json.dumps(plan.rationale.to_dict(), ensure_ascii=False)
+                            if plan.rationale is not None
+                            else "{}"
+                        ),
                     ),
                     run_id=self.run_id,
                 )
 
             if evaluation.decision is RiskDecision.APPROVED:
-                _, entry_order = self._oms.submit_plan(plan, evaluation.approved_quantity, bar.ts_close)
+                _, entry_order = self._oms.submit_plan(plan, evaluation.approved_quantity, exec_bar.ts_close)
                 if self._store is not None:
                     self._store.save_order(entry_order, run_id=self.run_id)
                 if not self._dry_run:
@@ -255,7 +306,9 @@ class LiveTradingEngine:
         symbols_str = ",".join(self._instruments.keys())
         started_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
         print(
-            f"[LIVE] {started_at} 启动实时引擎: mode={mode} symbols={symbols_str} (含 5m REST 收盘兜底轮询)",
+            f"[LIVE] {started_at} 启动实时引擎: mode={mode} run_id={self.run_id} "
+            f"strategy={self._strategy_id} tf={self._exec_tf.value}+{self._ctx_tf.value} "
+            f"symbols={symbols_str} (含 5m REST 收盘兜底轮询)",
             flush=True,
         )
         feed = BinanceMainnetWSFeed(

@@ -1,741 +1,214 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Quant Engine — 复盘看板</title>
+  <title>Quant Engine Studio — 本地量化工作台</title>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/workbench.css" />
   <script src="/static/lightweight-charts.standalone.production.js"></script>
-  <style>
-    :root {
-      --bg: #0d1117;
-      --panel: #161b22;
-      --border: #30363d;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --accent: #58a6ff;
-      --green: #3fb950;
-      --red: #f85149;
-      --yellow: #d29922;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 13px;
-    }
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 12px;
-      padding: 10px 16px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-    }
-    .brand { font-weight: 700; font-size: 15px; color: var(--accent); margin-right: 8px; }
-    .env-tabs { display: flex; gap: 4px; }
-    .env-btn {
-      background: transparent;
-      border: 1px solid var(--border);
-      color: var(--muted);
-      padding: 5px 10px;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-    .env-btn.active { background: var(--accent); color: #0d1117; border-color: var(--accent); font-weight: 600; }
-    select, button.action-btn {
-      background: #0d1117;
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 5px 10px;
-    }
-    label.toggle { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); cursor: pointer; }
-    .stats-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 16px;
-      padding: 8px 16px;
-      background: #12171f;
-      border-bottom: 1px solid var(--border);
-    }
-    .stat-item span.k { color: var(--muted); margin-right: 6px; }
-    .stat-item span.v { font-weight: 600; }
-    .pos { color: var(--green); }
-    .neg { color: var(--red); }
-    .main-grid {
-      display: grid;
-      grid-template-columns: 1fr 340px;
-      height: 500px;
-      border-bottom: 1px solid var(--border);
-    }
-    #chart-container { width: 100%; height: 100%; position: relative; }
-    .inspector {
-      background: var(--panel);
-      border-left: 1px solid var(--border);
-      padding: 12px;
-      overflow-y: auto;
-    }
-    .inspector h3 { margin: 0 0 8px 0; font-size: 13px; color: var(--accent); }
-    .kv-list { display: grid; grid-template-columns: 110px 1fr; gap: 4px 8px; margin-bottom: 12px; }
-    .kv-list .k { color: var(--muted); }
-    .zone-pill {
-      padding: 5px 8px;
-      margin-bottom: 5px;
-      border-radius: 4px;
-      background: #0d1117;
-      border-left: 3px solid var(--accent);
-      font-size: 12px;
-    }
-    .zone-pill.res { border-left-color: var(--red); }
-    .zone-pill.sup { border-left-color: var(--green); }
-    .bottom-section { padding: 10px 16px; }
-    .sub-tabs { display: flex; gap: 8px; margin-bottom: 8px; }
-    .sub-tab {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      color: var(--muted);
-      padding: 6px 12px;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-    .sub-tab.active { color: var(--text); border-color: var(--accent); }
-    .table-wrap { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
-    th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 600; }
-    th.sortable { cursor: pointer; user-select: none; }
-    th.sortable:hover { color: var(--text); background: #1c222b; }
-    th.sortable.sorted { color: var(--accent); }
-    .sort-icon { display: inline-block; margin-left: 4px; font-size: 10px; opacity: 0.45; }
-    th.sortable.sorted .sort-icon { opacity: 1; color: var(--accent); }
-    tr.clickable:hover { background: #1f2937; cursor: pointer; }
-    .badge { padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
-    .badge.BACKTEST { background: #1f6feb33; color: #79c0ff; }
-    .badge.DEMO { background: #d2992233; color: #e3b341; }
-    .badge.MAINNET { background: #f8514933; color: #ff7b72; }
-    .badge.APPROVED, .badge.LONG { background: #3fb95022; color: var(--green); }
-    .badge.REJECTED, .badge.SHORT { background: #f8514922; color: var(--red); }
-  </style>
 </head>
 <body>
-  <header>
-    <div class="brand">Quant Engine 复盘看板</div>
-    <div class="env-tabs">
-      <button class="env-btn active" data-env="">全部</button>
-      <button class="env-btn" data-env="BACKTEST">回测</button>
-      <button class="env-btn" data-env="DEMO">模拟盘</button>
-      <button class="env-btn" data-env="MAINNET">实盘</button>
-    </div>
-    <select id="run-select" style="min-width: 320px;"></select>
-    <select id="symbol-select"></select>
-    <select id="tf-select">
-      <option value="5m">5m</option>
-      <option value="15m">15m</option>
-      <option value="1h">1H</option>
-      <option value="4h">4H</option>
-    </select>
-    <label class="toggle"><input type="checkbox" id="toggle-zones" checked /> 显示 1H 关键区</label>
-    <label class="toggle"><input type="checkbox" id="toggle-rejects" /> 显示被拒信号</label>
-    <button class="action-btn" id="refresh-btn">刷新</button>
-  </header>
-
-  <div class="stats-bar" id="stats-bar">
-    <div class="stat-item"><span class="k">环境:</span><span class="v" id="st-env">-</span></div>
-    <div class="stat-item"><span class="k">Run ID:</span><span class="v" id="st-runid">-</span></div>
-    <div class="stat-item"><span class="k">K 线数:</span><span class="v" id="st-bars">0</span></div>
-    <div class="stat-item"><span class="k">信号数:</span><span class="v" id="st-signals">0</span></div>
-    <div class="stat-item"><span class="k">委托数:</span><span class="v" id="st-orders">0</span></div>
-    <div class="stat-item"><span class="k">已平仓:</span><span class="v" id="st-trades">0</span></div>
-    <div class="stat-item"><span class="k">净盈亏:</span><span class="v" id="st-pnl">0.00</span></div>
-  </div>
-
-  <div class="main-grid">
-    <div id="chart-container"></div>
-    <aside class="inspector">
-      <h3>当前快照与选中详情</h3>
-      <div id="inspector-detail" class="kv-list">
-        <div class="k">提示</div><div>点击下方交易或信号行，自动定位 K 线并还原当时 1H 支撑阻力带。</div>
+  <div class="app-shell">
+    <!-- Top Global Status Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="sidebar-toggle" id="sidebar-toggle-btn" title="折叠/展开导航栏">☰</button>
+        <div class="brand">
+          <span class="brand-mark">QE</span>
+          <span>Quant Engine Studio</span>
+          <span class="brand-sub">本地量化工作台</span>
+        </div>
       </div>
-      <h3>1H KeyZones 快照</h3>
-      <div id="zones-list"></div>
-    </aside>
-  </div>
 
-  <div class="bottom-section">
-    <div class="sub-tabs">
-      <button class="sub-tab active" data-tab="trades">已平仓交易 (<span id="cnt-trades">0</span>)</button>
-      <button class="sub-tab" data-tab="signals">信号审计 (<span id="cnt-signals">0</span>)</button>
-      <button class="sub-tab" data-tab="orders">委托单 (<span id="cnt-orders">0</span>)</button>
-      <button class="sub-tab" data-tab="experiments">演进与版本对比 (<span id="cnt-experiments">0</span>)</button>
+      <div class="topbar-right">
+        <button class="status-pill" id="topbar-job-pill" title="查看后台异步任务与实时日志">
+          <span class="pulse-dot"></span>
+          <span>后台任务 (0)</span>
+        </button>
+
+        <button class="status-pill" id="topbar-live-pill" title="前往模拟盘实时引擎控制台">
+          <span class="pulse-dot"></span>
+          <span>模拟盘: 离线</span>
+        </button>
+
+        <button class="btn btn-sm" id="topbar-copy-cli" title="复制当前视图等效 CLI 命令">
+          ⌘ 复制 CLI
+        </button>
+
+        <div class="segmented" aria-label="主题切换">
+          <button data-theme-mode="dark" class="active" title="Obsidian Pro 深色主题">🌙 深色</button>
+          <button data-theme-mode="light" title="Crisp Studio 浅色主题">☀️ 浅色</button>
+          <button data-theme-mode="system" title="跟随操作系统主题">🖥️ 系统</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Viewport -->
+    <div class="main-viewport">
+      <!-- Left Collapsible Sidebar -->
+      <nav class="sidebar" id="app-sidebar">
+        <button class="nav-item active" data-view="chart">
+          <span class="nav-icon">📈</span>
+          <span class="nav-label">图表复盘</span>
+        </button>
+        <button class="nav-item" data-view="backtest">
+          <span class="nav-icon">🧪</span>
+          <span class="nav-label">回测实验台</span>
+        </button>
+        <button class="nav-item" data-view="evolution">
+          <span class="nav-icon">🧬</span>
+          <span class="nav-label">自动演进</span>
+        </button>
+        <button class="nav-item" data-view="ops">
+          <span class="nav-icon">⚡</span>
+          <span class="nav-label">模拟盘与运维</span>
+        </button>
+
+        <div class="sidebar-spacer"></div>
+        <div class="sidebar-footer">
+          <div class="sidebar-footer-text mono">PA_V2 · SQLite WAL</div>
+        </div>
+      </nav>
+
+      <!-- Adaptive Workspace (4 Views) -->
+      <main class="workspace">
+        <!-- View 1: Chart & Audit -->
+        <section class="view-panel view-chart-panel active" id="view-chart">
+          <div class="chart-toolbar">
+            <div class="segmented" id="chart-env-seg">
+              <button class="active" data-env="">全部</button>
+              <button data-env="BACKTEST">回测</button>
+              <button data-env="DEMO">模拟盘</button>
+              <button data-env="MAINNET">实盘</button>
+            </div>
+
+            <select id="run-select" style="min-width: 280px; max-width: 400px;"></select>
+            <select id="symbol-select" style="min-width: 110px;"></select>
+
+            <div class="segmented" id="chart-tf-seg">
+              <button class="active" data-tf="5m">5m</button>
+              <button data-tf="15m">15m</button>
+              <button data-tf="1h">1H</button>
+              <button data-tf="4h">4H</button>
+            </div>
+
+            <span class="toolbar-sep"></span>
+
+            <label class="toggle-chip"><input type="checkbox" id="toggle-zones" checked /> 1H 关键区</label>
+            <label class="toggle-chip"><input type="checkbox" id="toggle-plan-lines" checked /> 入场/止损线</label>
+            <label class="toggle-chip"><input type="checkbox" id="toggle-rejects" /> 被拒信号</label>
+
+            <div style="flex:1;"></div>
+            <button class="btn btn-sm" id="refresh-btn">↻ 刷新</button>
+            <button class="btn btn-sm" id="btn-chart-fullscreen">⛶ 全屏</button>
+          </div>
+
+          <!-- 6-Card KPI Strip -->
+          <div class="kpi-strip">
+            <div class="kpi-card">
+              <span class="kpi-label">净盈亏 / 收益率</span>
+              <span class="kpi-value" id="kpi-pnl">0.00 U</span>
+              <span class="kpi-sub" id="kpi-ret">+0.00%</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">闭环交易笔数</span>
+              <span class="kpi-value" id="kpi-trades">0</span>
+              <span class="kpi-sub" id="kpi-bars">0 根 K 线</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">胜率</span>
+              <span class="kpi-value" id="kpi-winrate">0.0%</span>
+              <span class="kpi-sub" id="kpi-wl">0 胜 / 0 负</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">实现 R 均值</span>
+              <span class="kpi-value" id="kpi-avgr">+0.000R</span>
+              <span class="kpi-sub" id="kpi-runenv">-</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">MFE / MAE 均值</span>
+              <span class="kpi-value" id="kpi-mfe">+0.00R / 0.00R</span>
+              <span class="kpi-sub" id="kpi-orders">0 笔委托</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">信号审批通过率</span>
+              <span class="kpi-value" id="kpi-approval">0.0%</span>
+              <span class="kpi-sub" id="kpi-signals">0/0 信号通过</span>
+            </div>
+          </div>
+
+          <!-- Resizable Chart + Inspector + Bottom Audit Table -->
+          <div class="chart-workspace" id="chart-workspace">
+            <div class="chart-top-split" id="chart-top-split">
+              <div class="chart-pane">
+                <div id="chart-container"></div>
+                <div class="chart-empty-overlay" id="chart-empty-overlay" style="display:none;">
+                  当前运行记录暂无所选周期的 K 线快照
+                </div>
+              </div>
+              <div class="split-handle-x" id="split-handle-x" title="拖拽调整检查器宽度"></div>
+              <aside class="inspector-pane" id="inspector-pane">
+                <div class="inspector-section-title">决策检查器 (Decision Inspector)</div>
+                <div id="inspector-detail">
+                  <div class="rationale-card">
+                    <div class="muted">点击下方任意交易、信号、委托或实验行，自动定位 K 线并还原当时的 1H 支撑阻力带与中文决策理由。</div>
+                  </div>
+                </div>
+                <div class="inspector-section-title" style="margin-top:6px;">1H KeyZones 快照</div>
+                <div id="zones-list"></div>
+              </aside>
+            </div>
+
+            <div class="split-handle-y" id="split-handle-y" title="拖拽调整审计表高度"></div>
+
+            <div class="audit-bottom" id="audit-bottom">
+              <div class="audit-header">
+                <div class="segmented" id="chart-audit-tabs">
+                  <button class="active" data-tab="trades">已平仓交易 (<span id="cnt-trades">0</span>)</button>
+                  <button data-tab="signals">信号审计 (<span id="cnt-signals">0</span>)</button>
+                  <button data-tab="orders">委托单 (<span id="cnt-orders">0</span>)</button>
+                  <button data-tab="experiments">演进实验 (<span id="cnt-experiments">0</span>)</button>
+                </div>
+                <input type="text" id="audit-search-input" class="audit-search" placeholder="过滤关键字 (场景/原因/ID)..." />
+              </div>
+              <div class="table-wrap" id="chart-table-container"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 2: Backtest Lab -->
+        <section class="view-panel" id="view-backtest"></section>
+
+        <!-- View 3: Evolution Studio -->
+        <section class="view-panel" id="view-evolution"></section>
+
+        <!-- View 4: Live & Ops Center -->
+        <section class="view-panel" id="view-ops"></section>
+      </main>
     </div>
-    <div class="table-wrap" id="table-container"></div>
+
+    <!-- Bottom Collapsible Task & Live Log Drawer -->
+    <footer class="task-drawer" id="task-drawer">
+      <div class="drawer-header" id="drawer-header">
+        <div class="drawer-header-left">
+          <span style="font-weight:600;font-size:12px;">🖥️ 后台任务与实时日志终端</span>
+          <span class="muted" style="font-size:11.5px;" id="drawer-summary">共 0 条任务记录</span>
+        </div>
+        <div class="drawer-header-right">
+          <button class="btn btn-sm btn-danger" id="drawer-cancel-btn" disabled>终止选中任务</button>
+          <span id="drawer-chevron" class="muted" style="font-size:11px;">▲</span>
+        </div>
+      </div>
+      <div class="drawer-body">
+        <div class="drawer-job-list" id="drawer-job-list"></div>
+        <div class="drawer-log-pane" id="drawer-log-pane"></div>
+      </div>
+    </footer>
   </div>
 
-  <script>
-    let currentEnv = "";
-    let currentRunId = "";
-    let currentDetail = null;
-    let currentExperiments = [];
-    let currentTab = "trades";
-    let priceLines = [];
-    const sortState = {
-      trades: { key: null, dir: "asc" },
-      signals: { key: null, dir: "asc" },
-      orders: { key: null, dir: "asc" },
-      experiments: { key: null, dir: "asc" },
-    };
+  <div class="toast-container" id="toast-container"></div>
 
-    const TABLE_COLUMNS = {
-      trades: [
-        { key: "position_id", label: "ID", type: "string", get: t => t.position_id },
-        { key: "strategy_id", label: "策略/周期", type: "string", get: t => `${t.strategy_id || 'pa_v1_mvp'} (${t.timeframe_pair || '5m+1h'})` },
-        { key: "side", label: "方向", type: "string", get: t => t.side },
-        { key: "open_scenario", label: "场景", type: "string", get: t => t.open_scenario },
-        { key: "open_ts", label: "开仓时间", type: "number", get: t => t.open_ts },
-        { key: "close_ts", label: "平仓时间", type: "number", get: t => t.close_ts },
-        { key: "close_reason", label: "平仓原因", type: "string", get: t => t.close_reason },
-        { key: "net_pnl", label: "净盈亏", type: "number", get: t => Number(t.net_pnl) },
-        { key: "realized_r", label: "实现 R", type: "number", get: t => Number(t.realized_r) },
-        { key: "mfe_r", label: "MFE", type: "number", get: t => Number(t.mfe_r) },
-        { key: "mae_r", label: "MAE", type: "number", get: t => Number(t.mae_r) },
-        { key: "rationale", label: "开仓理由摘要", type: "string", get: t => t.entry_rationale?.signal?.summary || "" },
-      ],
-      signals: [
-        { key: "ts_event", label: "时间", type: "number", get: s => s.ts_event },
-        { key: "strategy_id", label: "策略", type: "string", get: s => s.strategy_id || "pa_v1_mvp" },
-        { key: "scenario_tag", label: "场景", type: "string", get: s => s.scenario_tag },
-        { key: "side", label: "方向", type: "string", get: s => s.plan?.side || "" },
-        { key: "entry_plan", label: "入场计划", type: "string", get: s => s.plan?.entry_spec ? `${s.plan.entry_spec.order_type} @ ${s.plan.entry_spec.entry_price}` : "" },
-        { key: "initial_stop_loss", label: "初始止损", type: "number", get: s => s.plan?.initial_stop_loss ?? null },
-        { key: "risk_decision", label: "风控审批", type: "string", get: s => s.risk_decision },
-        { key: "reject_reason", label: "拒绝原因", type: "string", get: s => s.reject_reason || "" },
-        { key: "rationale", label: "决策理由", type: "string", get: s => s.signal_rationale?.signal?.summary || s.plan?.notes || "" },
-      ],
-      orders: [
-        { key: "ts_event", label: "时间", type: "number", get: o => o.ts_event },
-        { key: "client_order_id", label: "ClientOrderId", type: "string", get: o => o.client_order_id },
-        { key: "position_id", label: "PositionId", type: "string", get: o => o.position_id },
-        { key: "side", label: "方向", type: "string", get: o => o.side },
-        { key: "purpose", label: "用途", type: "string", get: o => o.purpose },
-        { key: "order_type", label: "类型", type: "string", get: o => o.order_type },
-        { key: "quantity", label: "数量", type: "number", get: o => Number(o.quantity) },
-        { key: "price", label: "价格/触发价", type: "number", get: o => (o.price || o.stop_price) ? Number(o.price || o.stop_price) : null },
-        { key: "reason_code", label: "触发码", type: "string", get: o => o.reason_code || "" },
-        { key: "reason_detail", label: "订单理由", type: "string", get: o => o.reason_detail || "" },
-      ],
-      experiments: [
-        { key: "created_at", label: "时间", type: "number", get: e => e.created_at },
-        { key: "experiment_id", label: "实验 ID", type: "string", get: e => e.experiment_id },
-        { key: "strategy_id", label: "策略", type: "string", get: e => e.strategy_id },
-        { key: "symbol", label: "标的", type: "string", get: e => e.symbol },
-        { key: "timeframe_pair", label: "周期对", type: "string", get: e => e.timeframe_pair },
-        { key: "slice_mode", label: "背景模式", type: "string", get: e => e.slice_mode },
-        { key: "is_exp", label: "IS Exp(R)", type: "number", get: e => Number(e.is_metrics?.expectancy_r ?? 0) },
-        { key: "oos_exp", label: "OOS Exp(R)", type: "number", get: e => Number(e.oos_metrics?.expectancy_r ?? 0) },
-        { key: "oos_trades", label: "OOS 笔数", type: "number", get: e => Number(e.oos_metrics?.trades ?? 0) },
-        { key: "status", label: "闸门状态", type: "string", get: e => e.status },
-      ],
-    };
-
-    function compareSortValues(a, b, type, dir) {
-      const aEmpty = a === null || a === undefined || a === "" || (type === "number" && Number.isNaN(Number(a)));
-      const bEmpty = b === null || b === undefined || b === "" || (type === "number" && Number.isNaN(Number(b)));
-      if (aEmpty && bEmpty) return 0;
-      if (aEmpty) return 1;
-      if (bEmpty) return -1;
-      let cmp = 0;
-      if (type === "number") {
-        cmp = Number(a) - Number(b);
-      } else {
-        cmp = String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
-      }
-      return dir === "asc" ? cmp : -cmp;
-    }
-
-    function getSortedEntries(tab, items) {
-      const entries = items.map((item, origIdx) => ({ item, origIdx }));
-      const st = sortState[tab];
-      if (!st || !st.key) return entries;
-      const col = TABLE_COLUMNS[tab].find(c => c.key === st.key);
-      if (!col) return entries;
-      return entries.sort((a, b) => compareSortValues(col.get(a.item), col.get(b.item), col.type, st.dir));
-    }
-
-    function renderTableHeader(tab) {
-      const st = sortState[tab];
-      const ths = TABLE_COLUMNS[tab].map(col => {
-        const isSorted = st.key === col.key;
-        const icon = isSorted ? (st.dir === "asc" ? "▲" : "▼") : "⇅";
-        const cls = isSorted ? "sortable sorted" : "sortable";
-        return `<th class="${cls}" data-sort="${col.key}">${col.label}<span class="sort-icon">${icon}</span></th>`;
-      }).join("");
-      return `<thead><tr>${ths}</tr></thead>`;
-    }
-
-    const chartEl = document.getElementById("chart-container");
-    const chart = LightweightCharts.createChart(chartEl, {
-      layout: { background: { color: "#0d1117" }, textColor: "#c9d1d9" },
-      grid: { vertLines: { color: "#1c2128" }, horzLines: { color: "#1c2128" } },
-      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-      timeScale: { timeVisible: true, secondsVisible: false, borderColor: "#30363d" },
-      rightPriceScale: { borderColor: "#30363d" },
-    });
-    const candleSeries = chart.addCandlestickSeries({
-      upColor: "#3fb950",
-      downColor: "#f85149",
-      borderVisible: false,
-      wickUpColor: "#3fb950",
-      wickDownColor: "#f85149",
-    });
-
-    new ResizeObserver(() => {
-      chart.applyOptions({ width: chartEl.clientWidth, height: chartEl.clientHeight });
-    }).observe(chartEl);
-
-    function fmtTs(ms) {
-      if (!ms) return "-";
-      const d = new Date(ms);
-      return d.toISOString().replace("T", " ").slice(0, 16) + " UTC";
-    }
-
-    function clearPriceLines() {
-      for (const line of priceLines) {
-        candleSeries.removePriceLine(line);
-      }
-      priceLines = [];
-    }
-
-    function alignBarTime(tsMs, tf) {
-      const stepMap = { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400 };
-      const step = stepMap[tf] || 300;
-      const sec = Math.floor(tsMs / 1000);
-      return Math.floor(sec / step) * step;
-    }
-
-    function findClosestSnapshot(tsMs) {
-      if (!currentDetail || !currentDetail.snapshots.length) return null;
-      let best = currentDetail.snapshots[0];
-      let bestDiff = Math.abs(best.ts_event - tsMs);
-      for (const sn of currentDetail.snapshots) {
-        const diff = Math.abs(sn.ts_event - tsMs);
-        if (diff < bestDiff) {
-          best = sn;
-          bestDiff = diff;
-        }
-      }
-      return best;
-    }
-
-    function renderSnapshotZones(snapshot, extraLines = []) {
-      clearPriceLines();
-      const zonesEl = document.getElementById("zones-list");
-      zonesEl.innerHTML = "";
-      const showZones = document.getElementById("toggle-zones").checked;
-
-      if (snapshot && snapshot.htf_zones) {
-        for (const z of snapshot.htf_zones) {
-          const isRes = (z.role || "").includes("RESISTANCE");
-          const div = document.createElement("div");
-          div.className = "zone-pill " + (isRes ? "res" : "sup");
-          div.textContent = `${z.role} [${Number(z.low).toFixed(2)} - ${Number(z.high).toFixed(2)}] 强度:${z.strength}${z.flipped ? " (S/R翻转)" : ""}`;
-          zonesEl.appendChild(div);
-
-          if (showZones) {
-            const color = isRes ? "#f8514988" : "#3fb95088";
-            priceLines.push(candleSeries.createPriceLine({
-              price: Number(z.low),
-              color,
-              lineWidth: 1,
-              lineStyle: LightweightCharts.LineStyle.Dashed,
-              axisLabelVisible: false,
-              title: isRes ? "1H阻力下沿" : "1H支撑下沿",
-            }));
-            priceLines.push(candleSeries.createPriceLine({
-              price: Number(z.high),
-              color,
-              lineWidth: 1,
-              lineStyle: LightweightCharts.LineStyle.Dashed,
-              axisLabelVisible: false,
-              title: isRes ? "1H阻力上沿" : "1H支撑上沿",
-            }));
-          }
-        }
-      }
-
-      for (const line of extraLines) {
-        if (line.price && !Number.isNaN(Number(line.price))) {
-          priceLines.push(candleSeries.createPriceLine({
-            price: Number(line.price),
-            color: line.color,
-            lineWidth: 2,
-            lineStyle: LightweightCharts.LineStyle.Solid,
-            axisLabelVisible: true,
-            title: line.title,
-          }));
-        }
-      }
-    }
-
-    function renderMarkers() {
-      if (!currentDetail) return;
-      const tf = currentDetail.timeframe;
-      const showRejects = document.getElementById("toggle-rejects").checked;
-      const markers = [];
-
-      for (const t of currentDetail.trades) {
-        const isLong = t.side === "LONG";
-        markers.push({
-          time: alignBarTime(t.open_ts, tf),
-          position: isLong ? "belowBar" : "aboveBar",
-          color: isLong ? "#3fb950" : "#f85149",
-          shape: isLong ? "arrowUp" : "arrowDown",
-          text: `${t.side} ${t.open_scenario}`,
-        });
-        const win = Number(t.net_pnl) >= 0;
-        markers.push({
-          time: alignBarTime(t.close_ts, tf),
-          position: isLong ? "aboveBar" : "belowBar",
-          color: win ? "#58a6ff" : "#d29922",
-          shape: "circle",
-          text: `${t.close_reason} (${Number(t.realized_r) >= 0 ? "+" : ""}${Number(t.realized_r).toFixed(2)}R)`,
-        });
-      }
-
-      // Also plot order placements if run has orders without closed trades (e.g. live/demo)
-      if (currentDetail.trades.length === 0) {
-        for (const o of currentDetail.orders) {
-          const isLong = o.side === "LONG";
-          markers.push({
-            time: alignBarTime(o.ts_event, tf),
-            position: isLong ? "belowBar" : "aboveBar",
-            color: "#e3b341",
-            shape: isLong ? "arrowUp" : "arrowDown",
-            text: `${o.purpose} ${o.order_type}`,
-          });
-        }
-      }
-
-      if (showRejects) {
-        for (const s of currentDetail.signals) {
-          if (s.risk_decision === "REJECTED") {
-            markers.push({
-              time: alignBarTime(s.ts_event, tf),
-              position: "aboveBar",
-              color: "#8b949e",
-              shape: "circle",
-              text: `拒:${s.reject_reason}`,
-            });
-          }
-        }
-      }
-
-      markers.sort((a, b) => a.time - b.time);
-      candleSeries.setMarkers(markers);
-    }
-
-    function focusChartOn(tsStartMs, tsEndMs) {
-      const startSec = Math.floor(tsStartMs / 1000) - 3600 * 2;
-      const endSec = Math.floor((tsEndMs || tsStartMs) / 1000) + 3600 * 2;
-      chart.timeScale().setVisibleRange({ from: startSec, to: endSec });
-    }
-
-    function renderTable() {
-      const container = document.getElementById("table-container");
-      if (!currentDetail) { container.innerHTML = ""; return; }
-
-      if (currentTab === "trades") {
-        const rows = getSortedEntries("trades", currentDetail.trades).map(({ item: t, origIdx }) => {
-          const pnl = Number(t.net_pnl);
-          const cls = pnl >= 0 ? "pos" : "neg";
-          const ratSummary = t.entry_rationale?.signal?.summary || "-";
-          return `<tr class="clickable" data-type="trade" data-idx="${origIdx}">
-            <td>${t.position_id}</td>
-            <td>${t.strategy_id || 'pa_v1_mvp'} (${t.timeframe_pair || '5m+1h'})</td>
-            <td><span class="badge ${t.side}">${t.side}</span></td>
-            <td>${t.open_scenario}</td>
-            <td>${fmtTs(t.open_ts)}</td>
-            <td>${fmtTs(t.close_ts)}</td>
-            <td>${t.close_reason}</td>
-            <td class="${cls}">${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)}</td>
-            <td class="${cls}">${Number(t.realized_r).toFixed(2)}R</td>
-            <td>+${Number(t.mfe_r).toFixed(2)}R</td>
-            <td>${Number(t.mae_r).toFixed(2)}R</td>
-            <td title="${ratSummary}">${ratSummary.slice(0, 40)}${ratSummary.length > 40 ? '...' : ''}</td>
-          </tr>`;
-        }).join("");
-        container.innerHTML = `<table>
-          ${renderTableHeader("trades")}
-          <tbody>${rows || '<tr><td colspan="12">暂无平仓交易记录</td></tr>'}</tbody>
-        </table>`;
-      } else if (currentTab === "signals") {
-        const rows = getSortedEntries("signals", currentDetail.signals).map(({ item: s, origIdx }) => {
-          const ratSummary = s.signal_rationale?.signal?.summary || s.plan?.notes || "-";
-          return `<tr class="clickable" data-type="signal" data-idx="${origIdx}">
-            <td>${fmtTs(s.ts_event)}</td>
-            <td>${s.strategy_id || 'pa_v1_mvp'}</td>
-            <td>${s.scenario_tag}</td>
-            <td><span class="badge ${s.plan.side || ''}">${s.plan.side || '-'}</span></td>
-            <td>${s.plan.entry_spec ? s.plan.entry_spec.order_type + ' @ ' + s.plan.entry_spec.entry_price : '-'}</td>
-            <td>${s.plan.initial_stop_loss || '-'}</td>
-            <td><span class="badge ${s.risk_decision}">${s.risk_decision}</span></td>
-            <td>${s.reject_reason || '-'}</td>
-            <td title="${ratSummary}">${ratSummary.slice(0, 42)}${ratSummary.length > 42 ? '...' : ''}</td>
-          </tr>`;
-        }).join("");
-        container.innerHTML = `<table>
-          ${renderTableHeader("signals")}
-          <tbody>${rows || '<tr><td colspan="9">暂无信号记录</td></tr>'}</tbody>
-        </table>`;
-      } else if (currentTab === "orders") {
-        const rows = getSortedEntries("orders", currentDetail.orders).map(({ item: o, origIdx }) => `
-          <tr class="clickable" data-type="order" data-idx="${origIdx}">
-            <td>${fmtTs(o.ts_event)}</td>
-            <td>${o.client_order_id}</td>
-            <td>${o.position_id}</td>
-            <td><span class="badge ${o.side}">${o.side}</span></td>
-            <td>${o.purpose}</td>
-            <td>${o.order_type}</td>
-            <td>${o.quantity}</td>
-            <td>${o.price || o.stop_price || 'MARKET'}</td>
-            <td>${o.reason_code || '-'}</td>
-            <td title="${o.reason_detail || ''}">${(o.reason_detail || '-').slice(0, 38)}</td>
-          </tr>`).join("");
-        container.innerHTML = `<table>
-          ${renderTableHeader("orders")}
-          <tbody>${rows || '<tr><td colspan="10">暂无委托记录</td></tr>'}</tbody>
-        </table>`;
-      } else {
-        const rows = getSortedEntries("experiments", currentExperiments).map(({ item: e, origIdx }) => {
-          const isExp = Number(e.is_metrics?.expectancy_r ?? 0);
-          const oosExp = Number(e.oos_metrics?.expectancy_r ?? 0);
-          const badgeCls = e.gate_passed ? "APPROVED" : "REJECTED";
-          return `<tr class="clickable" data-type="experiment" data-idx="${origIdx}">
-            <td>${fmtTs(e.created_at)}</td>
-            <td>${e.experiment_id}</td>
-            <td>${e.strategy_id}</td>
-            <td>${e.symbol}</td>
-            <td>${e.timeframe_pair}</td>
-            <td>${e.slice_mode}</td>
-            <td class="${isExp >= 0 ? 'pos' : 'neg'}">${isExp >= 0 ? '+' : ''}${isExp.toFixed(3)}R</td>
-            <td class="${oosExp >= 0 ? 'pos' : 'neg'}">${oosExp >= 0 ? '+' : ''}${oosExp.toFixed(3)}R</td>
-            <td>${e.oos_metrics?.trades ?? 0}</td>
-            <td><span class="badge ${badgeCls}">${e.status}</span></td>
-          </tr>`;
-        }).join("");
-        container.innerHTML = `<table>
-          ${renderTableHeader("experiments")}
-          <tbody>${rows || '<tr><td colspan="10">暂无演进实验记录 (运行 scripts/run_evolution.py 生成)</td></tr>'}</tbody>
-        </table>`;
-      }
-
-      container.querySelectorAll("th.sortable").forEach(th => {
-        th.addEventListener("click", () => {
-          const key = th.dataset.sort;
-          const st = sortState[currentTab];
-          if (st.key === key) {
-            if (st.dir === "asc") {
-              st.dir = "desc";
-            } else {
-              st.key = null;
-              st.dir = "asc";
-            }
-          } else {
-            st.key = key;
-            st.dir = "asc";
-          }
-          renderTable();
-        });
-      });
-
-      container.querySelectorAll("tr.clickable").forEach(tr => {
-        tr.addEventListener("click", () => {
-          const type = tr.dataset.type;
-          const idx = Number(tr.dataset.idx);
-          const insp = document.getElementById("inspector-detail");
-          if (type === "trade") {
-            const t = currentDetail.trades[idx];
-            const snap = findClosestSnapshot(t.open_ts);
-            const sig = currentDetail.signals.find(s => s.ts_event === t.open_ts && s.scenario_tag === t.open_scenario);
-            const extra = sig && sig.plan ? [
-              { price: sig.plan.entry_spec?.entry_price, color: "#58a6ff", title: "Entry" },
-              { price: sig.plan.initial_stop_loss, color: "#f85149", title: "Init SL" },
-              { price: sig.plan.exit_policy?.take_profit_price, color: "#3fb950", title: "TP" },
-            ] : [];
-            renderSnapshotZones(snap, extra);
-            focusChartOn(t.open_ts, t.close_ts);
-            const entrySummary = t.entry_rationale?.signal?.summary || "-";
-            const exitSummary = t.exit_rationale?.summary || t.close_reason;
-            const sbScore = t.entry_rationale?.signal_bar_score || "-";
-            insp.innerHTML = `
-              <div class="k">交易 ID</div><div>${t.position_id} (${t.strategy_id || 'pa_v1_mvp'} ${t.timeframe_pair || ''})</div>
-              <div class="k">场景 / 方向</div><div>${t.open_scenario} / ${t.side}</div>
-              <div class="k">实现 R</div><div>${Number(t.realized_r).toFixed(2)}R (净盈亏 ${Number(t.net_pnl).toFixed(2)}, 费用 ${Number(t.fee_r_cost || 0).toFixed(2)}R)</div>
-              <div class="k">MFE / MAE</div><div>+${Number(t.mfe_r).toFixed(2)}R / ${Number(t.mae_r).toFixed(2)}R</div>
-              <div class="k">信号评分</div><div>${sbScore}</div>
-              <div class="k">开仓理由</div><div>${entrySummary}</div>
-              <div class="k">平仓理由</div><div>${exitSummary}</div>
-              <div class="k">状态机</div><div>${snap ? snap.regime : '-'}</div>
-            `;
-          } else if (type === "signal") {
-            const s = currentDetail.signals[idx];
-            const snap = findClosestSnapshot(s.ts_event);
-            const extra = s.plan ? [
-              { price: s.plan.entry_spec?.entry_price, color: "#58a6ff", title: "计划入场" },
-              { price: s.plan.initial_stop_loss, color: "#f85149", title: "计划止损" },
-            ] : [];
-            renderSnapshotZones(snap, extra);
-            focusChartOn(s.ts_event, s.ts_event);
-            const sigSummary = s.signal_rationale?.signal?.summary || s.plan?.notes || "-";
-            const slSummary = s.signal_rationale?.stop_loss?.summary || "-";
-            const tpSummary = s.signal_rationale?.take_profit?.summary || "-";
-            insp.innerHTML = `
-              <div class="k">信号 ID</div><div>${s.signal_id}</div>
-              <div class="k">策略 / 周期</div><div>${s.strategy_id || 'pa_v1_mvp'} (${s.timeframe_pair || '5m+1h'})</div>
-              <div class="k">场景 / 审批</div><div>${s.scenario_tag} / ${s.risk_decision}</div>
-              <div class="k">拒绝原因</div><div>${s.reject_reason || '-'}</div>
-              <div class="k">信号理由</div><div>${sigSummary}</div>
-              <div class="k">止损规划</div><div>${slSummary}</div>
-              <div class="k">止盈规划</div><div>${tpSummary}</div>
-              <div class="k">市场状态</div><div>${snap ? snap.regime : '-'}</div>
-            `;
-          } else if (type === "order") {
-            const o = currentDetail.orders[idx];
-            const snap = findClosestSnapshot(o.ts_event);
-            renderSnapshotZones(snap, [
-              { price: o.price || o.stop_price, color: "#e3b341", title: o.purpose },
-            ]);
-            focusChartOn(o.ts_event, o.ts_event);
-            insp.innerHTML = `
-              <div class="k">委托 ID</div><div>${o.client_order_id}</div>
-              <div class="k">用途 / 类型</div><div>${o.purpose} / ${o.order_type}</div>
-              <div class="k">触发码</div><div>${o.reason_code || '-'}</div>
-              <div class="k">订单理由</div><div>${o.reason_detail || '-'}</div>
-            `;
-          } else if (type === "experiment") {
-            const e = currentExperiments[idx];
-            const checks = (e.gate_report?.checks || []).map(c => `[${c.passed ? 'OK' : 'FAIL'}] ${c.name}: ${c.detail}`).join('<br/>');
-            insp.innerHTML = `
-              <div class="k">实验 ID</div><div>${e.experiment_id}</div>
-              <div class="k">策略 / 周期</div><div>${e.strategy_id} / ${e.timeframe_pair}</div>
-              <div class="k">闸门状态</div><div>${e.status}</div>
-              <div class="k">闸门明细</div><div>${checks || '-'}</div>
-              <div class="k">核心参数</div><div style="word-break:break-all;">${JSON.stringify(e.params)}</div>
-            `;
-          }
-        });
-      });
-    }
-
-    async function loadRunDetail(runId, symbol = null) {
-      if (!runId) return;
-      const tf = document.getElementById("tf-select").value;
-      const params = new URLSearchParams({ timeframe: tf });
-      if (symbol) params.set("symbol", symbol);
-      const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/detail?${params}`);
-      if (!res.ok) return;
-      currentDetail = await res.json();
-
-      const symSel = document.getElementById("symbol-select");
-      symSel.innerHTML = currentDetail.available_symbols.map(s =>
-        `<option value="${s}" ${s === currentDetail.symbol ? "selected" : ""}>${s}</option>`
-      ).join("");
-
-      const netPnl = currentDetail.trades.reduce((acc, t) => acc + Number(t.net_pnl), 0);
-      document.getElementById("st-env").innerHTML = `<span class="badge ${currentDetail.run.env_mode}">${currentDetail.run.env_mode}</span>`;
-      document.getElementById("st-runid").textContent = currentDetail.run.run_id;
-      document.getElementById("st-bars").textContent = currentDetail.bars.length;
-      document.getElementById("st-signals").textContent = currentDetail.signals.length;
-      document.getElementById("st-orders").textContent = currentDetail.orders.length;
-      document.getElementById("st-trades").textContent = currentDetail.trades.length;
-      const pnlEl = document.getElementById("st-pnl");
-      pnlEl.textContent = `${netPnl >= 0 ? "+" : ""}${netPnl.toFixed(2)} USDT`;
-      pnlEl.className = "v " + (netPnl >= 0 ? "pos" : "neg");
-
-      document.getElementById("cnt-trades").textContent = currentDetail.trades.length;
-      document.getElementById("cnt-signals").textContent = currentDetail.signals.length;
-      document.getElementById("cnt-orders").textContent = currentDetail.orders.length;
-
-      candleSeries.setData(currentDetail.bars);
-      renderMarkers();
-      const latestSnap = currentDetail.snapshots.length
-        ? currentDetail.snapshots[currentDetail.snapshots.length - 1]
-        : null;
-      renderSnapshotZones(latestSnap);
-      chart.timeScale().fitContent();
-      renderTable();
-    }
-
-    async function loadExperiments() {
-      const res = await fetch("/api/experiments");
-      if (res.ok) {
-        currentExperiments = await res.json();
-        document.getElementById("cnt-experiments").textContent = currentExperiments.length;
-      }
-    }
-
-    async function loadRuns() {
-      await loadExperiments();
-      const qs = currentEnv ? `?env_mode=${encodeURIComponent(currentEnv)}` : "";
-      const res = await fetch(`/api/runs${qs}`);
-      const runs = await res.json();
-      const sel = document.getElementById("run-select");
-      if (!runs.length) {
-        sel.innerHTML = `<option value="">暂无运行记录 (先跑回测或模拟盘)</option>`;
-        return;
-      }
-      sel.innerHTML = runs.map(r => {
-        const tag = `[${r.env_mode}]`;
-        const stats = r.trade_count > 0 ? `${r.trade_count}笔 · ${r.net_pnl}U` : `${r.order_count}单 · ${r.signal_count}信号`;
-        return `<option value="${r.run_id}">${tag} ${r.name} (${stats})</option>`;
-      }).join("");
-      if (!currentRunId || !runs.some(r => r.run_id === currentRunId)) {
-        currentRunId = runs[0].run_id;
-      }
-      sel.value = currentRunId;
-      await loadRunDetail(currentRunId);
-    }
-
-    document.querySelectorAll(".env-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".env-btn").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        currentEnv = btn.dataset.env;
-        currentRunId = "";
-        loadRuns();
-      });
-    });
-
-    document.getElementById("run-select").addEventListener("change", e => {
-      currentRunId = e.target.value;
-      loadRunDetail(currentRunId);
-    });
-    document.getElementById("symbol-select").addEventListener("change", e => {
-      loadRunDetail(currentRunId, e.target.value);
-    });
-    document.getElementById("tf-select").addEventListener("change", () => {
-      loadRunDetail(currentRunId, document.getElementById("symbol-select").value);
-    });
-    document.getElementById("toggle-zones").addEventListener("change", () => {
-      if (currentDetail && currentDetail.snapshots.length) {
-        renderSnapshotZones(currentDetail.snapshots[currentDetail.snapshots.length - 1]);
-      }
-    });
-    document.getElementById("toggle-rejects").addEventListener("change", renderMarkers);
-    document.getElementById("refresh-btn").addEventListener("click", () => loadRuns());
-
-    document.querySelectorAll(".sub-tab").forEach(tab => {
-      tab.addEventListener("click", () => {
-        document.querySelectorAll(".sub-tab").forEach(t => t.classList.remove("active"));
-        tab.classList.add("active");
-        currentTab = tab.dataset.tab;
-        renderTable();
-      });
-    });
-
-    loadRuns();
-  </script>
+  <script type="module" src="/static/js/main.js"></script>
 </body>
 </html>

@@ -1,30 +1,81 @@
-"""FastAPI backend serving isolated backtest, demo, and live runs for visual chart review."""
+"""FastAPI backend serving Quant Engine Studio (review charts + async quant workbench APIs)."""
 
+from contextlib import asynccontextmanager
 import json
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from quant_engine.domain.enums import EnvMode, Timeframe
+from quant_engine.config import AppConfig
+from quant_engine.dashboard.schemas import (
+    BacktestJobRequest,
+    DataSyncRequest,
+    EvolutionJobRequest,
+    JobSnapshot,
+    LiveDaemonStartRequest,
+    ParamVersionStatusRequest,
+    SmokeTestRequest,
+)
+from quant_engine.dashboard.tasks import LiveDaemonController, WorkbenchTaskManager
+from quant_engine.domain.enums import DataSliceMode, EnvMode, Timeframe
 from quant_engine.storage.sqlite_store import SQLiteStore
+from quant_engine.strategy.registry import default_strategy_registry
 
 STATIC_DIR = Path(__file__).parent / "static"
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 ZERO = Decimal("0")
 
 
-def create_app(db_paths: dict[EnvMode, Path | str] | Path | str) -> FastAPI:
-    """Create the FastAPI review dashboard bound to isolated per-environment SQLite stores."""
-    app = FastAPI(title="Quant Engine 复盘看板", version="0.1.0")
+def _mask_secret(value: str) -> str:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return "未配置"
+    if len(cleaned) <= 4:
+        return "已配置 (****)"
+    return f"已配置 (尾号 ****{cleaned[-4:]})"
+
+
+def create_app(
+    db_paths: dict[EnvMode, Path | str] | Path | str,
+    app_config: AppConfig | None = None,
+    config_path: Path | str | None = None,
+    task_manager: WorkbenchTaskManager | None = None,
+    live_controller: LiveDaemonController | None = None,
+) -> FastAPI:
+    """Create the FastAPI Quant Engine Studio app with backward-compatible read APIs."""
+    cfg = app_config or AppConfig()
+
     if isinstance(db_paths, (Path, str)):
-        stores: dict[EnvMode, SQLiteStore] = {EnvMode.BACKTEST: SQLiteStore(db_paths)}
+        backtest_db_path = Path(db_paths)
+        stores: dict[EnvMode, SQLiteStore] = {EnvMode.BACKTEST: SQLiteStore(backtest_db_path)}
     else:
-        # Open one independent SQLiteStore per environment (backtest.db / demo.db / mainnet.db)
         stores = {mode: SQLiteStore(path) for mode, path in db_paths.items()}
+        backtest_db_path = Path(db_paths.get(EnvMode.BACKTEST, cfg.storage.backtest_db_path))
+
+    mgr = task_manager or WorkbenchTaskManager(app_config=cfg, backtest_db_path=backtest_db_path)
+    daemon = live_controller or LiveDaemonController(
+        project_root=PROJECT_ROOT,
+        config_path=config_path or "config/settings.example.yaml",
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            daemon.shutdown()
+            for st in stores.values():
+                st.close()
+
+    app = FastAPI(title="Quant Engine Studio", version="0.2.0", lifespan=lifespan)
     app.state.stores = stores
+    app.state.config = cfg
+    app.state.task_manager = mgr
+    app.state.live_controller = daemon
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -33,6 +84,9 @@ def create_app(db_paths: dict[EnvMode, Path | str] | Path | str) -> FastAPI:
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
+    # ------------------------------------------------------------------
+    # Read-only review & audit APIs (100% backward compatible)
+    # ------------------------------------------------------------------
     @app.get("/api/runs")
     def list_runs(
         env_mode: str | None = Query(default=None),
@@ -105,7 +159,6 @@ def create_app(db_paths: dict[EnvMode, Path | str] | Path | str) -> FastAPI:
         tf = Timeframe(timeframe)
 
         bars = store.list_bars(run_id, selected_symbol, tf) if selected_symbol else []
-        # Deduplicate & convert to UNIX seconds required by lightweight-charts
         bars_by_sec: dict[int, dict[str, Any]] = {}
         for b in bars:
             sec = b.ts_open // 1000
@@ -281,5 +334,162 @@ def create_app(db_paths: dict[EnvMode, Path | str] | Path | str) -> FastAPI:
                 )
         payload.sort(key=lambda x: x["created_at"], reverse=True)
         return payload
+
+    # ------------------------------------------------------------------
+    # Quant Engine Studio workbench APIs
+    # ------------------------------------------------------------------
+    @app.get("/api/workbench/meta")
+    def get_workbench_meta() -> dict[str, Any]:
+        return {
+            "app_name": "Quant Engine Studio",
+            "strategies": default_strategy_registry.list_strategies(),
+            "symbols": [
+                {
+                    "symbol": s.symbol,
+                    "asset_class": s.asset_class.value,
+                    "correlation_group": s.correlation_group,
+                    "tick_size": str(s.tick_size),
+                    "step_size": str(s.step_size),
+                    "min_notional": str(s.min_notional),
+                }
+                for s in cfg.symbols
+            ],
+            "exec_timeframes": ["5m", "15m", "30m", "1h"],
+            "ctx_timeframes": ["1h", "4h", "1d"],
+            "slice_modes": [m.value for m in DataSliceMode],
+            "parquet_cache": mgr.get_parquet_summary(),
+            "environment": {
+                "proxy_enabled": cfg.proxy.enabled,
+                "http_proxy": cfg.proxy.http_proxy or "",
+                "socks5_proxy": cfg.proxy.socks5_proxy or "",
+                "ws_proxy": cfg.proxy.ws_proxy or "",
+                "binance_use_demo": cfg.binance.use_demo,
+                "binance_endpoint": (
+                    cfg.binance.demo_fapi_url if cfg.binance.use_demo else cfg.binance.mainnet_fapi_url
+                ),
+                "binance_api_key_status": _mask_secret(cfg.binance.api_key),
+                "binance_api_secret_status": _mask_secret(cfg.binance.api_secret),
+                "feishu_status": _mask_secret(cfg.notifier.feishu_webhook_url),
+                "telegram_status": (
+                    "已配置"
+                    if (cfg.notifier.telegram_bot_token and cfg.notifier.telegram_chat_id)
+                    else "未配置"
+                ),
+            },
+            "risk": {
+                "risk_per_trade_pct": str(cfg.risk.risk_per_trade_pct),
+                "max_portfolio_risk_pct": str(cfg.risk.max_portfolio_risk_pct),
+                "max_correlated_risk_pct": str(cfg.risk.max_correlated_risk_pct),
+                "max_positions_per_symbol": cfg.risk.max_positions_per_symbol,
+                "allow_hedge": cfg.risk.allow_hedge,
+                "min_stop_loss_pct": str(cfg.risk.min_stop_loss_pct),
+                "min_rr_ratio": str(cfg.risk.min_rr_ratio),
+                "daily_loss_limit_pct": str(cfg.risk.daily_loss_limit_pct),
+                "max_consecutive_losses": cfg.risk.max_consecutive_losses,
+                "max_leverage": str(cfg.risk.max_leverage),
+                "max_signal_staleness_ms": cfg.risk.max_signal_staleness_ms,
+                "max_fee_to_risk_ratio": str(cfg.risk.max_fee_to_risk_ratio),
+            },
+        }
+
+    @app.post("/api/jobs/backtest", response_model=JobSnapshot)
+    def submit_backtest_job(req: BacktestJobRequest) -> JobSnapshot:
+        try:
+            return mgr.submit_backtest(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/jobs/evolution", response_model=JobSnapshot)
+    def submit_evolution_job(req: EvolutionJobRequest) -> JobSnapshot:
+        try:
+            return mgr.submit_evolution(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/jobs/data-sync", response_model=JobSnapshot)
+    def submit_data_sync_job(req: DataSyncRequest) -> JobSnapshot:
+        try:
+            return mgr.submit_data_sync(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/jobs/smoke-test", response_model=JobSnapshot)
+    def submit_smoke_test_job(req: SmokeTestRequest) -> JobSnapshot:
+        try:
+            return mgr.submit_smoke_test(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/jobs", response_model=list[JobSnapshot])
+    def list_jobs(limit: int = Query(default=50, ge=1, le=200)) -> list[JobSnapshot]:
+        return mgr.list_jobs(limit=limit)
+
+    @app.get("/api/jobs/{job_id}", response_model=JobSnapshot)
+    def get_job(job_id: str) -> JobSnapshot:
+        snap = mgr.get_job(job_id)
+        if snap is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        return snap
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str) -> dict[str, Any]:
+        snap = mgr.get_job(job_id)
+        if snap is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        cancelled = mgr.cancel_job(job_id)
+        return {"job_id": job_id, "cancelled": cancelled}
+
+    @app.get("/api/jobs/{job_id}/stream")
+    async def stream_job(job_id: str) -> StreamingResponse:
+        if mgr.get_job(job_id) is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        return StreamingResponse(
+            mgr.subscribe(job_id),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/param-versions/{version_id}/status")
+    def update_param_version_status(
+        version_id: str,
+        req: ParamVersionStatusRequest,
+    ) -> dict[str, Any]:
+        for mode, store in stores.items():
+            updated = store.update_param_version_status(
+                version_id=version_id,
+                status=req.status,
+                notes=req.notes,
+            )
+            if updated:
+                return {
+                    "version_id": version_id,
+                    "env_mode": mode.value,
+                    "status": req.status,
+                    "notes": req.notes,
+                }
+        raise HTTPException(status_code=404, detail=f"ParamVersion not found: {version_id}")
+
+    @app.get("/api/live/status")
+    def get_live_status() -> dict[str, Any]:
+        return daemon.status()
+
+    @app.post("/api/live/start")
+    def start_live_daemon(req: LiveDaemonStartRequest) -> dict[str, Any]:
+        try:
+            return daemon.start(req)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/live/stop")
+    def stop_live_daemon() -> dict[str, Any]:
+        return daemon.stop()
+
+    @app.get("/api/live/logs/stream")
+    async def stream_live_logs() -> StreamingResponse:
+        return StreamingResponse(
+            daemon.subscribe_logs(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     return app

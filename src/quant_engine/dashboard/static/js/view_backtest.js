@@ -1,0 +1,465 @@
+/**
+ * View 2: Backtest Lab (回测实验台)
+ * Visual wrapper around scripts/run_backtest.py with IS/OOS report, A/B comparison,
+ * scenario & close_reason attribution, reject reasons bar, and one-click jump to Chart view.
+ */
+
+import { apiPost, copyText, escHtml, setActiveCli, showToast, trackJob } from "./jobs.js";
+
+let appMeta = null;
+let jumpToChartFn = null;
+let lastResult = null;
+
+const state = {
+  mode: "single",
+  strategy: "pa_v2",
+  compareStrategies: ["pa_v1_mvp", "pa_v2"],
+  symbols: ["BTCUSDT", "ETHUSDT"],
+  exec_tf: "15m",
+  ctx_tf: "1h",
+  data_mode: "cache",
+  days: 90,
+  save_db: true,
+};
+
+function computeCli() {
+  const parts = [".\\.venv\\Scripts\\python.exe", "scripts/run_backtest.py"];
+  parts.push("--symbols", ...state.symbols);
+  if (state.mode === "compare") {
+    parts.push("--compare", ...state.compareStrategies);
+  } else {
+    parts.push("--strategy", state.strategy);
+  }
+  parts.push("--exec-tf", state.exec_tf, "--ctx-tf", state.ctx_tf);
+  if (state.data_mode === "update") parts.push("--update");
+  else if (state.data_mode === "refresh") parts.push("--refresh", "--days", String(state.days));
+  if (!state.save_db) parts.push("--no-save-db");
+  return parts.join(" ");
+}
+
+function updateCliPreview() {
+  const cli = computeCli();
+  const el = document.getElementById("bt-cli-preview");
+  if (el) el.textContent = cli;
+  setActiveCli(cli);
+}
+
+function renderReportCard(label, rep, symbol) {
+  const retCls = rep.return_pct >= 0 ? "pos" : "neg";
+  const expCls = rep.expectancy_r >= 0 ? "pos" : "neg";
+  const jumpBtn =
+    lastResult?.save_db && rep.run_id
+      ? `<button class="btn btn-sm btn-primary bt-jump-chart" data-run-id="${escHtml(rep.run_id)}" data-symbol="${escHtml(symbol)}">📈 打开图表深度复盘</button>`
+      : `<span class="muted mono" style="font-size:11px;">未落盘</span>`;
+
+  const scenRows = (rep.by_scenario || [])
+    .map(
+      (s) => `<tr>
+        <td>${escHtml(s.scenario)}</td>
+        <td class="num">${s.trades}</td>
+        <td class="num">${s.win_rate.toFixed(1)}%</td>
+        <td class="num ${s.expectancy_r >= 0 ? "pos" : "neg"}">${s.expectancy_r >= 0 ? "+" : ""}${s.expectancy_r.toFixed(3)}R</td>
+        <td class="num ${s.net_pnl >= 0 ? "pos" : "neg"}">${s.net_pnl >= 0 ? "+" : ""}${s.net_pnl.toFixed(2)}</td>
+        <td class="num">${s.max_drawdown_r.toFixed(2)}R</td>
+        <td class="num">+${s.avg_mfe_r.toFixed(2)}R / ${s.avg_mae_r.toFixed(2)}R</td>
+      </tr>`
+    )
+    .join("");
+
+  const reasonRows = (rep.by_close_reason || [])
+    .map(
+      (s) => `<tr>
+        <td class="mono">${escHtml(s.scenario)}</td>
+        <td class="num">${s.trades}</td>
+        <td class="num">${s.win_rate.toFixed(1)}%</td>
+        <td class="num ${s.expectancy_r >= 0 ? "pos" : "neg"}">${s.expectancy_r >= 0 ? "+" : ""}${s.expectancy_r.toFixed(3)}R</td>
+        <td class="num ${s.net_pnl >= 0 ? "pos" : "neg"}">${s.net_pnl >= 0 ? "+" : ""}${s.net_pnl.toFixed(2)}</td>
+      </tr>`
+    )
+    .join("");
+
+  const rejects = Object.entries(rep.reject_reasons || {});
+  const totalRej = rejects.reduce((a, [, c]) => a + c, 0);
+  const rejColors = ["#3b82f6", "#f59e0b", "#f23645", "#8b5cf6", "#089981", "#64748b"];
+  const rejBar =
+    totalRej > 0
+      ? `
+      <div style="margin-top:10px;">
+        <div class="form-label"><span>风控拒单原因分布 (共 ${totalRej} 次)</span></div>
+        <div class="dist-bar">
+          ${rejects
+            .map(([k, v], i) => {
+              const pct = ((v / totalRej) * 100).toFixed(1);
+              return `<div style="width:${pct}%;background:${rejColors[i % rejColors.length]};" title="${escHtml(k)}: ${v} (${pct}%)"></div>`;
+            })
+            .join("")}
+        </div>
+        <div class="dist-legend">
+          ${rejects
+            .map(
+              ([k, v], i) =>
+                `<span class="mono"><span class="legend-dot" style="background:${rejColors[i % rejColors.length]};"></span>${escHtml(k)}: ${v}</span>`
+            )
+            .join("")}
+        </div>
+      </div>`
+      : "";
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">
+          <span>${escHtml(label)}</span>
+          <span class="badge BACKTEST">${escHtml(rep.strategy_id)} · ${escHtml(rep.timeframe_pair)}</span>
+        </div>
+        ${jumpBtn}
+      </div>
+      <div class="card-body">
+        <div class="metric-grid">
+          <div class="metric-box"><div class="k">期末权益</div><div class="v">${rep.ending_equity.toFixed(2)} U</div></div>
+          <div class="metric-box"><div class="k">收益率</div><div class="v ${retCls}">${rep.return_pct >= 0 ? "+" : ""}${rep.return_pct.toFixed(2)}%</div></div>
+          <div class="metric-box"><div class="k">闭环交易 / 胜率</div><div class="v">${rep.total_trades} 笔 · ${rep.win_rate.toFixed(1)}%</div></div>
+          <div class="metric-box"><div class="k">期望收益 Exp(R)</div><div class="v ${expCls}">${rep.expectancy_r >= 0 ? "+" : ""}${rep.expectancy_r.toFixed(3)}R</div></div>
+          <div class="metric-box"><div class="k">最大回撤 MaxDD</div><div class="v neg">${rep.max_drawdown_r.toFixed(2)}R</div></div>
+          <div class="metric-box"><div class="k">MFE 捕获率</div><div class="v">${rep.mfe_capture_ratio.toFixed(1)}%</div></div>
+        </div>
+        ${rejBar}
+        ${
+          scenRows
+            ? `<div style="margin-top:12px;">
+                <div class="form-label" style="margin-bottom:4px;">分场景 (Scenario) 绩效明细</div>
+                <div class="table-wrap" style="max-height:190px;border:1px solid var(--border-subtle);border-radius:6px;">
+                  <table>
+                    <thead><tr><th>场景</th><th>笔数</th><th>胜率</th><th>Exp(R)</th><th>净盈亏</th><th>MaxDD</th><th>MFE / MAE</th></tr></thead>
+                    <tbody>${scenRows}</tbody>
+                  </table>
+                </div>
+              </div>`
+            : `<div class="muted" style="margin-top:10px;font-size:12px;">该区间无已平仓交易 (信号: ${rep.total_signals}, 通过: ${rep.approved_signals}, 拒绝: ${rep.rejected_signals})</div>`
+        }
+        ${
+          reasonRows
+            ? `<div style="margin-top:10px;">
+                <div class="form-label" style="margin-bottom:4px;">平仓原因 (close_reason) 归因</div>
+                <div class="table-wrap" style="max-height:170px;border:1px solid var(--border-subtle);border-radius:6px;">
+                  <table>
+                    <thead><tr><th>平仓原因</th><th>笔数</th><th>胜率</th><th>Exp(R)</th><th>净盈亏</th></tr></thead>
+                    <tbody>${reasonRows}</tbody>
+                  </table>
+                </div>
+              </div>`
+            : ""
+        }
+      </div>
+    </div>
+  `;
+}
+
+function renderResults(result) {
+  lastResult = result;
+  const panel = document.getElementById("bt-report-panel");
+  if (!panel) return;
+
+  if (!result || !result.symbols?.length) {
+    panel.innerHTML = `<div class="card"><div class="empty-state">在左侧配置参数并点击「开始运行回测」，结果将在此处以 IS/OOS 双栏与归因表呈现。</div></div>`;
+    return;
+  }
+
+  let html = "";
+  for (const symBlock of result.symbols) {
+    // Compare mode summary table on top
+    if (result.mode === "compare" && symBlock.strategies.length > 1) {
+      const bestExp = Math.max(...symBlock.strategies.map((s) => s.out_of_sample.expectancy_r));
+      const bestRet = Math.max(...symBlock.strategies.map((s) => s.out_of_sample.return_pct));
+      const rows = symBlock.strategies
+        .map((s) => {
+          const isR = s.in_sample;
+          const oosR = s.out_of_sample;
+          const expHighlight = oosR.expectancy_r === bestExp ? "font-weight:700;" : "";
+          const retHighlight = oosR.return_pct === bestRet ? "font-weight:700;" : "";
+          return `<tr>
+            <td class="mono" style="font-weight:600;">${escHtml(s.strategy_id)}</td>
+            <td class="mono">${escHtml(s.timeframe_pair)}</td>
+            <td class="num">${isR.total_trades}</td>
+            <td class="num ${isR.expectancy_r >= 0 ? "pos" : "neg"}">${isR.expectancy_r >= 0 ? "+" : ""}${isR.expectancy_r.toFixed(3)}R</td>
+            <td class="num">${oosR.total_trades}</td>
+            <td class="num">${oosR.win_rate.toFixed(1)}%</td>
+            <td class="num ${oosR.expectancy_r >= 0 ? "pos" : "neg"}" style="${expHighlight}">${oosR.expectancy_r >= 0 ? "+" : ""}${oosR.expectancy_r.toFixed(3)}R</td>
+            <td class="num">${oosR.max_drawdown_r.toFixed(2)}R</td>
+            <td class="num">${oosR.mfe_capture_ratio.toFixed(1)}%</td>
+            <td class="num ${oosR.return_pct >= 0 ? "pos" : "neg"}" style="${retHighlight}">${oosR.return_pct >= 0 ? "+" : ""}${oosR.return_pct.toFixed(2)}%</td>
+          </tr>`;
+        })
+        .join("");
+
+      html += `
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">🏆 同场 A/B 对比汇总 · ${escHtml(symBlock.symbol)} (${symBlock.bar_count} 根 5m K 线)</div>
+          </div>
+          <div class="card-body" style="padding:0;">
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>策略</th><th>周期对</th><th>IS 笔数</th><th>IS Exp(R)</th><th>OOS 笔数</th><th>OOS 胜率</th><th>OOS Exp(R)</th><th>OOS MaxDD</th><th>MFE 捕获</th><th>OOS 收益%</th></tr></thead>
+                <tbody>${rows}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    for (const s of symBlock.strategies) {
+      html += `
+        <div class="is-oos-grid">
+          ${renderReportCard(`${symBlock.symbol} · 样本内 IS (70%)`, s.in_sample, symBlock.symbol)}
+          ${renderReportCard(`${symBlock.symbol} · 样本外 OOS (30%)`, s.out_of_sample, symBlock.symbol)}
+        </div>
+      `;
+    }
+  }
+
+  panel.innerHTML = html;
+  panel.querySelectorAll(".bt-jump-chart").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (jumpToChartFn) jumpToChartFn(btn.dataset.runId, btn.dataset.symbol);
+    });
+  });
+}
+
+export function initBacktestView(meta, { onJumpToChart } = {}) {
+  appMeta = meta;
+  jumpToChartFn = onJumpToChart;
+  const container = document.getElementById("view-backtest");
+  if (!container) return;
+
+  const configuredSymbols = (meta?.symbols || []).map((s) => s.symbol);
+  if (configuredSymbols.length) {
+    state.symbols = configuredSymbols.slice(0, 2);
+  }
+
+  container.innerHTML = `
+    <div class="lab-grid">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">🧪 回测实验参数配置</div>
+          <span class="badge BACKTEST">run_backtest.py</span>
+        </div>
+        <div class="card-body">
+          <div class="form-group">
+            <span class="form-label">运行模式</span>
+            <div class="segmented" id="bt-mode-seg" style="width:100%;">
+              <button class="active" data-mode="single" style="flex:1;">单策略回测</button>
+              <button data-mode="compare" style="flex:1;">同场 A/B 对比</button>
+            </div>
+          </div>
+
+          <div class="form-group" id="bt-single-strategy-group">
+            <label class="form-label" for="bt-strategy-sel">策略选择</label>
+            <select id="bt-strategy-sel">
+              ${(meta?.strategies || ["pa_v2", "pa_v1_mvp"])
+                .map((s) => `<option value="${escHtml(s)}" ${s === state.strategy ? "selected" : ""}>${escHtml(s)}</option>`)
+                .join("")}
+            </select>
+          </div>
+
+          <div class="form-group" id="bt-compare-strategy-group" style="display:none;">
+            <span class="form-label">A/B 对比策略（多选）</span>
+            <div class="chip-group">
+              ${(meta?.strategies || ["pa_v1_mvp", "pa_v2"])
+                .map(
+                  (s) =>
+                    `<label class="check-chip"><input type="checkbox" class="bt-cmp-strat" value="${escHtml(s)}" ${state.compareStrategies.includes(s) ? "checked" : ""} /> ${escHtml(s)}</label>`
+                )
+                .join("")}
+            </div>
+          </div>
+
+          <div class="form-group">
+            <span class="form-label">交易对多选</span>
+            <div class="chip-group">
+              ${configuredSymbols
+                .map(
+                  (s) =>
+                    `<label class="check-chip"><input type="checkbox" class="bt-sym-chk" value="${escHtml(s)}" ${state.symbols.includes(s) ? "checked" : ""} /> ${escHtml(s)}</label>`
+                )
+                .join("")}
+            </div>
+          </div>
+
+          <div class="form-group">
+            <span class="form-label">周期对配置 (exec_tf × ctx_tf)</span>
+            <div class="form-row-2">
+              <select id="bt-exec-tf">
+                ${["5m", "15m", "30m", "1h"].map((t) => `<option value="${t}" ${t === state.exec_tf ? "selected" : ""}>执行: ${t}</option>`).join("")}
+              </select>
+              <select id="bt-ctx-tf">
+                ${["1h", "4h", "1d"].map((t) => `<option value="${t}" ${t === state.ctx_tf ? "selected" : ""}>背景: ${t}</option>`).join("")}
+              </select>
+            </div>
+            <div class="preset-row">
+              <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="1h">15m+1h</button>
+              <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="4h">15m+4h</button>
+              <button class="btn btn-sm bt-tf-preset" data-exec="5m" data-ctx="1h">5m+1h</button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="bt-data-mode">行情数据策略</label>
+            <select id="bt-data-mode">
+              <option value="cache" selected>使用本地缓存（离线秒跑）</option>
+              <option value="update">增量补齐最新 K 线 (--update)</option>
+              <option value="refresh">全量重拉最近 N 天 (--refresh)</option>
+            </select>
+          </div>
+
+          <div class="form-group" id="bt-days-group" style="display:none;">
+            <label class="form-label" for="bt-days-input">回溯天数 (--days)</label>
+            <input type="number" id="bt-days-input" min="1" max="365" value="90" />
+          </div>
+
+          <div class="form-group">
+            <label class="check-chip" style="width:fit-content;">
+              <input type="checkbox" id="bt-save-db" checked /> 写入 backtest.db 供图表复盘
+            </label>
+          </div>
+
+          <div class="form-group">
+            <div class="form-label">
+              <span>等效 CLI 命令预览</span>
+              <button class="btn btn-sm" id="bt-copy-cli" style="padding:1px 6px;">复制</button>
+            </div>
+            <div class="cli-preview" id="bt-cli-preview"></div>
+          </div>
+
+          <button class="btn btn-primary" id="bt-submit-btn" style="width:100%;padding:9px;">
+            ▶ 开始运行回测
+          </button>
+        </div>
+      </div>
+
+      <div class="report-stack" id="bt-report-panel">
+        <div class="card">
+          <div class="empty-state">
+            配置左侧回测参数并点击 <strong>「开始运行回测」</strong>，即可在后台异步运行 70/30 IS/OOS 样本内外回测或 A/B 对比，并一键跳转图表复盘。
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Event bindings
+  container.querySelectorAll("#bt-mode-seg button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      container.querySelectorAll("#bt-mode-seg button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.mode = btn.dataset.mode;
+      document.getElementById("bt-single-strategy-group").style.display = state.mode === "single" ? "flex" : "none";
+      document.getElementById("bt-compare-strategy-group").style.display = state.mode === "compare" ? "flex" : "none";
+      updateCliPreview();
+    });
+  });
+
+  document.getElementById("bt-strategy-sel").addEventListener("change", (e) => {
+    state.strategy = e.target.value;
+    updateCliPreview();
+  });
+
+  container.querySelectorAll(".bt-cmp-strat").forEach((chk) => {
+    chk.addEventListener("change", () => {
+      state.compareStrategies = Array.from(container.querySelectorAll(".bt-cmp-strat:checked")).map((el) => el.value);
+      updateCliPreview();
+    });
+  });
+
+  container.querySelectorAll(".bt-sym-chk").forEach((chk) => {
+    chk.addEventListener("change", () => {
+      state.symbols = Array.from(container.querySelectorAll(".bt-sym-chk:checked")).map((el) => el.value);
+      updateCliPreview();
+    });
+  });
+
+  document.getElementById("bt-exec-tf").addEventListener("change", (e) => {
+    state.exec_tf = e.target.value;
+    updateCliPreview();
+  });
+  document.getElementById("bt-ctx-tf").addEventListener("change", (e) => {
+    state.ctx_tf = e.target.value;
+    updateCliPreview();
+  });
+
+  container.querySelectorAll(".bt-tf-preset").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.exec_tf = btn.dataset.exec;
+      state.ctx_tf = btn.dataset.ctx;
+      document.getElementById("bt-exec-tf").value = state.exec_tf;
+      document.getElementById("bt-ctx-tf").value = state.ctx_tf;
+      updateCliPreview();
+    });
+  });
+
+  document.getElementById("bt-data-mode").addEventListener("change", (e) => {
+    state.data_mode = e.target.value;
+    document.getElementById("bt-days-group").style.display = state.data_mode === "refresh" ? "flex" : "none";
+    updateCliPreview();
+  });
+
+  document.getElementById("bt-days-input").addEventListener("input", (e) => {
+    state.days = Math.max(1, Math.min(365, Number(e.target.value) || 90));
+    updateCliPreview();
+  });
+
+  document.getElementById("bt-save-db").addEventListener("change", (e) => {
+    state.save_db = e.target.checked;
+    updateCliPreview();
+  });
+
+  document.getElementById("bt-copy-cli").addEventListener("click", () => copyText(computeCli()));
+
+  const submitBtn = document.getElementById("bt-submit-btn");
+  submitBtn.addEventListener("click", async () => {
+    if (!state.symbols.length) {
+      showToast("请至少选择一个交易对", "error");
+      return;
+    }
+    if (state.mode === "compare" && state.compareStrategies.length < 2) {
+      showToast("A/B 对比模式请至少选择 2 个策略", "error");
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = "⏳ 回测任务运行中...";
+    try {
+      const snap = await apiPost("/api/jobs/backtest", {
+        symbols: state.symbols,
+        mode: state.mode,
+        strategy: state.strategy,
+        compare_strategies: state.compareStrategies,
+        exec_tf: state.exec_tf,
+        ctx_tf: state.ctx_tf,
+        data_mode: state.data_mode,
+        days: state.days,
+        save_db: state.save_db,
+      });
+      trackJob(snap, {
+        onDone: (finalSnap) => {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "▶ 开始运行回测";
+          if (finalSnap.status === "SUCCEEDED" && finalSnap.result) {
+            renderResults(finalSnap.result);
+          }
+        },
+      });
+    } catch (err) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "▶ 开始运行回测";
+      showToast(`提交回测失败: ${err.message}`, "error");
+    }
+  });
+
+  updateCliPreview();
+}
+
+export function onBacktestViewActivated() {
+  updateCliPreview();
+}

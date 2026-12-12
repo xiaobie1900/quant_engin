@@ -1,0 +1,150 @@
+"""Strongly-typed Pydantic request/response schemas for Quant Engine Studio workbench APIs."""
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+from quant_engine.domain.enums import Timeframe
+
+ExecTimeframeLiteral = Literal["5m", "15m", "30m", "1h"]
+CtxTimeframeLiteral = Literal["1h", "4h", "1d"]
+StrategyIdLiteral = Literal["pa_v1_mvp", "pa_v2"]
+SliceModeLiteral = Literal["RECENT_ADAPTIVE", "REGIME_BALANCED", "CUSTOM_SLICE"]
+JobTypeLiteral = Literal["backtest", "evolution", "data_sync", "smoke_test"]
+JobStatusLiteral = Literal["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
+ParamVersionStatusLiteral = Literal["SHADOW", "ACTIVE", "ARCHIVED"]
+
+
+class BacktestJobRequest(BaseModel):
+    """Validated parameters for submitting a backtest or A/B comparison job."""
+
+    symbols: list[str] = Field(default_factory=lambda: ["BTCUSDT", "ETHUSDT"], min_length=1, max_length=20)
+    mode: Literal["single", "compare"] = "single"
+    strategy: StrategyIdLiteral = "pa_v2"
+    compare_strategies: list[StrategyIdLiteral] = Field(
+        default_factory=lambda: ["pa_v1_mvp", "pa_v2"], min_length=2, max_length=4
+    )
+    exec_tf: ExecTimeframeLiteral = "15m"
+    ctx_tf: CtxTimeframeLiteral = "1h"
+    data_mode: Literal["cache", "update", "refresh"] = "cache"
+    days: int = Field(default=90, ge=1, le=365)
+    save_db: bool = True
+    initial_equity: float = Field(default=10000.0, gt=0, le=10_000_000.0)
+
+    @field_validator("symbols")
+    @classmethod
+    def _clean_symbols(cls, v: list[str]) -> list[str]:
+        cleaned = list(dict.fromkeys(s.strip().upper() for s in v if s.strip()))
+        if not cleaned:
+            raise ValueError("At least one symbol is required")
+        return cleaned
+
+
+class EvolutionJobRequest(BaseModel):
+    """Validated parameters for submitting an automated evolution pipeline job."""
+
+    symbols: list[str] = Field(default_factory=lambda: ["BTCUSDT"], min_length=1, max_length=10)
+    strategy: StrategyIdLiteral = "pa_v2"
+    slice_mode: SliceModeLiteral = "RECENT_ADAPTIVE"
+    days: int = Field(default=90, ge=7, le=365)
+    tf_pairs: list[str] = Field(
+        default_factory=lambda: ["5m+1h", "15m+1h", "15m+4h"], min_length=1, max_length=10
+    )
+    n_trials: int = Field(default=20, ge=1, le=200)
+    n_folds: int = Field(default=3, ge=1, le=10)
+    top_k: int = Field(default=2, ge=1, le=10)
+    workers: int = Field(default=1, ge=1, le=16)
+    min_oos_trades: int = Field(default=25, ge=1, le=500)
+    save_db: bool = True
+
+    @field_validator("symbols")
+    @classmethod
+    def _clean_symbols(cls, v: list[str]) -> list[str]:
+        cleaned = list(dict.fromkeys(s.strip().upper() for s in v if s.strip()))
+        if not cleaned:
+            raise ValueError("At least one symbol is required")
+        return cleaned
+
+    @field_validator("tf_pairs")
+    @classmethod
+    def _validate_tf_pairs(cls, v: list[str]) -> list[str]:
+        valid: list[str] = []
+        for item in v:
+            parts = item.split("+")
+            if len(parts) != 2:
+                raise ValueError(f"Invalid timeframe pair '{item}', expected '<exec>+<ctx>'")
+            exec_tf = Timeframe(parts[0].strip())
+            ctx_tf = Timeframe(parts[1].strip())
+            if ctx_tf.interval_ms < exec_tf.interval_ms:
+                raise ValueError(f"Context timeframe must be >= exec timeframe in '{item}'")
+            pair_str = f"{exec_tf.value}+{ctx_tf.value}"
+            if pair_str not in valid:
+                valid.append(pair_str)
+        if not valid:
+            raise ValueError("At least one timeframe pair is required")
+        return valid
+
+
+class DataSyncRequest(BaseModel):
+    """Validated parameters for local Parquet historical kline synchronization."""
+
+    symbols: list[str] = Field(default_factory=lambda: ["BTCUSDT", "ETHUSDT"], min_length=1, max_length=20)
+    mode: Literal["update", "refresh"] = "update"
+    days: int = Field(default=90, ge=1, le=365)
+
+    @field_validator("symbols")
+    @classmethod
+    def _clean_symbols(cls, v: list[str]) -> list[str]:
+        cleaned = list(dict.fromkeys(s.strip().upper() for s in v if s.strip()))
+        if not cleaned:
+            raise ValueError("At least one symbol is required")
+        return cleaned
+
+
+class SmokeTestRequest(BaseModel):
+    """Validated parameters for 5-step Binance Futures Demo API smoke test."""
+
+    symbol: str = "BTCUSDT"
+
+    @field_validator("symbol")
+    @classmethod
+    def _clean_symbol(cls, v: str) -> str:
+        s = v.strip().upper()
+        if not s:
+            raise ValueError("Symbol cannot be empty")
+        return s
+
+
+class LiveDaemonStartRequest(BaseModel):
+    """Validated parameters for starting the managed live/demo engine subprocess."""
+
+    dry_run: bool = True
+    warmup_bars: int = Field(default=300, ge=50, le=5000)
+    strategy: StrategyIdLiteral = "pa_v1_mvp"
+    exec_tf: ExecTimeframeLiteral = "5m"
+    ctx_tf: CtxTimeframeLiteral = "1h"
+
+
+class ParamVersionStatusRequest(BaseModel):
+    """Request body for promoting or archiving a strategy parameter version."""
+
+    status: ParamVersionStatusLiteral
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class JobSnapshot(BaseModel):
+    """Serializable point-in-time snapshot of an asynchronous workbench job."""
+
+    job_id: str
+    job_type: JobTypeLiteral
+    title: str
+    status: JobStatusLiteral
+    progress: int = Field(default=0, ge=0, le=100)
+    created_at: int
+    started_at: int | None = None
+    finished_at: int | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    cli_command: str = ""
+    logs: list[dict[str, Any]] = Field(default_factory=list)
+    result: dict[str, Any] | None = None
+    error: str | None = None

@@ -19,9 +19,9 @@ def main() -> None:
     args = parse_args()
     cfg = AppConfig.from_yaml(args.config)
     db_paths = cfg.storage.all_db_paths()
-    app = create_app(db_paths)
+    app = create_app(db_paths, app_config=cfg, config_path=args.config)
     dbs_str = ", ".join(f"{m.value}={p}" for m, p in db_paths.items())
-    print(f"[DASHBOARD] Open http://{args.host}:{args.port} ({dbs_str})", flush=True)
+    print(f"[STUDIO] Quant Engine Studio running at http://{args.host}:{args.port} ({dbs_str})", flush=True)
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 

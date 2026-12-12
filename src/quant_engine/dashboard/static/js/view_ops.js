@@ -1,0 +1,433 @@
+/**
+ * View 4: Live & Ops Center (模拟盘与运维中心 — 2x2 实用运维矩阵)
+ * 1. Local Parquet cache manager
+ * 2. Binance Futures Demo 5-step smoke test
+ * 3. Managed live/demo engine daemon controller + SSE log stream
+ * 4. Strictly masked environment & 6-gate portfolio risk inspector
+ */
+
+import { apiGet, apiPost, escHtml, fmtClock, fmtTs, setActiveCli, showToast, trackJob } from "./jobs.js";
+
+let jumpToChartFn = null;
+let liveEventSource = null;
+let latestLiveStatus = null;
+
+function formatLag(lagMin) {
+  if (lagMin === null || lagMin === undefined) return "-";
+  if (lagMin < 60) return `${lagMin.toFixed(0)} 分钟`;
+  const hrs = lagMin / 60;
+  if (hrs < 48) return `${hrs.toFixed(1)} 小时`;
+  return `${(hrs / 24).toFixed(1)} 天`;
+}
+
+function updateTopbarLivePill(st) {
+  const pill = document.getElementById("topbar-live-pill");
+  if (!pill) return;
+  if (st && st.running) {
+    const modeLabel = st.dry_run ? "DRY-RUN" : "DEMO";
+    pill.className = "status-pill live-online";
+    pill.innerHTML = `<span class="pulse-dot green"></span><span>模拟盘: 运行中 (${modeLabel})</span>`;
+  } else {
+    pill.className = "status-pill";
+    pill.innerHTML = `<span class="pulse-dot"></span><span>模拟盘: 离线</span>`;
+  }
+}
+
+function renderParquetCard(parquetList) {
+  const host = document.getElementById("ops-parquet-body");
+  if (!host) return;
+
+  const rows = (parquetList || [])
+    .map(
+      (item) => `<tr>
+        <td class="mono" style="font-weight:600;">${escHtml(item.symbol)}</td>
+        <td class="num">${item.exists ? item.bar_count.toLocaleString() : "0 (未缓存)"}</td>
+        <td class="mono" style="font-size:11px;">${item.first_ts ? fmtTs(item.first_ts) : "-"}</td>
+        <td class="mono" style="font-size:11px;">${item.last_ts ? fmtTs(item.last_ts) : "-"}</td>
+        <td class="num">${formatLag(item.lag_minutes)}</td>
+        <td>
+          <div style="display:flex;gap:5px;">
+            <button class="btn btn-sm ops-sync-btn" data-symbol="${escHtml(item.symbol)}" data-mode="update">增量同步</button>
+            <button class="btn btn-sm ops-sync-btn" data-symbol="${escHtml(item.symbol)}" data-mode="refresh">重拉</button>
+          </div>
+        </td>
+      </tr>`
+    )
+    .join("");
+
+  host.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span class="muted" style="font-size:12px;">重拉回溯天数:</span>
+        <input type="number" id="ops-sync-days" value="90" min="1" max="365" style="width:74px;" />
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm btn-primary" id="ops-sync-all-update">↻ 全量增量同步 (--update)</button>
+        <button class="btn btn-sm" id="ops-sync-all-refresh">⬇ 全量重拉 (--refresh)</button>
+      </div>
+    </div>
+    <div class="table-wrap" style="border:1px solid var(--border-subtle);border-radius:6px;">
+      <table>
+        <thead><tr><th>交易对</th><th>5m K 线数</th><th>起始 UTC</th><th>最新 UTC</th><th>滞后</th><th>操作</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="6" class="muted">无配置标的</td></tr>'}</tbody>
+      </table>
+    </div>
+  `;
+
+  const triggerSync = async (symbols, mode) => {
+    const days = Math.max(1, Math.min(365, Number(document.getElementById("ops-sync-days")?.value) || 90));
+    try {
+      const snap = await apiPost("/api/jobs/data-sync", { symbols, mode, days });
+      trackJob(snap, {
+        onDone: () => refreshOpsMeta(),
+      });
+    } catch (err) {
+      showToast(`数据同步提交失败: ${err.message}`, "error");
+    }
+  };
+
+  const allSyms = (parquetList || []).map((i) => i.symbol);
+  document.getElementById("ops-sync-all-update")?.addEventListener("click", () => triggerSync(allSyms, "update"));
+  document.getElementById("ops-sync-all-refresh")?.addEventListener("click", () => triggerSync(allSyms, "refresh"));
+  host.querySelectorAll(".ops-sync-btn").forEach((btn) => {
+    btn.addEventListener("click", () => triggerSync([btn.dataset.symbol], btn.dataset.mode));
+  });
+}
+
+function renderSmokeSteps(steps = null, errorMsg = null) {
+  const el = document.getElementById("ops-smoke-steps");
+  if (!el) return;
+
+  const defaultSteps = [
+    { step: 1, name: "鉴权与账户权益查询", status: "PENDING", detail: "等待执行", duration_ms: null },
+    { step: 2, name: "持仓与挂单查询", status: "PENDING", detail: "等待执行", duration_ms: null },
+    { step: 3, name: "挂 90% 现价安全限价单", status: "PENDING", detail: "等待执行", duration_ms: null },
+    { step: 4, name: "openOrders 挂单核验", status: "PENDING", detail: "等待执行", duration_ms: null },
+    { step: 5, name: "自动撤单清理", status: "PENDING", detail: "等待执行", duration_ms: null },
+  ];
+
+  const list = steps || defaultSteps;
+  const rows = list
+    .map(
+      (s) => `
+      <div class="smoke-step">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span class="badge ${escHtml(s.status)}">${s.step}. ${escHtml(s.status)}</span>
+          <div style="min-width:0;">
+            <div style="font-weight:600;font-size:12px;">${escHtml(s.name)}</div>
+            <div class="muted mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;">${escHtml(s.detail)}</div>
+          </div>
+        </div>
+        <span class="mono muted" style="font-size:11px;flex-shrink:0;">${s.duration_ms !== null && s.duration_ms !== undefined ? `${s.duration_ms}ms` : ""}</span>
+      </div>`
+    )
+    .join("");
+
+  const errHtml = errorMsg ? `<div class="rationale-box exit" style="margin-top:8px;color:var(--bear-red);">${escHtml(errorMsg)}</div>` : "";
+  el.innerHTML = rows + errHtml;
+}
+
+function renderLiveStatus(st) {
+  latestLiveStatus = st;
+  updateTopbarLivePill(st);
+
+  const badge = document.getElementById("ops-live-badge");
+  const startBtn = document.getElementById("ops-live-start");
+  const stopBtn = document.getElementById("ops-live-stop");
+  const jumpBtn = document.getElementById("ops-live-jump");
+  const metaLine = document.getElementById("ops-live-meta");
+
+  if (badge) {
+    badge.className = `badge ${st.running ? "APPROVED" : "ARCHIVED"}`;
+    badge.textContent = st.running ? `RUNNING (PID ${st.pid})` : "STOPPED";
+  }
+  if (startBtn) startBtn.disabled = !!st.running;
+  if (stopBtn) stopBtn.disabled = !st.running;
+  if (jumpBtn) {
+    jumpBtn.disabled = !st.run_id;
+    jumpBtn.dataset.runId = st.run_id || "";
+  }
+  if (metaLine) {
+    metaLine.textContent = st.running
+      ? `模式: ${st.dry_run ? "DRY-RUN" : "DEMO"} · 策略: ${st.strategy} (${st.exec_tf}+${st.ctx_tf}) · run_id: ${st.run_id || "初始化中..."}`
+      : "实时引擎未启动";
+  }
+}
+
+function appendLiveLogLine(entry) {
+  const box = document.getElementById("ops-live-log-box");
+  if (!box) return;
+  const div = document.createElement("div");
+  div.className = "log-line";
+  div.innerHTML = `<span class="log-ts">[${fmtClock(entry.ts)}]</span><span class="log-${escHtml(entry.level || "INFO")}">${escHtml(entry.message)}</span>`;
+  box.appendChild(div);
+  while (box.childNodes.length > 250) {
+    box.removeChild(box.firstChild);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+function connectLiveLogStream() {
+  if (liveEventSource) {
+    liveEventSource.close();
+  }
+  liveEventSource = new EventSource("/api/live/logs/stream");
+  liveEventSource.addEventListener("log", (ev) => {
+    const entry = JSON.parse(ev.data);
+    appendLiveLogLine(entry);
+    if (entry.message && entry.message.includes("run_id=")) {
+      refreshLiveStatus();
+    }
+  });
+  liveEventSource.onerror = () => {
+    // Reconnect gently if closed
+    if (liveEventSource) {
+      liveEventSource.close();
+      liveEventSource = null;
+    }
+  };
+}
+
+export async function refreshLiveStatus() {
+  try {
+    const st = await apiGet("/api/live/status");
+    renderLiveStatus(st);
+    const box = document.getElementById("ops-live-log-box");
+    if (box && st.recent_logs?.length && box.childNodes.length === 0) {
+      for (const entry of st.recent_logs) {
+        appendLiveLogLine(entry);
+      }
+    }
+  } catch (_) {}
+}
+
+function renderEnvRiskCard(meta) {
+  const host = document.getElementById("ops-env-risk-body");
+  if (!host || !meta) return;
+  const env = meta.environment || {};
+  const risk = meta.risk || {};
+
+  const badgeFor = (val) => {
+    const ok = val && !String(val).startsWith("未配置");
+    return `<span class="badge ${ok ? "APPROVED" : "ARCHIVED"}">${escHtml(val || "未配置")}</span>`;
+  };
+
+  host.innerHTML = `
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;">
+      <div class="metric-box">
+        <div class="k">代理状态 (QE_PROXY)</div>
+        <div style="margin-top:4px;font-size:12px;" class="mono">
+          ${env.proxy_enabled ? `<span class="badge APPROVED">已启用</span> ${escHtml(env.socks5_proxy || env.http_proxy || "-")}` : `<span class="badge ARCHIVED">未显式启用</span>`}
+        </div>
+      </div>
+      <div class="metric-box">
+        <div class="k">币安合约模式</div>
+        <div style="margin-top:4px;font-size:12px;" class="mono">
+          <span class="badge ${env.binance_use_demo ? "DEMO" : "MAINNET"}">${env.binance_use_demo ? "DEMO 模拟盘" : "MAINNET 实盘"}</span>
+        </div>
+      </div>
+      <div class="metric-box">
+        <div class="k">API Key / Secret (严格脱敏)</div>
+        <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;">
+          ${badgeFor(env.binance_api_key_status)}
+          ${badgeFor(env.binance_api_secret_status)}
+        </div>
+      </div>
+      <div class="metric-box">
+        <div class="k">通知渠道就绪状态</div>
+        <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;">
+          <span style="font-size:11px;" class="muted">飞书:</span> ${badgeFor(env.feishu_status)}
+          <span style="font-size:11px;" class="muted">TG:</span> ${badgeFor(env.telegram_status)}
+        </div>
+      </div>
+    </div>
+
+    <div class="form-label" style="margin-bottom:5px;">组合风控 6 道闸门生效参数 (只读)</div>
+    <div class="table-wrap" style="border:1px solid var(--border-subtle);border-radius:6px;">
+      <table>
+        <thead><tr><th>风控项</th><th>生效值</th><th>风控项</th><th>生效值</th></tr></thead>
+        <tbody>
+          <tr><td>单笔风险上限</td><td class="num">${(Number(risk.risk_per_trade_pct) * 100).toFixed(2)}%</td><td>总在途风险上限</td><td class="num">${(Number(risk.max_portfolio_risk_pct) * 100).toFixed(2)}%</td></tr>
+          <tr><td>同向相关性上限</td><td class="num">${(Number(risk.max_correlated_risk_pct) * 100).toFixed(2)}%</td><td>最小盈亏比 R:R</td><td class="num">${escHtml(risk.min_rr_ratio)}</td></tr>
+          <tr><td>单日亏损熔断</td><td class="num">${(Number(risk.daily_loss_limit_pct) * 100).toFixed(2)}%</td><td>连亏熔断笔数</td><td class="num">${escHtml(risk.max_consecutive_losses)} 笔</td></tr>
+          <tr><td>最大名义杠杆</td><td class="num">${escHtml(risk.max_leverage)}x</td><td>费损占比上限</td><td class="num">${(Number(risk.max_fee_to_risk_ratio) * 100).toFixed(1)}% (1R)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+export async function refreshOpsMeta() {
+  try {
+    const meta = await apiGet("/api/workbench/meta");
+    renderParquetCard(meta.parquet_cache);
+    renderEnvRiskCard(meta);
+  } catch (err) {
+    console.error("Failed to refresh ops meta:", err);
+  }
+}
+
+export function initOpsView(meta, { onJumpToChart } = {}) {
+  jumpToChartFn = onJumpToChart;
+  const container = document.getElementById("view-ops");
+  if (!container) return;
+
+  const symbols = (meta?.symbols || []).map((s) => s.symbol);
+
+  container.innerHTML = `
+    <div class="ops-grid">
+      <!-- Card 1: Local Parquet Cache -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">📦 本地 Parquet 行情缓存管理</div>
+          <button class="btn btn-sm" id="ops-refresh-pq">↻ 刷新状态</button>
+        </div>
+        <div class="card-body" id="ops-parquet-body"></div>
+      </div>
+
+      <!-- Card 2: Smoke Test -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">🩺 模拟盘 API 5 步冒烟测试</div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="ops-smoke-symbol" style="padding:4px 8px;">
+              ${symbols.map((s) => `<option value="${escHtml(s)}">${escHtml(s)}</option>`).join("")}
+            </select>
+            <button class="btn btn-sm btn-primary" id="ops-smoke-run">▶ 运行 5 步测试</button>
+          </div>
+        </div>
+        <div class="card-body" id="ops-smoke-steps"></div>
+      </div>
+
+      <!-- Card 3: Live / Demo Daemon Controller -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">
+            <span>📡 模拟盘实时引擎控制台</span>
+            <span class="badge ARCHIVED" id="ops-live-badge">STOPPED</span>
+          </div>
+          <button class="btn btn-sm" id="ops-live-jump" disabled>📈 查看实时 K 线</button>
+        </div>
+        <div class="card-body">
+          <div class="form-row-2" style="margin-bottom:8px;">
+            <select id="ops-live-mode">
+              <option value="dry" selected>Dry-Run (仅监听主网行情不发单)</option>
+              <option value="demo">正式连接模拟盘发单 (DEMO)</option>
+            </select>
+            <input type="number" id="ops-live-warmup" value="300" min="50" max="5000" title="预热 5m K 线根数" placeholder="预热 K 线根数" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:10px;">
+            <select id="ops-live-strategy">
+              ${(meta?.strategies || ["pa_v1_mvp", "pa_v2"]).map((s) => `<option value="${escHtml(s)}">${escHtml(s)}</option>`).join("")}
+            </select>
+            <select id="ops-live-exec-tf">
+              ${["5m", "15m", "30m", "1h"].map((t) => `<option value="${t}">执行: ${t}</option>`).join("")}
+            </select>
+            <select id="ops-live-ctx-tf">
+              ${["1h", "4h", "1d"].map((t) => `<option value="${t}">背景: ${t}</option>`).join("")}
+            </select>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+            <button class="btn btn-success" id="ops-live-start">▶ 启动实时引擎</button>
+            <button class="btn btn-danger" id="ops-live-stop" disabled>■ 停止引擎</button>
+            <span class="muted mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;" id="ops-live-meta">实时引擎未启动</span>
+          </div>
+          <div class="live-log-box" id="ops-live-log-box"></div>
+        </div>
+      </div>
+
+      <!-- Card 4: Read-Only Masked Env & Risk Config -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">🛡️ 环境与风控配置检视（只读脱敏）</div>
+          <span class="badge OK">零明文密钥</span>
+        </div>
+        <div class="card-body" id="ops-env-risk-body"></div>
+      </div>
+    </div>
+  `;
+
+  renderParquetCard(meta?.parquet_cache || []);
+  renderSmokeSteps();
+  renderEnvRiskCard(meta);
+
+  document.getElementById("ops-refresh-pq")?.addEventListener("click", () => refreshOpsMeta());
+
+  // Smoke test button
+  const smokeBtn = document.getElementById("ops-smoke-run");
+  smokeBtn?.addEventListener("click", async () => {
+    const symbol = document.getElementById("ops-smoke-symbol")?.value || "BTCUSDT";
+    smokeBtn.disabled = true;
+    smokeBtn.textContent = "⏳ 测试中...";
+    renderSmokeSteps();
+    try {
+      const snap = await apiPost("/api/jobs/smoke-test", { symbol });
+      trackJob(snap, {
+        onDone: (finalSnap) => {
+          smokeBtn.disabled = false;
+          smokeBtn.textContent = "▶ 运行 5 步测试";
+          if (finalSnap.status === "SUCCEEDED" && finalSnap.result?.steps) {
+            renderSmokeSteps(finalSnap.result.steps);
+          } else {
+            renderSmokeSteps(finalSnap.result?.steps || null, finalSnap.error || "冒烟测试失败");
+          }
+        },
+      });
+    } catch (err) {
+      smokeBtn.disabled = false;
+      smokeBtn.textContent = "▶ 运行 5 步测试";
+      showToast(`冒烟测试提交失败: ${err.message}`, "error");
+    }
+  });
+
+  // Live daemon start/stop
+  document.getElementById("ops-live-start")?.addEventListener("click", async () => {
+    const payload = {
+      dry_run: document.getElementById("ops-live-mode")?.value === "dry",
+      warmup_bars: Number(document.getElementById("ops-live-warmup")?.value) || 300,
+      strategy: document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp",
+      exec_tf: document.getElementById("ops-live-exec-tf")?.value || "5m",
+      ctx_tf: document.getElementById("ops-live-ctx-tf")?.value || "1h",
+    };
+    try {
+      const box = document.getElementById("ops-live-log-box");
+      if (box) box.innerHTML = "";
+      const st = await apiPost("/api/live/start", payload);
+      renderLiveStatus(st);
+      if (st.cli_command) setActiveCli(st.cli_command);
+      connectLiveLogStream();
+      showToast("模拟盘实时引擎已启动", "success");
+    } catch (err) {
+      showToast(`启动失败: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("ops-live-stop")?.addEventListener("click", async () => {
+    try {
+      const st = await apiPost("/api/live/stop");
+      renderLiveStatus(st);
+      showToast("模拟盘实时引擎已停止", "info");
+    } catch (err) {
+      showToast(`停止失败: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("ops-live-jump")?.addEventListener("click", (e) => {
+    const runId = e.currentTarget.dataset.runId;
+    if (runId && jumpToChartFn) {
+      jumpToChartFn(runId, null);
+    }
+  });
+
+  refreshLiveStatus();
+}
+
+export function onOpsViewActivated() {
+  refreshOpsMeta();
+  refreshLiveStatus();
+  if (latestLiveStatus?.cli_command) {
+    setActiveCli(latestLiveStatus.cli_command);
+  } else {
+    setActiveCli(".\\.venv\\Scripts\\python.exe scripts/run_live_demo.py --dry-run");
+  }
+}

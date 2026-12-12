@@ -135,8 +135,8 @@
 # 1. 只连接主网 5m WS 实时流、不发单（无需 API Key）
 .\.venv\Scripts\python.exe scripts/run_live_demo.py --dry-run
 
-# 2. 正式连接模拟盘下单 + 自动对账 + SQLite 落盘
-.\.venv\Scripts\python.exe scripts/run_live_demo.py
+# 2. 使用 PA_V2 在 15m+1h 周期上连接模拟盘下单 + 自动对账 + SQLite 落盘
+.\.venv\Scripts\python.exe scripts/run_live_demo.py --strategy pa_v2 --exec-tf 15m --ctx-tf 1h
 ```
 
 | 参数 | 类型 | 默认值 | 说明 |
@@ -144,12 +144,20 @@
 | `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 | `--dry-run` | `flag` | `false` | 仅监听行情并输出信号/风控日志，不向交易所下单或撤单 |
 | `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数 |
+| `--strategy` | `str` | `pa_v1_mvp` | 实时引擎使用的策略 ID（`pa_v1_mvp` 或 `pa_v2`） |
+| `--exec-tf` | `str` | `5m` | 执行周期（`5m` / `15m` / `30m` / `1h`） |
+| `--ctx-tf` | `str` | `1h` | 大周期背景（`1h` / `4h` / `1d`） |
 
 ---
 
-## 4. 启动本地复盘看板（`scripts/run_dashboard.py`）
+## 4. 启动本地量化工作台 Quant Engine Studio（`scripts/run_dashboard.py`）
 
-启动本地 Web 服务（`FastAPI + TradingView lightweight-charts`），按 **回测 / 模拟盘 / 实盘** 及独立 `run_id` 隔离展示各轮历史记录：
+启动本地 Web 工作台（`FastAPI + TradingView lightweight-charts + 零构建原生 ES Modules`），支持 **Obsidian Pro 深色 / Crisp Studio 浅色 / 跟随系统** 双主题实时换肤，并将核心量化与运维工作流一站式集成至 4 大视图：
+
+- **📈 图表复盘（Chart & Audit）**：按回测 / 模拟盘 / 实盘及独立 `run_id` 隔离复盘，支持可拖拽分栏、图表全屏、1H KeyZones 价格带、结构化中文决策检查器与可排序搜索审计表。
+- **🧪 回测实验台（Backtest Lab）**：可视化配置单策略回测或同场 A/B 对比（`--compare`），实时预览/复制等效 CLI 命令，异步执行并展示 IS/OOS 双栏报告、场景与 `close_reason` 归因、风控拒单分布，支持一键跳入图表深度复盘。
+- **🧬 自动演进（Evolution Studio）**：可视化触发 Stage 1 消融 + Stage 2 Optuna TPE Rolling WFO + 4 道防过拟合闸门体检，并支持网页端对 `param_versions` 执行一键「批准晋升为 ACTIVE」或「归档」。
+- **⚡ 模拟盘与运维（Live & Ops Center）**：2×2 运维矩阵，涵盖本地 Parquet 缓存增量同步/重拉、模拟盘 API 5 步冒烟测试、模拟盘实时引擎（含 `--dry-run` 与多策略/周期选择）网页启停及 SSE 实时日志流，以及严格脱敏的环境与 6 道风控参数只读检视面板。
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/run_dashboard.py

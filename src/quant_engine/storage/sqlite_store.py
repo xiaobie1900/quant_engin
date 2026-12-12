@@ -715,6 +715,41 @@ class SQLiteStore:
             for row in rows
         ]
 
+    def update_param_version_status(
+        self,
+        version_id: str,
+        status: str,
+        notes: str | None = None,
+    ) -> bool:
+        """Update a param_version's lifecycle status (SHADOW / ACTIVE / ARCHIVED)."""
+        row = self._conn.execute(
+            "SELECT strategy_id, symbol FROM param_versions WHERE version_id = ?",
+            (version_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        if status == "ACTIVE":
+            self._conn.execute(
+                """
+                UPDATE param_versions
+                SET status = 'ARCHIVED'
+                WHERE strategy_id = ? AND symbol = ? AND status = 'ACTIVE' AND version_id != ?
+                """,
+                (row["strategy_id"], row["symbol"], version_id),
+            )
+        if notes is not None:
+            self._conn.execute(
+                "UPDATE param_versions SET status = ?, notes = ? WHERE version_id = ?",
+                (status, notes, version_id),
+            )
+        else:
+            self._conn.execute(
+                "UPDATE param_versions SET status = ? WHERE version_id = ?",
+                (status, version_id),
+            )
+        self._conn.commit()
+        return True
+
     def list_bars(self, run_id: str, symbol: str, timeframe: Timeframe) -> list[Bar]:
         rows = self._conn.execute(
             """

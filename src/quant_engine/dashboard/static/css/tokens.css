@@ -1,0 +1,63 @@
+/* Quant Engine Studio — Dual-Theme Design Tokens (Obsidian Pro Dark & Crisp Studio Light) */
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #090b10;
+  --bg-surface: #11151f;
+  --bg-elevated: #171c29;
+  --bg-hover: #1e2536;
+  --bg-input: #0d111a;
+  --border-subtle: rgba(148, 163, 184, 0.12);
+  --border-strong: rgba(148, 163, 184, 0.24);
+  --text-primary: #f1f5f9;
+  --text-secondary: #8b95a5;
+  --text-muted: #64748b;
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --bull-green: #089981;
+  --bull-soft: rgba(8, 153, 129, 0.15);
+  --bear-red: #f23645;
+  --bear-soft: rgba(242, 54, 69, 0.15);
+  --warn-amber: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.15);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f5f9;
+  --bg-hover: rgba(226, 232, 240, 0.5);
+  --bg-input: #ffffff;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text-primary: #0f172a;
+  --text-secondary: #64748b;
+  --text-muted: #94a3b8;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.10);
+  --bull-green: #089981;
+  --bull-soft: rgba(8, 153, 129, 0.12);
+  --bear-red: #e11d48;
+  --bear-soft: rgba(225, 29, 72, 0.12);
+  --warn-amber: #d97706;
+  --warn-soft: rgba(217, 119, 6, 0.14);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+.mono,
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
