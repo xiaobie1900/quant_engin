@@ -90,6 +90,8 @@ class EvolutionSummary:
     ablation_results: list[AblationResult]
     top_candidates: list[EvolutionCandidate]
     persisted_run_ids: list[str] = field(default_factory=list)
+    total_cached_bars: int = 0
+    curated_bars_count: int = 0
 
 
 def build_rolling_wfo_folds(
@@ -301,6 +303,8 @@ class EvolutionEngine:
                 regime_distribution=curated.regime_distribution,
                 ablation_results=[],
                 top_candidates=[],
+                total_cached_bars=len(bars),
+                curated_bars_count=len(work_bars),
             )
 
         # Stage 1: Structural & Timeframe Ablation
@@ -329,6 +333,8 @@ class EvolutionEngine:
                 regime_distribution=curated.regime_distribution,
                 ablation_results=ablation_results,
                 top_candidates=[],
+                total_cached_bars=len(bars),
+                curated_bars_count=len(work_bars),
             )
 
         # Stage 2: Optuna TPE over 8 high-leverage parameters
@@ -493,4 +499,6 @@ class EvolutionEngine:
             ablation_results=ablation_results,
             top_candidates=top_candidates,
             persisted_run_ids=persisted_run_ids,
+            total_cached_bars=len(bars),
+            curated_bars_count=len(work_bars),
         )

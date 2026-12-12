@@ -92,6 +92,10 @@ def main() -> None:
                 base_params=base_params,
             )
 
+            print(
+                f"Curated Bars: {summary.curated_bars_count} / {summary.total_cached_bars} cached 5m bars "
+                f"(mode={slice_mode.value}, days={args.days})"
+            )
             print(f"Regime Distribution: {summary.regime_distribution}")
             print("\n--- Stage 1 Ablation (Top 5) ---")
             print(f"  {'TF':<8} {'Preset':<14} {'Trades':>6} {'WinRate':>8} {'Exp(R)':>8} {'MaxDD(R)':>9} {'NetPnL':>10}")

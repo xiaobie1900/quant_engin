@@ -608,10 +608,11 @@ class WorkbenchTaskManager:
                     bars = pq_store.read_bars(symbol, Timeframe.M5)
                     if not bars:
                         raise ValueError(f"[{symbol}] 未找到本地 Parquet 缓存，请先在运维中心同步历史行情。")
+                    # 注意：此处 len(bars) 为本地全量缓存根数，实际演进由 EvolutionEngine 按 slice_mode + days 切片
                     self._set_progress(
                         job,
                         int(5 + (idx / total) * 85),
-                        f"[{symbol}] 开始两阶段演进: {len(bars)} 根 5m K 线, trials={req.n_trials}, folds={req.n_folds}...",
+                        f"[{symbol}] 已读取本地缓存 {len(bars)} 根 5m K 线，按 {slice_mode.value} ({req.days}d) 切片并开始两阶段演进 (trials={req.n_trials}, folds={req.n_folds})...",
                     )
                     instrument = instruments[symbol]
                     base_params = self._cfg.strategy.resolve_params(
@@ -676,6 +677,8 @@ class WorkbenchTaskManager:
                             "symbol": symbol,
                             "strategy_id": summary.strategy_id,
                             "slice_mode": summary.slice_mode.value,
+                            "total_cached_bars": summary.total_cached_bars,
+                            "curated_bars_count": summary.curated_bars_count,
                             "regime_distribution": {
                                 k: round(float(v) * 100.0, 2) for k, v in summary.regime_distribution.items()
                             },
@@ -687,7 +690,7 @@ class WorkbenchTaskManager:
                     self._set_progress(
                         job,
                         int(15 + ((idx + 1) / total) * 82),
-                        f"[{symbol}] 演进完成，候选 {len(candidates_ser)} 个，落盘 {len(summary.persisted_run_ids)} 轮复盘。",
+                        f"[{symbol}] 演进完成（实际切片 {summary.curated_bars_count}/{summary.total_cached_bars} 根 5m K 线），候选 {len(candidates_ser)} 个，落盘 {len(summary.persisted_run_ids)} 轮复盘。",
                     )
             finally:
                 if store is not None:

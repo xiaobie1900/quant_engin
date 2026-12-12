@@ -171,3 +171,28 @@ def test_evolution_engine_end_to_end_persists_experiment(tmp_path: Path) -> None
     assert len(summary.persisted_run_ids) == 1
     assert len(store.list_experiments("pa_v2", "BTCUSDT")) == 1
     store.close()
+
+
+def test_evolution_summary_reports_curated_vs_cached_bar_counts() -> None:
+    # 10 days of 5m bars (2880 bars), sliced to recent 3 days (864 bars)
+    inst = InstrumentSpec("BTCUSDT", Decimal("0.1"), Decimal("0.001"))
+    bars = _make_synthetic_bars(10 * 288)
+    engine = EvolutionEngine(
+        instrument=inst,
+        strategy_id="pa_v2",
+        gate_config=PromotionGateConfig(min_oos_trades=1, mc_iterations=20),
+        store=None,
+    )
+    summary = engine.run_evolution(
+        bars=bars,
+        slice_mode=DataSliceMode.RECENT_ADAPTIVE,
+        recent_days=3,
+        tf_pairs=((Timeframe.M15, Timeframe.H1),),
+        n_trials=1,
+        n_folds=2,
+        top_k=1,
+        workers=1,
+    )
+    assert summary.total_cached_bars == 10 * 288
+    assert summary.curated_bars_count == 3 * 288
+
