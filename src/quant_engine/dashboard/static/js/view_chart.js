@@ -162,7 +162,50 @@ function renderSnapshotZones(snapshot, extraLines = []) {
   const showPlanLines = document.getElementById("toggle-plan-lines")?.checked ?? true;
   const pal = getChartPalette().colors;
 
+  const isSingleTf = Boolean(snapshot?.indicators?.brooks_cycle);
+  if (isSingleTf && snapshot?.indicators) {
+    const ind = snapshot.indicators;
+    const cycleColors = {
+      BREAKOUT: "#089981",
+      TIGHT_CHANNEL: "#10b981",
+      BROAD_CHANNEL: "#3b82f6",
+      TRADING_RANGE: "#f59e0b",
+      BARBWIRE: "#ef4444",
+    };
+    const cyc = ind.brooks_cycle || "TRADING_RANGE";
+    const ai = ind.always_in || "NEUTRAL";
+    const ribbon = document.createElement("div");
+    ribbon.className = "zone-pill";
+    ribbon.style.borderLeft = `4px solid ${cycleColors[cyc] || "#64748b"}`;
+    ribbon.textContent = `Always-In: ${ai} | 周期: ${cyc} | EMA20: ${ind.ema20 ? Number(ind.ema20).toFixed(2) : "-"} | H${ind.h_count || 0}/L${ind.l_count || 0}`;
+    zonesEl.appendChild(ribbon);
+
+    if (showZones && candleSeries && ind.tr_active === "true" && ind.tr_high && ind.tr_low) {
+      priceLines.push(
+        candleSeries.createPriceLine({
+          price: Number(ind.tr_high),
+          color: pal.warn,
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: "TR上沿",
+        })
+      );
+      priceLines.push(
+        candleSeries.createPriceLine({
+          price: Number(ind.tr_low),
+          color: pal.warn,
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: "TR下沿",
+        })
+      );
+    }
+  }
+
   if (snapshot && snapshot.htf_zones && snapshot.htf_zones.length) {
+    const prefix = isSingleTf ? "单周期" : "1H";
     for (const z of snapshot.htf_zones) {
       const isRes = (z.role || "").includes("RESISTANCE");
       const div = document.createElement("div");
@@ -179,7 +222,7 @@ function renderSnapshotZones(snapshot, extraLines = []) {
             lineWidth: 1,
             lineStyle: LightweightCharts.LineStyle.Dashed,
             axisLabelVisible: false,
-            title: isRes ? "1H阻力下沿" : "1H支撑下沿",
+            title: isRes ? `${prefix}阻力下沿` : `${prefix}支撑下沿`,
           })
         );
         priceLines.push(
@@ -189,12 +232,12 @@ function renderSnapshotZones(snapshot, extraLines = []) {
             lineWidth: 1,
             lineStyle: LightweightCharts.LineStyle.Dashed,
             axisLabelVisible: false,
-            title: isRes ? "1H阻力上沿" : "1H支撑上沿",
+            title: isRes ? `${prefix}阻力上沿` : `${prefix}支撑上沿`,
           })
         );
       }
     }
-  } else {
+  } else if (!isSingleTf) {
     zonesEl.innerHTML = `<div class="muted" style="font-size:12px;">当前快照无 1H 关键区</div>`;
   }
 

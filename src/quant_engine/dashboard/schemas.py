@@ -8,7 +8,7 @@ from quant_engine.domain.enums import Timeframe
 
 ExecTimeframeLiteral = Literal["5m", "15m", "30m", "1h"]
 CtxTimeframeLiteral = Literal["1h", "4h", "1d"]
-StrategyIdLiteral = Literal["pa_v1_mvp", "pa_v2"]
+StrategyIdLiteral = Literal["pa_v1_mvp", "pa_v2", "pa_v2.1"]
 SliceModeLiteral = Literal["RECENT_ADAPTIVE", "REGIME_BALANCED", "CUSTOM_SLICE"]
 JobTypeLiteral = Literal["backtest", "evolution", "data_sync", "smoke_test"]
 JobStatusLiteral = Literal["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
@@ -25,7 +25,7 @@ class BacktestJobRequest(BaseModel):
         default_factory=lambda: ["pa_v1_mvp", "pa_v2"], min_length=2, max_length=4
     )
     exec_tf: ExecTimeframeLiteral = "15m"
-    ctx_tf: CtxTimeframeLiteral = "1h"
+    ctx_tf: CtxTimeframeLiteral | None = "1h"
     data_mode: Literal["cache", "update", "refresh"] = "cache"
     days: int = Field(default=90, ge=1, le=365)
     save_db: bool = True
@@ -70,18 +70,23 @@ class EvolutionJobRequest(BaseModel):
     def _validate_tf_pairs(cls, v: list[str]) -> list[str]:
         valid: list[str] = []
         for item in v:
-            parts = item.split("+")
-            if len(parts) != 2:
-                raise ValueError(f"Invalid timeframe pair '{item}', expected '<exec>+<ctx>'")
-            exec_tf = Timeframe(parts[0].strip())
-            ctx_tf = Timeframe(parts[1].strip())
-            if ctx_tf.interval_ms < exec_tf.interval_ms:
-                raise ValueError(f"Context timeframe must be >= exec timeframe in '{item}'")
-            pair_str = f"{exec_tf.value}+{ctx_tf.value}"
-            if pair_str not in valid:
-                valid.append(pair_str)
+            cleaned = item.strip()
+            if "+" in cleaned:
+                parts = cleaned.split("+")
+                if len(parts) != 2:
+                    raise ValueError(f"Invalid timeframe pair '{item}', expected '<exec>+<ctx>' or '<exec>'")
+                exec_tf = Timeframe(parts[0].strip())
+                ctx_tf = Timeframe(parts[1].strip())
+                if ctx_tf.interval_ms < exec_tf.interval_ms:
+                    raise ValueError(f"Context timeframe must be >= exec timeframe in '{item}'")
+                label = f"{exec_tf.value}+{ctx_tf.value}"
+            else:
+                exec_tf = Timeframe(cleaned)
+                label = exec_tf.value
+            if label not in valid:
+                valid.append(label)
         if not valid:
-            raise ValueError("At least one timeframe pair is required")
+            raise ValueError("At least one timeframe is required")
         return valid
 
 
@@ -122,7 +127,7 @@ class LiveDaemonStartRequest(BaseModel):
     warmup_bars: int = Field(default=300, ge=50, le=5000)
     strategy: StrategyIdLiteral = "pa_v1_mvp"
     exec_tf: ExecTimeframeLiteral = "5m"
-    ctx_tf: CtxTimeframeLiteral = "1h"
+    ctx_tf: CtxTimeframeLiteral | None = "1h"
 
 
 class ParamVersionStatusRequest(BaseModel):

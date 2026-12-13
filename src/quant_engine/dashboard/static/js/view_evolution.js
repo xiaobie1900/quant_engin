@@ -288,6 +288,7 @@ export function initEvolutionView(meta, { onJumpToChart } = {}) {
             <div class="form-group">
               <label class="form-label" for="evo-strategy">目标策略</label>
               <select id="evo-strategy">
+                <option value="pa_v2.1">pa_v2.1 (纯单周期)</option>
                 <option value="pa_v2" selected>pa_v2</option>
                 <option value="pa_v1_mvp">pa_v1_mvp</option>
               </select>
@@ -304,7 +305,7 @@ export function initEvolutionView(meta, { onJumpToChart } = {}) {
 
           <div class="form-group">
             <span class="form-label">Stage 1 消融周期池</span>
-            <div class="chip-group">
+            <div class="chip-group" id="evo-tf-pool-group">
               ${["5m+1h", "15m+1h", "15m+4h", "30m+4h"]
                 .map(
                   (p) =>
@@ -394,16 +395,31 @@ export function initEvolutionView(meta, { onJumpToChart } = {}) {
       updateCliPreview();
     });
   });
-  container.querySelectorAll(".evo-tf-chk").forEach((c) => {
-    c.addEventListener("change", () => {
-      state.tf_pairs = Array.from(container.querySelectorAll(".evo-tf-chk:checked")).map((el) => el.value);
-      updateCliPreview();
+  function renderTfPoolChips() {
+    const group = document.getElementById("evo-tf-pool-group");
+    if (!group) return;
+    const isV21 = state.strategy === "pa_v2.1";
+    const options = isV21 ? ["5m", "15m", "30m", "1h"] : ["5m+1h", "15m+1h", "15m+4h", "30m+4h"];
+    state.tf_pairs = isV21 ? ["5m", "15m", "30m", "1h"] : ["5m+1h", "15m+1h", "15m+4h"];
+    group.innerHTML = options
+      .map(
+        (p) =>
+          `<label class="check-chip"><input type="checkbox" class="evo-tf-chk" value="${p}" ${state.tf_pairs.includes(p) ? "checked" : ""} /> ${p}</label>`
+      )
+      .join("");
+    group.querySelectorAll(".evo-tf-chk").forEach((c) => {
+      c.addEventListener("change", () => {
+        state.tf_pairs = Array.from(group.querySelectorAll(".evo-tf-chk:checked")).map((el) => el.value);
+        updateCliPreview();
+      });
     });
-  });
+  }
+  renderTfPoolChips();
 
   const bindVal = (id, key, isNum = false) => {
     document.getElementById(id).addEventListener("change", (e) => {
       state[key] = isNum ? Number(e.target.value) : e.target.value;
+      if (id === "evo-strategy") renderTfPoolChips();
       updateCliPreview();
     });
   };

@@ -61,11 +61,11 @@
 # 1. 默认离线回测（直接读取 data/parquet/ 本地缓存，不请求网络）
 .\.venv\Scripts\python.exe scripts/run_backtest.py
 
-# 2. 使用 PA_V2 在 15m+1h 周期上回测
-.\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2 --exec-tf 15m --ctx-tf 1h
+# 2. 使用 PA_V2.1 纯单周期在 15m 上回测（无需 --ctx-tf）
+.\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2.1 --exec-tf 15m
 
-# 3. 同场 A/B 对比 pa_v1_mvp (5m+1h) 与 pa_v2 (15m+1h) 并输出 close_reason 归因
-.\.venv\Scripts\python.exe scripts/run_backtest.py --compare pa_v1_mvp pa_v2 --exec-tf 15m --ctx-tf 1h
+# 3. 同场 A/B 对比 pa_v2 (15m+1h) 与 pa_v2.1 (15m) 并输出 close_reason 归因
+.\.venv\Scripts\python.exe scripts/run_backtest.py --compare pa_v2 pa_v2.1 --exec-tf 15m --ctx-tf 1h
 
 # 4. 从本地最后一根 K 线增量补齐最新数据后回测
 .\.venv\Scripts\python.exe scripts/run_backtest.py --update
@@ -79,10 +79,10 @@
 | 参数 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `--symbols` | `str[]` | `BTCUSDT ETHUSDT` | 要回测的交易对列表，空格分隔 |
-| `--strategy` | `str` | `pa_v1_mvp` | 策略 ID（`pa_v1_mvp` 或 `pa_v2`） |
-| `--compare` | `str[]` | 空 | 同场 A/B 对比多个策略（如 `--compare pa_v1_mvp pa_v2`） |
+| `--strategy` | `str` | `pa_v1_mvp` | 策略 ID（`pa_v1_mvp`、`pa_v2` 或 `pa_v2.1`） |
+| `--compare` | `str[]` | 空 | 同场 A/B 对比多个策略（支持混合单周期与周期对，如 `--compare pa_v2 pa_v2.1`） |
 | `--exec-tf` | `str` | `5m` | 执行周期（`5m` / `15m` / `30m` / `1h`） |
-| `--ctx-tf` | `str` | `1h` | 大周期背景（`1h` / `4h` / `1d`） |
+| `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；纯单周期 `pa_v2.1` 无需传参） |
 | `--days` | `int` | `90` | 冷启动或 `--refresh` 时向前回溯的天数 |
 | `--update` | `flag` | `false` | 增量拉取自缓存最后一根 K 线之后的新数据 |
 | `--refresh` | `flag` | `false` | 强制重新拉取全量 `--days` 天数据并覆盖缓存 |
@@ -99,6 +99,9 @@
 # 默认近期自适应模式演进 BTCUSDT
 .\.venv\Scripts\python.exe scripts/run_evolution.py --symbols BTCUSDT --n-trials 20 --workers 4
 
+# 纯单周期 PA_V2.1 演进（自动使用 5m/15m/30m/1h 单周期池）
+.\.venv\Scripts\python.exe scripts/run_evolution.py --strategy pa_v2.1 --symbols BTCUSDT --tf-pairs 5m 15m 30m 1h --n-trials 20 --workers 4
+
 # 跨行情均衡模式演进 BTCUSDT 与 ETHUSDT
 .\.venv\Scripts\python.exe scripts/run_evolution.py --symbols BTCUSDT ETHUSDT --slice-mode REGIME_BALANCED --days 90
 ```
@@ -106,10 +109,10 @@
 | 参数 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `--symbols` | `str[]` | `BTCUSDT` | 目标交易对列表 |
-| `--strategy` | `str` | `pa_v2` | 目标策略 ID |
+| `--strategy` | `str` | `pa_v2` | 目标策略 ID（`pa_v2` / `pa_v2.1` / `pa_v1_mvp`） |
 | `--slice-mode` | `str` | `RECENT_ADAPTIVE` | 市场背景切片模式（`RECENT_ADAPTIVE` / `REGIME_BALANCED` / `CUSTOM_SLICE`） |
 | `--days` | `int` | `90` | 背景筛选回溯天数 |
-| `--tf-pairs` | `str[]` | `5m+1h 15m+1h 15m+4h` | Stage 1 消融周期对列表 |
+| `--tf-pairs` | `str[]` | `pa_v2.1` 默认 `5m 15m 30m 1h`，旧策略默认 `5m+1h 15m+1h 15m+4h` | Stage 1 消融周期池（支持单周期或周期对） |
 | `--n-trials` | `int` | `20` | Stage 2 Optuna TPE 试验轮数 |
 | `--n-folds` | `int` | `3` | Rolling WFO 折数 |
 | `--top-k` | `int` | `2` | 全量落盘至 `backtest.db` 供复盘的 Top-K 候选数 |
@@ -144,9 +147,19 @@
 | `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 | `--dry-run` | `flag` | `false` | 仅监听行情并输出信号/风控日志，不向交易所下单或撤单 |
 | `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数 |
-| `--strategy` | `str` | `pa_v1_mvp` | 实时引擎使用的策略 ID（`pa_v1_mvp` 或 `pa_v2`） |
+| `--strategy` | `str` | `pa_v1_mvp` | 实时引擎使用的策略 ID（`pa_v1_mvp` / `pa_v2` / `pa_v2.1`） |
 | `--exec-tf` | `str` | `5m` | 执行周期（`5m` / `15m` / `30m` / `1h`） |
-| `--ctx-tf` | `str` | `1h` | 大周期背景（`1h` / `4h` / `1d`） |
+| `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；`pa_v2.1` 无需传参） |
+
+---
+
+## 2.4 跨分支基准对比报告（`scripts/compare_branches.py`）
+
+使用同一套指标计算器（含确定性 Bootstrap 95% 置信区间）对比 `master.db` 与 `branch.db`：
+
+```powershell
+.\.venv\Scripts\python.exe scripts/compare_branches.py --master-db data/compare/master.db --branch-db data/compare/branch.db --output docs/phase2/pa_v2_1_compare_report.md
+```
 
 ---
 

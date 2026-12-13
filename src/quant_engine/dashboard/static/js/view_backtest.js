@@ -30,7 +30,10 @@ function computeCli() {
   } else {
     parts.push("--strategy", state.strategy);
   }
-  parts.push("--exec-tf", state.exec_tf, "--ctx-tf", state.ctx_tf);
+  parts.push("--exec-tf", state.exec_tf);
+  if (state.mode === "compare" || state.strategy !== "pa_v2.1") {
+    parts.push("--ctx-tf", state.ctx_tf);
+  }
   if (state.data_mode === "update") parts.push("--update");
   else if (state.data_mode === "refresh") parts.push("--refresh", "--days", String(state.days));
   if (!state.save_db) parts.push("--no-save-db");
@@ -348,6 +351,14 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     </div>
   `;
 
+  function syncCtxTfVisibility() {
+    const isSingleV21 = state.mode === "single" && state.strategy === "pa_v2.1";
+    const ctxSel = document.getElementById("bt-ctx-tf");
+    if (ctxSel) ctxSel.style.display = isSingleV21 ? "none" : "";
+    const presetRow = container.querySelector(".preset-row");
+    if (presetRow) presetRow.style.display = isSingleV21 ? "none" : "";
+  }
+
   // Event bindings
   container.querySelectorAll("#bt-mode-seg button").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -356,14 +367,17 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
       state.mode = btn.dataset.mode;
       document.getElementById("bt-single-strategy-group").style.display = state.mode === "single" ? "flex" : "none";
       document.getElementById("bt-compare-strategy-group").style.display = state.mode === "compare" ? "flex" : "none";
+      syncCtxTfVisibility();
       updateCliPreview();
     });
   });
 
   document.getElementById("bt-strategy-sel").addEventListener("change", (e) => {
     state.strategy = e.target.value;
+    syncCtxTfVisibility();
     updateCliPreview();
   });
+  syncCtxTfVisibility();
 
   container.querySelectorAll(".bt-cmp-strat").forEach((chk) => {
     chk.addEventListener("change", () => {

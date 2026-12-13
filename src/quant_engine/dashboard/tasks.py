@@ -107,7 +107,9 @@ def build_backtest_cli(req: BacktestJobRequest) -> str:
         parts.extend(["--compare", *req.compare_strategies])
     else:
         parts.extend(["--strategy", req.strategy])
-    parts.extend(["--exec-tf", req.exec_tf, "--ctx-tf", req.ctx_tf])
+    parts.extend(["--exec-tf", req.exec_tf])
+    if req.ctx_tf and (req.mode == "compare" or req.strategy != "pa_v2.1"):
+        parts.extend(["--ctx-tf", req.ctx_tf])
     if req.data_mode == "update":
         parts.append("--update")
     elif req.data_mode == "refresh":
@@ -165,11 +167,10 @@ def build_live_cli(req: LiveDaemonStartRequest) -> str:
         req.strategy,
         "--exec-tf",
         req.exec_tf,
-        "--ctx-tf",
-        req.ctx_tf,
-        "--warmup-bars",
-        str(req.warmup_bars),
     ]
+    if req.ctx_tf and req.strategy != "pa_v2.1":
+        parts.extend(["--ctx-tf", req.ctx_tf])
+    parts.extend(["--warmup-bars", str(req.warmup_bars)])
     if req.dry_run:
         parts.append("--dry-run")
     return " ".join(parts)
@@ -487,10 +488,11 @@ class WorkbenchTaskManager:
     def submit_backtest(self, req: BacktestJobRequest) -> JobSnapshot:
         self._validate_symbols(req.symbols)
         cli = build_backtest_cli(req)
+        tf_desc = req.exec_tf if req.strategy == "pa_v2.1" else f"{req.exec_tf}+{req.ctx_tf or '1h'}"
         label = (
             f"A/B 对比 ({' vs '.join(req.compare_strategies)})"
             if req.mode == "compare"
-            else f"回测 {req.strategy} ({req.exec_tf}+{req.ctx_tf})"
+            else f"回测 {req.strategy} ({tf_desc})"
         )
         title = f"{label} · {','.join(req.symbols)}"
 
@@ -499,7 +501,7 @@ class WorkbenchTaskManager:
             initial_equity = Decimal(str(req.initial_equity))
             run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
             exec_tf = Timeframe(req.exec_tf)
-            ctx_tf = Timeframe(req.ctx_tf)
+            ctx_tf = Timeframe(req.ctx_tf) if req.ctx_tf else None
             strategy_list = list(req.compare_strategies) if req.mode == "compare" else [req.strategy]
             total_steps = max(1, len(req.symbols) * len(strategy_list))
             done_steps = 0
@@ -519,13 +521,16 @@ class WorkbenchTaskManager:
                     for strat_id in strategy_list:
                         if job.cancel_event.is_set():
                             break
+                        is_single_tf = strat_id == "pa_v2.1"
                         strat_exec_tf = (
                             Timeframe.M5 if strat_id == "pa_v1_mvp" and req.mode == "compare" else exec_tf
                         )
-                        strat_ctx_tf = (
-                            Timeframe.H1 if strat_id == "pa_v1_mvp" and req.mode == "compare" else ctx_tf
+                        strat_ctx_tf: Timeframe | None = (
+                            None
+                            if is_single_tf
+                            else (Timeframe.H1 if strat_id == "pa_v1_mvp" and req.mode == "compare" else (ctx_tf or Timeframe.H1))
                         )
-                        tf_pair = f"{strat_exec_tf.value}+{strat_ctx_tf.value}"
+                        tf_pair = strat_exec_tf.value if is_single_tf else f"{strat_exec_tf.value}+{strat_ctx_tf.value}"
                         self._append_log(job, f"[{symbol}] 运行 {strat_id} ({tf_pair}) 70/30 IS/OOS 回测...")
                         resolved_params = self._cfg.strategy.resolve_params(
                             strategy_id=strat_id,
@@ -541,6 +546,7 @@ class WorkbenchTaskManager:
                             exec_tf=strat_exec_tf,
                             ctx_tf=strat_ctx_tf,
                             strategy_params=resolved_params,
+                            check_same_bar_sl=is_single_tf,
                         )
                         is_rep, oos_rep = runner.run_is_oos_split(bars, in_sample_ratio=0.7, run_tag=run_tag)
                         is_ser = _serialize_backtest_report(is_rep, initial_equity)
@@ -592,8 +598,12 @@ class WorkbenchTaskManager:
         def _worker(job: _JobState) -> dict[str, Any]:
             instruments = self._cfg.instrument_map()
             pq_store = ParquetBarStore(self._cfg.storage.parquet_dir)
+            is_v21 = req.strategy == "pa_v2.1"
             tf_pairs = tuple(
-                (Timeframe(p.split("+")[0]), Timeframe(p.split("+")[1])) for p in req.tf_pairs
+                (Timeframe(p.split("+")[0]), None if is_v21 else Timeframe(p.split("+")[1]))
+                if "+" in p
+                else (Timeframe(p), None if is_v21 else Timeframe.H1)
+                for p in req.tf_pairs
             )
             slice_mode = DataSliceMode(req.slice_mode)
             gate_cfg = PromotionGateConfig(min_oos_trades=req.min_oos_trades)
