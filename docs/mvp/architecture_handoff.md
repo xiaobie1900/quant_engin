@@ -27,9 +27,13 @@
   2. **增量滑窗计算**：禁止逐 Bar 对全量 `DataFrame` 重算，所有指标（`RollingEMA`、`RollingATR`、分形波段点）基于有界 `deque` 增量更新。
   3. **定点数精度**：所有价格、数量、保证金、手续费、盈亏与风险比例统一采用 `Decimal`，严格按 `tick_size` / `step_size` 规整。
 
-### ADR-02：单源多周期合成与 1H + 5m 场景化 PA 建模
+### ADR-02：单源多周期合成与 1H + 5m 场景化 PA 建模（仅限 MVP 策略 `pa_v1_mvp`）
+
+> [!WARNING]
+> **作用域边界声明**：本节中「将 1H 大周期带入策略决策、以 1H `KeyZoneRegistry` 主导支撑阻力与市场状态判定」的设计**仅适用于 MVP 阶段策略（`pa_v1_mvp`）**。**严禁**将其作为强制约束污染 `pa_v2`、`pa_v2.1`（纯单周期引擎，参见 [pa_v2_1_brooks_rebuild.md](../phase2/pa_v2_1_brooks_rebuild.md)）及后续任何 PA 新开发/升级策略；新策略可按需通过 `required_timeframes()` 独立声明所需周期（包括纯单周期）。
+
 - **防未来函数铁律**：`SingleSourceResampler` 仅订阅 `5m` 已收盘 K 线，严格在整点最后一根 `5m`（`xx:55`）闭合时才发出 `1H` K 线，杜绝偷看未收盘大周期高低点。
-- **1H 支撑阻力建模（`KeyZoneRegistry`）**：
+- **1H 支撑阻力建模（`KeyZoneRegistry`，仅限 MVP 策略）**：
   - 统一建模为动态宽度价格带 `PriceZone`（`±0.25~0.3 * ATR_1H`），而非单根细线；
   - 内置 `SwingZoneProvider`（滞后确认分形高低点 + **S/R Flip 顶底转换状态机**）、`SessionLevelProvider`（前日高低点 PDH/PDL）、预留 `ManualZoneProvider`；重叠价格带自动合并并累加 `strength` 共振权重。
 - **4 态互斥市场状态机（`MarketRegime`）**：
@@ -43,7 +47,7 @@
 1. `signal_id` 幂等去重与外部信号超时校验；
 2. 单日亏损上限（`-3%`）与连亏笔数（`5` 笔）熔断检查（跨 UTC 自然日自动清零恢复）；
 3. 最小止损幅度保护（默认 `0.25%`，防止 5m 双边手续费与滑点吞噬过高 R 比例）；
-4. 到最近反向 1H 关键带的空间盈亏比过滤（`>= 1.5R`）；
+4. 到最近反向关键位的空间盈亏比过滤（`>= 1.5R`）——*注：以 1H 关键带作为反向位仅适用于 MVP 阶段策略（`pa_v1_mvp`）；风控门第 4 道已通过 `OpposingLevelProvider` 端口解耦，`pa_v2` / `pa_v2.1` 及后续新策略按自身策略端口提供反向位或使用计划自身止盈位，严禁被 MVP 的 1H 关键带污染*；
 5. 以损定仓计算（默认单笔 `1%` 权益风险，受 `max_leverage` 与交易所 `min_notional` 约束）；
 6. 单币种并发持仓上限、全组合总在途风险上限（`2.5%`）及高相关性同向分组（如 `BTC+ETH`）风险上限（`1.8%`）。
 
