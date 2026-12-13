@@ -5,6 +5,11 @@ from typing import Any, Callable, Protocol, runtime_checkable
 from quant_engine.domain.enums import Timeframe
 from quant_engine.domain.models import Bar, ContextSnapshot, InstrumentSpec, TradePlan
 from quant_engine.strategy.htf_context import HTFContextEngine, KeyZoneRegistry
+from quant_engine.strategy.ports import (
+    KeyZoneOpposingAdapter,
+    OpposingLevelProvider,
+    PositionAdvisor,
+)
 from quant_engine.strategy.scenarios.base import ScenarioPlugin
 from quant_engine.strategy.scenarios.breakout_ail import BreakoutAILScenario
 from quant_engine.strategy.scenarios.range_sweep import RangeSweepScenario
@@ -18,13 +23,24 @@ class StrategyEngineProtocol(Protocol):
     strategy_id: str
     strategy_version: str
     exec_tf: Timeframe
-    ctx_tf: Timeframe
+    ctx_tf: Timeframe | None
+
+    @property
+    def timeframe_label(self) -> str: ...
 
     @property
     def timeframe_pair(self) -> str: ...
 
+    def required_timeframes(self) -> tuple[Timeframe, ...]: ...
+
     @property
-    def zone_registry(self) -> KeyZoneRegistry: ...
+    def opposing_level_provider(self) -> OpposingLevelProvider | None: ...
+
+    @property
+    def position_advisor(self) -> PositionAdvisor | None: ...
+
+    @property
+    def zone_registry(self) -> KeyZoneRegistry | None: ...
 
     @property
     def exec_bars(self) -> list[Bar]: ...
@@ -66,6 +82,7 @@ class PaV1MvpEngine:
         self.ctx_tf = ctx_tf
         self.params = dict(params or {})
         self.ctx = HTFContextEngine(symbol)
+        self._opposing_adapter = KeyZoneOpposingAdapter(self.ctx.registry)
         self._scenarios: list[ScenarioPlugin] = (
             list(scenarios)
             if scenarios is not None
@@ -77,8 +94,23 @@ class PaV1MvpEngine:
         )
 
     @property
-    def timeframe_pair(self) -> str:
+    def timeframe_label(self) -> str:
         return f"{self.exec_tf.value}+{self.ctx_tf.value}"
+
+    @property
+    def timeframe_pair(self) -> str:
+        return self.timeframe_label
+
+    def required_timeframes(self) -> tuple[Timeframe, ...]:
+        return (self.exec_tf, self.ctx_tf)
+
+    @property
+    def opposing_level_provider(self) -> OpposingLevelProvider:
+        return self._opposing_adapter
+
+    @property
+    def position_advisor(self) -> PositionAdvisor | None:
+        return None
 
     @property
     def zone_registry(self) -> KeyZoneRegistry:
@@ -137,7 +169,7 @@ class StrategyRegistry:
         *,
         symbol: str,
         exec_tf: Timeframe = Timeframe.M5,
-        ctx_tf: Timeframe = Timeframe.H1,
+        ctx_tf: Timeframe | None = Timeframe.H1,
         params: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> StrategyEngineProtocol:
@@ -157,14 +189,14 @@ def _create_pa_v1_mvp(
     *,
     symbol: str,
     exec_tf: Timeframe = Timeframe.M5,
-    ctx_tf: Timeframe = Timeframe.H1,
+    ctx_tf: Timeframe | None = Timeframe.H1,
     params: dict[str, Any] | None = None,
     scenarios: list[ScenarioPlugin] | None = None,
 ) -> PaV1MvpEngine:
     return PaV1MvpEngine(
         symbol=symbol,
         exec_tf=exec_tf,
-        ctx_tf=ctx_tf,
+        ctx_tf=ctx_tf or Timeframe.H1,
         scenarios=scenarios,
         params=params,
     )
@@ -174,12 +206,12 @@ def _create_pa_v2_lazy(
     *,
     symbol: str,
     exec_tf: Timeframe = Timeframe.M15,
-    ctx_tf: Timeframe = Timeframe.H1,
+    ctx_tf: Timeframe | None = Timeframe.H1,
     params: dict[str, Any] | None = None,
 ) -> StrategyEngineProtocol:
     from quant_engine.strategy.pa_v2.engine import PaV2Engine
 
-    return PaV2Engine(symbol=symbol, exec_tf=exec_tf, ctx_tf=ctx_tf, params=params)
+    return PaV2Engine(symbol=symbol, exec_tf=exec_tf, ctx_tf=ctx_tf or Timeframe.H1, params=params)
 
 
 # Default process-wide registry with both pa_v1_mvp and pa_v2 registered.

@@ -14,6 +14,7 @@ from quant_engine.domain.models import (
     round_to_step,
 )
 from quant_engine.strategy.htf_context import KeyZoneRegistry
+from quant_engine.strategy.ports import KeyZoneOpposingAdapter, OpposingLevelProvider
 
 ZERO = Decimal("0")
 
@@ -31,9 +32,10 @@ class PortfolioRiskGate:
         plan: TradePlan,
         account: AccountState,
         active_positions: dict[str, PositionContext],
-        zone_registry: KeyZoneRegistry,
-        current_price: Decimal,
-        now_ts_ms: int,
+        zone_registry: KeyZoneRegistry | None = None,
+        current_price: Decimal = ZERO,
+        now_ts_ms: int = 0,
+        opposing_level_provider: OpposingLevelProvider | None = None,
     ) -> RiskEvaluation:
         # 1. Deduplication & staleness
         if plan.signal_id in self._seen_signals:
@@ -102,20 +104,39 @@ class PortfolioRiskGate:
                 },
             )
 
-        # 4. R:R space to nearest opposing 1H zone
-        opposing = zone_registry.nearest_opposing_zone(plan.side, entry_price)
+        # 4. R:R space via OpposingLevelProvider (falls back to legacy zone_registry or plan TP)
+        provider = opposing_level_provider
+        if provider is None and zone_registry is not None:
+            provider = KeyZoneOpposingAdapter(zone_registry)
+
         estimated_rr = Decimal("99")
-        if opposing is not None:
-            room = (opposing.low - entry_price) if plan.side is Side.LONG else (entry_price - opposing.high)
-            if room <= ZERO:
-                return RiskEvaluation(RiskDecision.REJECTED, reject_reason="BLOCKED_BY_HTF_ZONE")
-            estimated_rr = room / stop_dist
-            if estimated_rr < self._cfg.min_rr_ratio:
-                return RiskEvaluation(
-                    RiskDecision.REJECTED,
-                    reject_reason="INSUFFICIENT_RR_SPACE",
-                    estimated_rr=estimated_rr,
-                )
+        if provider is not None:
+            opposing = provider.nearest_opposing_level(plan.side, entry_price)
+            if opposing is not None:
+                room = (opposing.low - entry_price) if plan.side is Side.LONG else (entry_price - opposing.high)
+                if room <= ZERO:
+                    return RiskEvaluation(RiskDecision.REJECTED, reject_reason="BLOCKED_BY_HTF_ZONE")
+                estimated_rr = room / stop_dist
+                if estimated_rr < self._cfg.min_rr_ratio:
+                    return RiskEvaluation(
+                        RiskDecision.REJECTED,
+                        reject_reason="INSUFFICIENT_RR_SPACE",
+                        estimated_rr=estimated_rr,
+                    )
+        else:
+            # No opposing level provider: evaluate R:R using the plan's own take-profit target
+            plan_tp = plan.exit_policy.take_profit_price or plan.exit_policy.partial_tp_price
+            if plan_tp is not None:
+                room = (plan_tp - entry_price) if plan.side is Side.LONG else (entry_price - plan_tp)
+                if room <= ZERO:
+                    return RiskEvaluation(RiskDecision.REJECTED, reject_reason="INSUFFICIENT_RR_SPACE")
+                estimated_rr = room / stop_dist
+                if estimated_rr < self._cfg.min_rr_ratio:
+                    return RiskEvaluation(
+                        RiskDecision.REJECTED,
+                        reject_reason="INSUFFICIENT_RR_SPACE",
+                        estimated_rr=estimated_rr,
+                    )
 
         # 5. Risk-based position sizing + leverage/minNotional caps
         risk_amount = account.equity * self._cfg.risk_per_trade_pct

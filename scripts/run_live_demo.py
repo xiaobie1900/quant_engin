@@ -20,9 +20,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", default="config/settings.example.yaml", help="YAML config path")
     parser.add_argument("--dry-run", action="store_true", help="Listen to mainnet WS without placing exchange orders")
     parser.add_argument("--warmup-bars", type=int, default=300, help="Number of cached 5m bars for indicator warmup")
-    parser.add_argument("--strategy", default="pa_v1_mvp", help="Strategy ID (pa_v1_mvp | pa_v2)")
+    parser.add_argument("--strategy", default="pa_v1_mvp", help="Strategy ID (pa_v1_mvp | pa_v2 | pa_v2.1)")
     parser.add_argument("--exec-tf", default="5m", help="Execution timeframe (5m, 15m, 30m, 1h)")
-    parser.add_argument("--ctx-tf", default="1h", help="Context timeframe (1h, 4h, 1d)")
+    parser.add_argument("--ctx-tf", default=None, help="Context timeframe (1h, 4h, 1d; optional for single-TF strategies)")
     return parser.parse_args()
 
 
@@ -34,7 +34,7 @@ async def _run() -> None:
     notifier = build_notifier(cfg.notifier, cfg.proxy)
     executor = BinanceDemoExecutor(cfg.binance, cfg.proxy)
     exec_tf = Timeframe(args.exec_tf)
-    ctx_tf = Timeframe(args.ctx_tf)
+    ctx_tf = None if args.strategy == "pa_v2.1" else (Timeframe(args.ctx_tf) if args.ctx_tf else Timeframe.H1)
 
     engine = LiveTradingEngine(
         config=cfg,

@@ -40,7 +40,7 @@ class LiveTradingEngine:
         run_name: str | None = None,
         strategy_id: str = "pa_v1_mvp",
         exec_tf: Timeframe = Timeframe.M5,
-        ctx_tf: Timeframe = Timeframe.H1,
+        ctx_tf: Timeframe | None = Timeframe.H1,
     ) -> None:
         self._cfg = config
         self._instruments = config.instrument_map()
@@ -53,17 +53,6 @@ class LiveTradingEngine:
         self._exec_tf = exec_tf
         self._ctx_tf = ctx_tf
 
-        self._env_mode = EnvMode.DEMO if config.binance.use_demo else EnvMode.MAINNET
-        ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        self.run_id = run_id or f"{self._env_mode.value.lower()}_{ts_tag}"
-        mode_label = "模拟盘(DRY-RUN)" if dry_run else ("模拟盘" if self._env_mode is EnvMode.DEMO else "实盘")
-        self._run_name = run_name or f"{mode_label} [{strategy_id} {exec_tf.value}+{ctx_tf.value}] {ts_tag}"
-
-        target_tfs = tuple({exec_tf, ctx_tf})
-        self._resamplers = {
-            sym: MultiTimeframeResampler(sym, base_tf=Timeframe.M5, target_tfs=target_tfs)
-            for sym in self._instruments
-        }
         self._engines: dict[str, StrategyEngineProtocol] = {}
         for sym, inst in self._instruments.items():
             resolved_params = config.strategy.resolve_params(
@@ -80,6 +69,27 @@ class LiveTradingEngine:
                 params=resolved_params,
                 **extra_kwargs,
             )
+
+        sample_engine = next(iter(self._engines.values()), None)
+        self._tf_label = (
+            sample_engine.timeframe_label
+            if sample_engine is not None
+            else (f"{exec_tf.value}+{ctx_tf.value}" if ctx_tf is not None else exec_tf.value)
+        )
+        self._env_mode = EnvMode.DEMO if config.binance.use_demo else EnvMode.MAINNET
+        ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        self.run_id = run_id or f"{self._env_mode.value.lower()}_{ts_tag}"
+        mode_label = "模拟盘(DRY-RUN)" if dry_run else ("模拟盘" if self._env_mode is EnvMode.DEMO else "实盘")
+        self._run_name = run_name or f"{mode_label} [{strategy_id} {self._tf_label}] {ts_tag}"
+
+        self._resamplers = {
+            sym: MultiTimeframeResampler(
+                sym,
+                base_tf=Timeframe.M5,
+                target_tfs=self._engines[sym].required_timeframes(),
+            )
+            for sym in self._instruments
+        }
 
         self._gate = PortfolioRiskGate(config.risk, self._instruments)
         self._oms = PositionManager(self._instruments)
@@ -107,7 +117,8 @@ class LiveTradingEngine:
                         {
                             "strategy_id": strategy_id,
                             "exec_tf": exec_tf.value,
-                            "ctx_tf": ctx_tf.value,
+                            "ctx_tf": ctx_tf.value if ctx_tf is not None else None,
+                            "timeframe_label": self._tf_label,
                             "dry_run": dry_run,
                         }
                     ),
@@ -121,10 +132,10 @@ class LiveTradingEngine:
         inst = self._instruments[symbol]
         for bar in historical_5m_bars:
             emitted = resampler.on_bar(bar)
-            ctx_bar = emitted.get(self._ctx_tf)
+            ctx_bar = emitted.get(engine.ctx_tf) if engine.ctx_tf is not None else None
             if ctx_bar is not None:
                 engine.on_context_bar(ctx_bar)
-            exec_bar = emitted.get(self._exec_tf)
+            exec_bar = emitted.get(engine.exec_tf)
             if exec_bar is not None:
                 engine.on_exec_bar(exec_bar, inst, f"warmup_{symbol}_{exec_bar.ts_close}")
             self._last_bar_open[symbol] = max(self._last_bar_open.get(symbol, 0), bar.ts_open)
@@ -171,13 +182,13 @@ class LiveTradingEngine:
         engine = self._engines[bar.symbol]
 
         emitted = resampler.on_bar(bar)
-        ctx_bar = emitted.get(self._ctx_tf)
+        ctx_bar = emitted.get(engine.ctx_tf) if engine.ctx_tf is not None else None
         if ctx_bar is not None:
             engine.on_context_bar(ctx_bar)
             if self._store is not None:
                 self._store.save_bar(ctx_bar, run_id=self.run_id)
 
-        exec_bar = emitted.get(self._exec_tf)
+        exec_bar = emitted.get(engine.exec_tf)
         if exec_bar is not None and exec_bar.timeframe is not Timeframe.M5 and self._store is not None:
             self._store.save_bar(exec_bar, run_id=self.run_id)
 
@@ -193,8 +204,11 @@ class LiveTradingEngine:
         if self._reconciler.is_reconciling:
             return
 
-        # Update active position state machines (TTL, trailing SL, premise, time stop)
-        oms_orders, oms_cancels = self._oms.on_5m_bar(bar, list(engine.exec_bars))
+        # Update active position state machines (TTL, trailing SL, advisor hook, premise, time stop)
+        oms_bar = exec_bar if (exec_bar is not None and engine.position_advisor is not None) else bar
+        oms_orders, oms_cancels = self._oms.on_bar(
+            oms_bar, list(engine.exec_bars), advisor=engine.position_advisor
+        )
         if not self._dry_run:
             for cid in oms_cancels:
                 self._executor.cancel_order(bar.symbol, cid)
@@ -218,6 +232,7 @@ class LiveTradingEngine:
                 zone_registry=engine.zone_registry,
                 current_price=exec_bar.close,
                 now_ts_ms=exec_bar.ts_close,
+                opposing_level_provider=engine.opposing_level_provider,
             )
 
             if self._store is not None:
@@ -236,7 +251,7 @@ class LiveTradingEngine:
                         reject_reason=evaluation.reject_reason,
                         strategy_id=engine.strategy_id,
                         strategy_version=engine.strategy_version,
-                        timeframe_pair=engine.timeframe_pair,
+                        timeframe_pair=engine.timeframe_label,
                         signal_rationale_json=(
                             json.dumps(plan.rationale.to_dict(), ensure_ascii=False)
                             if plan.rationale is not None
@@ -307,7 +322,7 @@ class LiveTradingEngine:
         started_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
         print(
             f"[LIVE] {started_at} 启动实时引擎: mode={mode} run_id={self.run_id} "
-            f"strategy={self._strategy_id} tf={self._exec_tf.value}+{self._ctx_tf.value} "
+            f"strategy={self._strategy_id} tf={self._tf_label} "
             f"symbols={symbols_str} (含 5m REST 收盘兜底轮询)",
             flush=True,
         )

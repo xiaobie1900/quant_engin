@@ -61,6 +61,12 @@ class BacktestReport:
     strategy_id: str = "pa_v1_mvp"
     timeframe_pair: str = "5m+1h"
     by_close_reason: dict[str, ScenarioStats] = field(default_factory=dict)
+    same_bar_ambiguity_count: int = 0
+    total_funding_cost: Decimal = ZERO
+
+    @property
+    def timeframe_label(self) -> str:
+        return self.timeframe_pair
 
     @property
     def total_trades(self) -> int:
@@ -112,9 +118,10 @@ class BacktestRunner:
         store: SQLiteStore | None = None,
         strategy_id: str = "pa_v1_mvp",
         exec_tf: Timeframe = Timeframe.M5,
-        ctx_tf: Timeframe = Timeframe.H1,
+        ctx_tf: Timeframe | None = Timeframe.H1,
         strategy_params: dict[str, Any] | None = None,
         fast_eval: bool = False,
+        check_same_bar_sl: bool = False,
     ) -> None:
         self._instrument = instrument
         self._scenarios = scenarios
@@ -127,13 +134,14 @@ class BacktestRunner:
         self._ctx_tf = ctx_tf
         self._strategy_params = dict(strategy_params or {})
         self._fast_eval = fast_eval
+        self._check_same_bar_sl = check_same_bar_sl
 
     def _build_engine(self) -> StrategyEngineProtocol:
         if self._strategy_id == "pa_v1_mvp" and self._scenarios is not None:
             return PaV1MvpEngine(
                 symbol=self._instrument.symbol,
                 exec_tf=self._exec_tf,
-                ctx_tf=self._ctx_tf,
+                ctx_tf=self._ctx_tf or Timeframe.H1,
                 scenarios=self._scenarios,
                 params=self._strategy_params,
             )
@@ -151,31 +159,33 @@ class BacktestRunner:
         run_id: str | None = None,
         run_name: str | None = None,
     ) -> BacktestReport:
-        tf_pair = f"{self._exec_tf.value}+{self._ctx_tf.value}"
+        engine = self._build_engine()
+        tf_label = engine.timeframe_label
         effective_run_id = run_id or f"bt_{self._strategy_id}_{self._instrument.symbol}_{uuid4().hex[:8]}"
         effective_name = (
-            run_name or f"回测 {self._strategy_id} {self._instrument.symbol} [{tf_pair}] ({len(bars_5m)} bars)"
+            run_name or f"回测 {self._strategy_id} {self._instrument.symbol} [{tf_label}] ({len(bars_5m)} bars)"
         )
         started_at = bars_5m[0].ts_open if bars_5m else 0
         finished_at = bars_5m[-1].ts_close if bars_5m else 0
         base_tf = bars_5m[0].timeframe if bars_5m else Timeframe.M5
 
-        engine = self._build_engine()
+        required_tfs = engine.required_timeframes()
         resampler = MultiTimeframeResampler(
             symbol=self._instrument.symbol,
             base_tf=base_tf,
-            target_tfs=(self._exec_tf, self._ctx_tf),
+            target_tfs=required_tfs,
         )
         instruments = {self._instrument.symbol: self._instrument}
         gate = PortfolioRiskGate(self._risk_cfg, instruments)
-        oms = PositionManager(instruments)
+        oms = PositionManager(instruments, advisor=engine.position_advisor)
         executor = PaperExecutor(self._fee_model)
         account = AccountState(equity=self._initial_equity)
 
         params_meta: dict[str, Any] = {
             "strategy_id": engine.strategy_id,
             "strategy_version": engine.strategy_version,
-            "timeframe_pair": tf_pair,
+            "timeframe_pair": tf_label,
+            "timeframe_label": tf_label,
             "initial_equity": str(self._initial_equity),
             "min_stop_loss_pct": str(self._risk_cfg.min_stop_loss_pct),
             "min_rr_ratio": str(self._risk_cfg.min_rr_ratio),
@@ -205,6 +215,10 @@ class BacktestRunner:
         reject_counter: Counter[str] = Counter()
         closed_trades: list[TradeRecord] = []
         extra_bars_to_store: list[Bar] = []
+        same_bar_ambiguity_count = 0
+        total_funding_cost = ZERO
+        eight_hours_ms = 8 * 60 * 60 * 1000
+        last_funding_slot = -1
 
         def _dispatch_order(order: OrderSpec, ref_price: Decimal) -> None:
             if self._store is not None:
@@ -241,32 +255,54 @@ class BacktestRunner:
                 account.consecutive_losses = 0
 
             # 1. Simulate fills on resting orders at base-bar resolution (conservative SL-first)
-            for fill in executor.on_bar(bar):
+            bar_fills = executor.on_bar(bar)
+            for fill in bar_fills:
                 _process_fill(fill, bar.close)
 
-            # 2. Resample base bar into closed ExecTF and ContextTF bars (strictly anti-lookahead)
+            # 1b. Optional conservative same-bar entry+SL ambiguity check (adverse SL-first)
+            if self._check_same_bar_sl and bar_fills:
+                follow_fills = executor.on_bar(bar)
+                if follow_fills:
+                    same_bar_ambiguity_count += len(follow_fills)
+                    for ff in follow_fills:
+                        _process_fill(ff, bar.close)
+
+            # 1c. Optional 8-hour perpetual funding cost on open positions when funding_rate_8h > 0
+            if self._fee_model.funding_rate_8h > ZERO:
+                funding_slot = bar.ts_close // eight_hours_ms
+                if last_funding_slot >= 0 and funding_slot > last_funding_slot:
+                    for pos in oms.active_positions().values():
+                        if pos.filled_qty > ZERO:
+                            f_cost = pos.filled_qty * bar.close * self._fee_model.funding_rate_8h
+                            pos.total_fee += f_cost
+                            total_funding_cost += f_cost
+                last_funding_slot = funding_slot
+
+            # 2. Resample base bar into closed required timeframes (strictly anti-lookahead)
             closed_tfs = resampler.on_bar(bar)
-            ctx_bar = closed_tfs.get(self._ctx_tf)
-            exec_bar = closed_tfs.get(self._exec_tf)
+            ctx_bar = closed_tfs.get(engine.ctx_tf) if engine.ctx_tf is not None else None
+            exec_bar = closed_tfs.get(engine.exec_tf)
 
             # 3. Update active OMS positions on closed ExecTF bars
             if exec_bar is not None:
-                oms_orders, oms_cancels = oms.on_bar(exec_bar, engine.exec_bars)
+                oms_orders, oms_cancels = oms.on_bar(
+                    exec_bar, engine.exec_bars, advisor=engine.position_advisor
+                )
                 for cid in oms_cancels:
                     executor.cancel_order(cid)
                 for no in oms_orders:
                     _dispatch_order(no, exec_bar.close)
 
-            # 4. Update ContextTF state before ExecTF evaluation if both closed on the same timestamp
-            if ctx_bar is not None:
+            # 4. Update ContextTF state only if strategy declares a context timeframe
+            if ctx_bar is not None and engine.ctx_tf is not None:
                 engine.on_context_bar(ctx_bar)
-                if self._ctx_tf is not base_tf:
+                if engine.ctx_tf is not base_tf:
                     extra_bars_to_store.append(ctx_bar)
 
             if exec_bar is None:
                 continue
 
-            if self._exec_tf is not base_tf:
+            if engine.exec_tf is not base_tf:
                 extra_bars_to_store.append(exec_bar)
 
             # 5. Evaluate strategy engine on closed ExecTF bar
@@ -282,6 +318,7 @@ class BacktestRunner:
                     zone_registry=engine.zone_registry,
                     current_price=exec_bar.close,
                     now_ts_ms=exec_bar.ts_close,
+                    opposing_level_provider=engine.opposing_level_provider,
                 )
 
                 if self._store is not None:
@@ -334,8 +371,10 @@ class BacktestRunner:
             by_scenario=by_scenario,
             reject_reasons=dict(reject_counter),
             strategy_id=engine.strategy_id,
-            timeframe_pair=tf_pair,
+            timeframe_pair=tf_label,
             by_close_reason=by_close_reason,
+            same_bar_ambiguity_count=same_bar_ambiguity_count,
+            total_funding_cost=total_funding_cost,
         )
 
         if self._store is not None:
@@ -354,7 +393,8 @@ class BacktestRunner:
                     summary_json=json.dumps(
                         {
                             "strategy_id": engine.strategy_id,
-                            "timeframe_pair": tf_pair,
+                            "timeframe_pair": tf_label,
+                            "timeframe_label": tf_label,
                             "total_bars": len(bars_5m),
                             "total_signals": total_signals,
                             "approved_signals": approved_signals,
@@ -366,6 +406,8 @@ class BacktestRunner:
                             "mfe_capture": f"{report.mfe_capture_ratio:.2f}",
                             "ending_equity": f"{account.equity:.2f}",
                             "return_pct": f"{ret_pct:+.2f}",
+                            "same_bar_ambiguity_count": same_bar_ambiguity_count,
+                            "total_funding_cost": f"{total_funding_cost:.4f}",
                         },
                         ensure_ascii=False,
                     ),
@@ -382,16 +424,17 @@ class BacktestRunner:
     ) -> tuple[BacktestReport, BacktestReport]:
         split_idx = int(len(bars_5m) * in_sample_ratio)
         tag = run_tag or uuid4().hex[:6]
-        tf_pair = f"{self._exec_tf.value}+{self._ctx_tf.value}"
+        probe_engine = self._build_engine()
+        tf_label = probe_engine.timeframe_label
         is_report = self.run(
             bars_5m[:split_idx],
             run_id=f"bt_{self._strategy_id}_{self._instrument.symbol}_is_{tag}",
-            run_name=f"回测 {self._strategy_id} {self._instrument.symbol} [{tf_pair} IS 70%] #{tag}",
+            run_name=f"回测 {self._strategy_id} {self._instrument.symbol} [{tf_label} IS 70%] #{tag}",
         )
         oos_report = self.run(
             bars_5m[split_idx:],
             run_id=f"bt_{self._strategy_id}_{self._instrument.symbol}_oos_{tag}",
-            run_name=f"回测 {self._strategy_id} {self._instrument.symbol} [{tf_pair} OOS 30%] #{tag}",
+            run_name=f"回测 {self._strategy_id} {self._instrument.symbol} [{tf_label} OOS 30%] #{tag}",
         )
         return is_report, oos_report
 

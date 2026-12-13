@@ -29,6 +29,11 @@ from quant_engine.domain.models import (
     round_price_tick,
 )
 from quant_engine.strategy.indicators import RollingATR, RollingEMA
+from quant_engine.strategy.ports import (
+    KeyZoneOpposingAdapter,
+    OpposingLevelProvider,
+    PositionAdvisor,
+)
 from quant_engine.strategy.pa_v2.setups import (
     BreakoutRetestFlipDetector,
     FailedBreakoutSweepDetector,
@@ -162,6 +167,7 @@ class PaV2Engine:
         self.structure = StructureTracker(left_right=2)
         self.cycle_classifier = MarketCycleClassifier()
         self.registry = EnhancedKeyZoneRegistry()
+        self._opposing_adapter = KeyZoneOpposingAdapter(self.registry)
         self.swing_provider = SwingZoneProvider(left_right=2, band_atr_mult=Decimal("0.28"))
         self.session_provider = SessionLevelProvider(band_atr_mult=Decimal("0.25"))
         self.weekly_provider = WeeklyLevelProvider(band_atr_mult=Decimal("0.25"))
@@ -201,8 +207,23 @@ class PaV2Engine:
         )
 
     @property
-    def timeframe_pair(self) -> str:
+    def timeframe_label(self) -> str:
         return f"{self.exec_tf.value}+{self.ctx_tf.value}"
+
+    @property
+    def timeframe_pair(self) -> str:
+        return self.timeframe_label
+
+    def required_timeframes(self) -> tuple[Timeframe, ...]:
+        return (self.exec_tf, self.ctx_tf)
+
+    @property
+    def opposing_level_provider(self) -> OpposingLevelProvider:
+        return self._opposing_adapter
+
+    @property
+    def position_advisor(self) -> PositionAdvisor | None:
+        return None
 
     @property
     def zone_registry(self) -> EnhancedKeyZoneRegistry:
@@ -522,10 +543,10 @@ def _create_pa_v2(
     *,
     symbol: str,
     exec_tf: Timeframe = Timeframe.M15,
-    ctx_tf: Timeframe = Timeframe.H1,
+    ctx_tf: Timeframe | None = Timeframe.H1,
     params: dict[str, Any] | None = None,
 ) -> PaV2Engine:
-    return PaV2Engine(symbol=symbol, exec_tf=exec_tf, ctx_tf=ctx_tf, params=params)
+    return PaV2Engine(symbol=symbol, exec_tf=exec_tf, ctx_tf=ctx_tf or Timeframe.H1, params=params)
 
 
 default_strategy_registry.register("pa_v2", _create_pa_v2)

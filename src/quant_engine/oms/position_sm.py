@@ -24,6 +24,7 @@ from quant_engine.domain.models import (
     round_price_tick,
     round_to_step,
 )
+from quant_engine.strategy.ports import AdvisorActionKind, PositionAdvice, PositionAdvisor
 
 ZERO = Decimal("0")
 
@@ -31,8 +32,13 @@ ZERO = Decimal("0")
 class PositionManager:
     """Manages position lifecycles, entry TTL, native SL/TP orders, structure trailing, and MFE/MAE."""
 
-    def __init__(self, instruments: dict[str, InstrumentSpec]) -> None:
+    def __init__(
+        self,
+        instruments: dict[str, InstrumentSpec],
+        advisor: PositionAdvisor | None = None,
+    ) -> None:
         self._instruments = instruments
+        self._advisor = advisor
         self.positions: dict[str, PositionContext] = {}
         self._seq: int = 0
 
@@ -382,19 +388,103 @@ class PositionManager:
                 return pivot.high
         return None
 
+    def _apply_advice(
+        self,
+        ctx: PositionContext,
+        advice: PositionAdvice,
+        bar: Bar,
+        instrument: InstrumentSpec,
+    ) -> tuple[list[OrderSpec], list[str]]:
+        """Execute a strategy-side PositionAdvice directive with strict stop-tightening guards."""
+        new_orders: list[OrderSpec] = []
+        cancel_ids: list[str] = []
+        reason_code = advice.reason_code or f"ADVISOR_{advice.action.value}"
+        reason_detail = advice.reason_detail or reason_code
+
+        if advice.action is AdvisorActionKind.EXIT_NOW:
+            ctx.state = PositionState.CLOSING
+            ctx.close_reason = (
+                CloseReason.TIME_STOP if "TIME_STOP" in reason_code.upper() else CloseReason.PREMISE_INVALID
+            )
+            ctx.exit_rationale = DecisionRationale(
+                code=reason_code,
+                summary=reason_detail,
+                evidence=dict(advice.evidence),
+            )
+            if ctx.active_sl_order_id:
+                cancel_ids.append(ctx.active_sl_order_id)
+            if ctx.active_tp_order_id:
+                cancel_ids.append(ctx.active_tp_order_id)
+            new_orders.append(
+                OrderSpec(
+                    client_order_id=self._next_id("ord"),
+                    position_id=ctx.position_id,
+                    symbol=bar.symbol,
+                    side=ctx.plan.side.opposite,
+                    purpose=OrderPurpose.CLOSE,
+                    order_type=OrderType.MARKET,
+                    quantity=ctx.filled_qty,
+                    reduce_only=True,
+                    ts_event=bar.ts_close,
+                    reason_code=reason_code,
+                    reason_detail=reason_detail,
+                )
+            )
+            return new_orders, cancel_ids
+
+        if advice.target_price is None:
+            return new_orders, cancel_ids
+
+        candidate_sl = round_price_tick(advice.target_price, instrument.tick_size)
+        if ctx.plan.side is Side.LONG:
+            is_tighter = candidate_sl > ctx.current_stop_loss and candidate_sl < bar.close
+        else:
+            is_tighter = candidate_sl < ctx.current_stop_loss and candidate_sl > bar.close
+
+        if not is_tighter:
+            return new_orders, cancel_ids
+
+        if advice.action is AdvisorActionKind.MOVE_TO_BE:
+            ctx.breakeven_moved = True
+            ctx.trailing_activated = True
+            ctx.state = PositionState.OPEN_TRAILING
+        elif advice.action is AdvisorActionKind.TRAIL_TO:
+            ctx.trailing_activated = True
+            ctx.state = PositionState.OPEN_TRAILING
+
+        sl_order, sl_cancels = self._replace_sl_order(
+            ctx=ctx,
+            new_sl_price=candidate_sl,
+            quantity=ctx.filled_qty,
+            purpose=OrderPurpose.TRAIL_SL,
+            ts_event=bar.ts_close,
+            reason_code=reason_code,
+            reason_detail=reason_detail,
+        )
+        cancel_ids.extend(sl_cancels)
+        new_orders.append(sl_order)
+        return new_orders, cancel_ids
+
     def on_5m_bar(
-        self, bar: Bar, recent_bars: list[Bar]
+        self,
+        bar: Bar,
+        recent_bars: list[Bar],
+        advisor: PositionAdvisor | None = None,
     ) -> tuple[list[OrderSpec], list[str]]:
         """Backward-compatible alias delegating to timeframe-agnostic on_bar()."""
-        return self.on_bar(bar, recent_bars)
+        return self.on_bar(bar, recent_bars, advisor=advisor)
 
     def on_bar(
-        self, bar: Bar, recent_bars: list[Bar]
+        self,
+        bar: Bar,
+        recent_bars: list[Bar],
+        advisor: PositionAdvisor | None = None,
     ) -> tuple[list[OrderSpec], list[str]]:
-        """Update pending TTL, MFE/MAE, partial/structure trailing, PremiseInvalidation, and TimeStop."""
+        """Update pending TTL, MFE/MAE, advisor hook (if registered), or legacy trailing/stops."""
         new_orders: list[OrderSpec] = []
         cancel_ids: list[str] = []
         instrument = self._instruments.get(bar.symbol)
+        active_advisor = advisor if advisor is not None else self._advisor
 
         for ctx in list(self.positions.values()):
             if ctx.plan.symbol != bar.symbol:
@@ -432,6 +522,15 @@ class PositionManager:
                     adv_r = (ctx.avg_entry_price - bar.high) / risk_per_unit
                 ctx.mfe_r = max(ctx.mfe_r, fav_r)
                 ctx.mae_r = min(ctx.mae_r, adv_r)
+
+            # Strategy-side PositionAdvisor hook: when registered, delegates open-position management to strategy
+            if active_advisor is not None and instrument is not None:
+                advice = active_advisor.advise(ctx, bar, instrument)
+                if advice is not None:
+                    adv_orders, adv_cancels = self._apply_advice(ctx, advice, bar, instrument)
+                    new_orders.extend(adv_orders)
+                    cancel_ids.extend(adv_cancels)
+                continue
 
             policy = ctx.plan.exit_policy
 

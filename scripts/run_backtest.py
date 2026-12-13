@@ -129,10 +129,10 @@ def _load_or_fetch_bars(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run PA 70/30 IS/OOS backtest or A/B comparison.")
     parser.add_argument("--symbols", nargs="+", default=["BTCUSDT", "ETHUSDT"], help="Symbols to backtest")
-    parser.add_argument("--strategy", default="pa_v1_mvp", help="Strategy ID (pa_v1_mvp | pa_v2)")
-    parser.add_argument("--compare", nargs="+", default=None, help="Run A/B comparison across strategies, e.g. --compare pa_v1_mvp pa_v2")
+    parser.add_argument("--strategy", default="pa_v1_mvp", help="Strategy ID (pa_v1_mvp | pa_v2 | pa_v2.1)")
+    parser.add_argument("--compare", nargs="+", default=None, help="Run A/B comparison across strategies, e.g. --compare pa_v2 pa_v2.1")
     parser.add_argument("--exec-tf", default="5m", help="Execution timeframe (5m, 15m, 30m, 1h)")
-    parser.add_argument("--ctx-tf", default="1h", help="Context timeframe (1h, 4h, 1d)")
+    parser.add_argument("--ctx-tf", default=None, help="Context timeframe (1h, 4h, 1d; optional for single-TF strategies like pa_v2.1)")
     parser.add_argument("--days", type=int, default=90, help="Lookback days for --refresh or cold start")
     parser.add_argument("--update", action="store_true", help="Incrementally fetch new bars since last cached bar")
     parser.add_argument("--refresh", action="store_true", help="Force full re-fetch of --days history")
@@ -152,7 +152,7 @@ def main() -> None:
     run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
 
     exec_tf = Timeframe(args.exec_tf)
-    ctx_tf = Timeframe(args.ctx_tf)
+    ctx_tf = Timeframe(args.ctx_tf) if args.ctx_tf else None
     strategy_list = args.compare if args.compare else [args.strategy]
 
     try:
@@ -171,8 +171,13 @@ def main() -> None:
             compare_rows: list[tuple[str, str, BacktestReport, BacktestReport]] = []
 
             for strat_id in strategy_list:
+                is_single_tf = strat_id == "pa_v2.1"
                 strat_exec_tf = Timeframe.M5 if strat_id == "pa_v1_mvp" and args.compare else exec_tf
-                strat_ctx_tf = Timeframe.H1 if strat_id == "pa_v1_mvp" and args.compare else ctx_tf
+                strat_ctx_tf: Timeframe | None = (
+                    None
+                    if is_single_tf
+                    else (Timeframe.H1 if strat_id == "pa_v1_mvp" and args.compare else (ctx_tf or Timeframe.H1))
+                )
                 resolved_params = cfg.strategy.resolve_params(
                     strategy_id=strat_id,
                     symbol=symbol,
@@ -187,11 +192,12 @@ def main() -> None:
                     exec_tf=strat_exec_tf,
                     ctx_tf=strat_ctx_tf,
                     strategy_params=resolved_params,
+                    check_same_bar_sl=is_single_tf,
                 )
                 is_rep, oos_rep = runner.run_is_oos_split(bars, in_sample_ratio=0.7, run_tag=run_tag)
                 _print_report(f"{symbol} [In-Sample 70%]", is_rep, initial_equity)
                 _print_report(f"{symbol} [Out-of-Sample 30%]", oos_rep, initial_equity)
-                compare_rows.append((strat_id, f"{strat_exec_tf.value}+{strat_ctx_tf.value}", is_rep, oos_rep))
+                compare_rows.append((strat_id, oos_rep.timeframe_label, is_rep, oos_rep))
 
             if args.compare:
                 _print_compare_table(symbol, compare_rows, initial_equity)
