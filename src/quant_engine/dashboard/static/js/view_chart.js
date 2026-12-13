@@ -169,7 +169,7 @@ function renderSnapshotZones(snapshot, extraLines = []) {
   if (!zonesEl) return;
   zonesEl.innerHTML = "";
 
-  const showZones = document.getElementById("toggle-zones")?.checked ?? true;
+  const showZones = document.getElementById("toggle-zones")?.checked ?? false;
   const showPlanLines = document.getElementById("toggle-plan-lines")?.checked ?? true;
   const pal = getChartPalette().colors;
 
