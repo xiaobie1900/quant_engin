@@ -170,6 +170,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--update", action="store_true", help="Incrementally fetch new bars since last cached bar")
     parser.add_argument("--refresh", action="store_true", help="Force full re-fetch of --days history")
     parser.add_argument("--no-save-db", action="store_true", help="Skip persisting backtest runs to SQLite")
+    parser.add_argument(
+        "--risk-level",
+        choices=["conservative", "moderate", "aggressive"],
+        default=None,
+        help="Risk profile preset (conservative | moderate | aggressive; omit to use YAML risk config)",
+    )
     parser.add_argument("--config", default="config/settings.example.yaml", help="Path to YAML config")
     return parser.parse_args()
 
@@ -177,12 +183,18 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     cfg = AppConfig.from_yaml(args.config)
+    effective_risk = cfg.resolve_risk_config(args.risk_level)
     instruments = cfg.instrument_map()
     fetcher = BinanceHistoryFetcher(proxy_config=cfg.proxy, binance_config=cfg.binance)
     pq_store = ParquetBarStore(cfg.storage.parquet_dir)
     store = None if args.no_save_db else SQLiteStore(cfg.storage.db_path_for(EnvMode.BACKTEST))
     initial_equity = Decimal("10000")
     run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
+    print(
+        f"Risk Profile: {args.risk_level or 'yaml-default'} "
+        f"(risk={effective_risk.risk_per_trade_pct}, lev={effective_risk.max_leverage}x, "
+        f"fee_cap={effective_risk.max_fee_to_risk_ratio}, daily_limit={effective_risk.daily_loss_limit_pct})"
+    )
 
     explicit_exec_tf = Timeframe(args.exec_tf) if args.exec_tf else None
     ctx_tf = Timeframe(args.ctx_tf) if args.ctx_tf else None
@@ -221,7 +233,7 @@ def main() -> None:
                 )
                 runner = BacktestRunner(
                     instrument=instrument,
-                    risk_config=cfg.risk,
+                    risk_config=effective_risk,
                     initial_equity=initial_equity,
                     store=store,
                     strategy_id=strat_id,
@@ -229,6 +241,7 @@ def main() -> None:
                     ctx_tf=strat_ctx_tf,
                     strategy_params=resolved_params,
                     check_same_bar_sl=is_single_tf,
+                    risk_level=args.risk_level,
                 )
                 is_rep, oos_rep = runner.run_is_oos_split(bars, in_sample_ratio=0.7, run_tag=run_tag)
                 _print_report(f"{symbol} [In-Sample 70%]", is_rep, initial_equity)

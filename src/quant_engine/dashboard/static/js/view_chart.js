@@ -369,7 +369,11 @@ function updateKpiStrip() {
   const rEl = document.getElementById("kpi-avgr");
   rEl.textContent = `${avgR >= 0 ? "+" : ""}${avgR.toFixed(3)}R`;
   rEl.className = `kpi-value ${avgR >= 0 ? "pos" : "neg"}`;
-  document.getElementById("kpi-runenv").innerHTML = `<span class="badge ${currentDetail.run.env_mode}">${currentDetail.run.env_mode}</span>`;
+  const rLvl = currentDetail.run?.params?.risk_level;
+  const rLvlLabel = { conservative: "保守", moderate: "中等", aggressive: "激进" }[rLvl] || "";
+  const rLev = currentDetail.run?.params?.max_leverage;
+  const rExtra = rLvlLabel ? ` <span class="risk-tier-pill ${escHtml(rLvl)}">${escHtml(rLvlLabel)}${rLev ? ` ${escHtml(rLev)}x` : ""}</span>` : "";
+  document.getElementById("kpi-runenv").innerHTML = `<span class="badge ${currentDetail.run.env_mode}">${currentDetail.run.env_mode}</span>${rExtra}`;
 
   document.getElementById("kpi-mfe").textContent = `+${avgMfe.toFixed(2)}R / ${avgMae.toFixed(2)}R`;
   document.getElementById("kpi-orders").textContent = `${currentDetail.orders.length} 笔委托`;

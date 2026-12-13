@@ -526,3 +526,72 @@ def test_binance_history_fetcher_connect_error_includes_proxy_hint(monkeypatch: 
         fetcher.fetch_klines("BTCUSDT", 1700000000000, 1700000300000, Timeframe.M5)
 
 
+def test_risk_presets_resolution_and_backtest_job_levels(tmp_path: Path) -> None:
+    import pytest
+
+    pq_dir = tmp_path / "parquet"
+    bt_db = tmp_path / "backtest.db"
+    ParquetBarStore(pq_dir).write_bars("BTCUSDT", Timeframe.M5, _make_bars("BTCUSDT", 80))
+
+    example_cfg = AppConfig.from_yaml("config/settings.example.yaml")
+    assert set(example_cfg.all_risk_presets()) >= {"conservative", "moderate", "aggressive"}
+    assert example_cfg.resolve_risk_config("conservative").risk_per_trade_pct == Decimal("0.005")
+    assert example_cfg.resolve_risk_config("moderate").risk_per_trade_pct == Decimal("0.01")
+    assert example_cfg.resolve_risk_config("aggressive").risk_per_trade_pct == Decimal("0.02")
+    assert example_cfg.resolve_risk_config(None) == example_cfg.risk
+    with pytest.raises(ValueError, match="Unsupported risk_level"):
+        example_cfg.resolve_risk_config("yolo")
+
+    cfg = AppConfig(
+        storage=StorageConfig(
+            backtest_db_path=bt_db,
+            demo_db_path=tmp_path / "demo.db",
+            mainnet_db_path=tmp_path / "mainnet.db",
+            parquet_dir=pq_dir,
+        )
+    )
+
+    with TestClient(create_app({EnvMode.BACKTEST: bt_db}, app_config=cfg)) as client:
+        meta = client.get("/api/workbench/meta").json()
+        assert meta["risk_preset_order"] == ["conservative", "moderate", "aggressive"]
+        assert meta["risk_presets"]["conservative"]["params"]["max_leverage"] == "3"
+        assert meta["risk_presets"]["moderate"]["params"]["max_leverage"] == "5"
+        assert meta["risk_presets"]["aggressive"]["params"]["max_leverage"] == "8"
+
+        bad = client.post(
+            "/api/jobs/backtest",
+            json={"symbols": ["BTCUSDT"], "strategy": "pa_v2.1", "risk_level": "yolo"},
+        )
+        assert bad.status_code == 422
+
+        for level, expected_risk, expected_lev in [
+            ("conservative", "0.005", "3"),
+            ("aggressive", "0.02", "8"),
+        ]:
+            resp = client.post(
+                "/api/jobs/backtest",
+                json={
+                    "symbols": ["BTCUSDT"],
+                    "mode": "single",
+                    "strategy": "pa_v2.1",
+                    "exec_tf": "15m",
+                    "risk_level": level,
+                    "data_mode": "cache",
+                    "save_db": True,
+                },
+            )
+            assert resp.status_code == 200
+            snap = resp.json()
+            assert f"--risk-level {level}" in snap["cli_command"]
+            done = _wait_job(client, snap["job_id"])
+            assert done["status"] == "SUCCEEDED", done.get("error")
+            assert done["result"]["risk_level"] == level
+            assert done["result"]["risk_config"]["risk_per_trade_pct"] == expected_risk
+            assert done["result"]["risk_config"]["max_leverage"] == expected_lev
+
+        runs = client.get("/api/runs?env_mode=BACKTEST").json()
+        levels_in_runs = {r["params"].get("risk_level") for r in runs}
+        assert {"conservative", "aggressive"}.issubset(levels_in_runs)
+
+
+

@@ -33,7 +33,7 @@
   - `demo_db_path`：模拟盘专用 SQLite 库（默认 `data/demo.db`）
   - `mainnet_db_path`：实盘专用 SQLite 库（默认 `data/mainnet.db`）
   - `parquet_dir`：历史 5m K 线缓存目录（默认 `data/parquet`）
-- **`risk`**：
+- **`risk` 与 `risk_presets`**：
   - `risk_per_trade_pct`：单笔止损风险占权益比例（默认 `0.01`，即 `1%`）
   - `max_portfolio_risk_pct`：全账户总在途风险上限（默认 `0.025`，即 `2.5%`）
   - `max_correlated_risk_pct`：同向高相关性分组风险上限（默认 `0.018`，即 `1.8%`）
@@ -46,6 +46,7 @@
   - `max_leverage`：单笔最大名义杠杆（默认 `5`）
   - `max_signal_staleness_ms`：外部信号最大允许延迟毫秒数（默认 `10000`）
   - `max_fee_to_risk_ratio`：预估双边手续费+滑点占 1R 上限（默认 `0.15`，超过则拒单）
+  - `risk_presets`：针对 `pa_v2.1` 实证寻优的三档预设——`conservative`（单笔 `0.5%` / `3x` / 相关性 `0.8%` / 最小止损 `0.35%` / 费损≤`14%` / 日熔断 `-1.5%` / `3` 连亏）、`moderate`（单笔 `1.0%` / `5x` / 相关性 `1.8%` / 费损≤`15%` / 日熔断 `-3.0%` / `5` 连亏）、`aggressive`（单笔 `2.0%` / `8x` / 组合 `6.0%` / 相关性 `4.0%` / 费损≤`15%` / 日熔断 `-4.0%` / `6` 连亏）
 - **`strategy`**：3 层参数继承与按策略隔离配置（Global → AssetClassProfile → SymbolOverride → ActiveParamSnapshot）：
   - `default_strategy_id`：默认策略 ID（`pa_v2.1` / `pa_v2` / `pa_v1_mvp`，`settings.example.yaml` 默认 `pa_v2.1`）
   - `exec_tf` / `ctx_tf`：通用执行周期与大周期背景（如 `15m` + `1h`；`pa_v2.1` 为纯单周期引擎，忽略 `ctx_tf`）
@@ -63,8 +64,8 @@
 # 1. 默认离线回测（直接读取 data/parquet/ 本地缓存，不请求网络）
 .\.venv\Scripts\python.exe scripts/run_backtest.py
 
-# 2. 使用 PA_V2.1 纯单周期回测（省略 --exec-tf 时自动按币种加载固化最优周期与专属参数：BTCUSDT 15m / ETHUSDT 30m）
-.\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2.1
+# 2. 使用 PA_V2.1 纯单周期回测（省略 --exec-tf 时自动按币种加载固化最优周期与专属参数：BTCUSDT 15m / ETHUSDT 30m），可选风控等级
+.\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2.1 --risk-level moderate
 
 # 3. 同场 A/B 对比 pa_v2 (15m+1h) 与 pa_v2.1（分币种单周期）并输出 close_reason 归因
 .\.venv\Scripts\python.exe scripts/run_backtest.py --compare pa_v2 pa_v2.1 --ctx-tf 1h
@@ -89,6 +90,7 @@
 | `--update` | `flag` | `false` | 增量拉取自缓存最后一根 K 线之后的新数据 |
 | `--refresh` | `flag` | `false` | 强制重新拉取全量 `--days` 天数据并覆盖缓存 |
 | `--no-save-db` | `flag` | `false` | 不将本轮回测记录写入 SQLite（默认每轮自动以独立 `run_id` 落盘供看板复盘） |
+| `--risk-level` | `str` | 空（使用 YAML `risk`） | 选择风控预设等级（`conservative` 保守 / `moderate` 中等 / `aggressive` 激进） |
 | `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 
 ---
@@ -185,7 +187,7 @@
 启动本地 Web 工作台（`FastAPI + TradingView lightweight-charts + 零构建原生 ES Modules`），支持 **Obsidian Pro 深色 / Crisp Studio 浅色 / 跟随系统** 双主题实时换肤，并将核心量化与运维工作流一站式集成至 4 大视图：
 
 - **📈 图表复盘（Chart & Audit）**：按回测 / 模拟盘 / 实盘及独立 `run_id` 隔离复盘，支持可拖拽分栏、图表全屏、1H KeyZones 价格带（`pa_v2.1` 展示单周期 EMA20、TR 区间上下沿、Always-In 方向与 5 态 `BrooksCycle` 色带）、结构化中文决策检查器与可排序搜索审计表。
-- **🧪 回测实验台（Backtest Lab）**：可视化配置单策略回测或同场 A/B 对比（`--compare`），选择 `pa_v2.1` 时自动隐藏大周期选项，实时预览/复制等效 CLI 命令，异步执行并展示 IS/OOS 双栏报告、场景与 `close_reason` 归因、风控拒单分布，支持一键跳入图表深度复盘。
+- **🧪 回测实验台（Backtest Lab）**：可视化配置单策略回测或同场 A/B 对比（`--compare`），选择 `pa_v2.1` 时自动隐藏大周期选项，支持**保守 / 中等 / 激进**三档风控预设切换与实时参数预览，实时预览/复制等效 CLI 命令，异步执行并展示 IS/OOS 双栏报告、场景与 `close_reason` 归因、风控拒单分布，支持一键跳入图表深度复盘。
 - **🧬 自动演进（Evolution Studio）**：可视化触发 Stage 1 消融（支持 `pa_v2.1` 单周期池 `5m/15m/30m/1h`）+ Stage 2 Optuna TPE Rolling WFO + 4 道防过拟合闸门体检，并支持网页端对 `param_versions` 执行一键「批准晋升为 ACTIVE」或「归档」。
 - **⚡ 模拟盘与运维（Live & Ops Center）**：2×2 运维矩阵，涵盖本地 Parquet 缓存增量同步/重拉、模拟盘 API 5 步冒烟测试、模拟盘实时引擎（含 `--dry-run` 与多策略/周期选择）网页启停及 SSE 实时日志流，以及严格脱敏的环境与 6 道风控参数只读检视面板。
 

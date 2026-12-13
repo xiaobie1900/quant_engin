@@ -22,7 +22,7 @@ import pyarrow.parquet as pq
 from quant_engine.adapters.binance_demo import BinanceDemoExecutor
 from quant_engine.adapters.binance_history import BinanceHistoryFetcher
 from quant_engine.backtest.runner import BacktestReport, BacktestRunner, ScenarioStats
-from quant_engine.config import AppConfig
+from quant_engine.config import RISK_LEVEL_META, AppConfig
 from quant_engine.dashboard.schemas import (
     BacktestJobRequest,
     DataSyncRequest,
@@ -132,6 +132,8 @@ def build_backtest_cli(req: BacktestJobRequest) -> str:
         parts.extend(["--refresh", "--days", str(req.days or 90)])
     elif req.days is not None:
         parts.extend(["--days", str(req.days)])
+    if req.risk_level:
+        parts.extend(["--risk-level", req.risk_level])
     if not req.save_db:
         parts.append("--no-save-db")
     return " ".join(parts)
@@ -505,28 +507,41 @@ class WorkbenchTaskManager:
 
     def submit_backtest(self, req: BacktestJobRequest) -> JobSnapshot:
         self._validate_symbols(req.symbols)
+        effective_risk = self._cfg.resolve_risk_config(req.risk_level)
         cli = build_backtest_cli(req)
         tf_desc = (
             (req.exec_tf or "配置默认")
             if req.strategy == "pa_v2.1"
             else f"{req.exec_tf or '配置默认'}+{req.ctx_tf or '1h'}"
         )
+        risk_short = RISK_LEVEL_META.get(req.risk_level or "", {}).get("short_label")
+        risk_suffix = f" · {risk_short}风控" if risk_short else ""
         label = (
             f"A/B 对比 ({' vs '.join(req.compare_strategies)})"
             if req.mode == "compare"
-            else f"回测 {req.strategy} ({tf_desc})"
+            else f"回测 {req.strategy} ({tf_desc}{risk_suffix})"
         )
         title = f"{label} · {','.join(req.symbols)}"
 
         def _worker(job: _JobState) -> dict[str, Any]:
             instruments = self._cfg.instrument_map()
             initial_equity = Decimal(str(req.initial_equity))
-            run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
+            run_tag = f"{datetime.now(timezone.utc).strftime('%m%d_%H%M%S')}_{job.job_id.rsplit('_', 1)[-1][:4]}"
             explicit_exec_tf = Timeframe(req.exec_tf) if req.exec_tf else None
             ctx_tf = Timeframe(req.ctx_tf) if req.ctx_tf else None
             strategy_list = list(req.compare_strategies) if req.mode == "compare" else [req.strategy]
             total_steps = max(1, len(req.symbols) * len(strategy_list))
             done_steps = 0
+
+            risk_label = RISK_LEVEL_META.get(req.risk_level or "", {}).get("label", "配置文件默认")
+            self._append_log(
+                job,
+                f"风控等级: {risk_label} | 单笔={float(effective_risk.risk_per_trade_pct)*100:.2f}% "
+                f"杠杆={effective_risk.max_leverage}x 组合={float(effective_risk.max_portfolio_risk_pct)*100:.2f}% "
+                f"相关性={float(effective_risk.max_correlated_risk_pct)*100:.2f}% "
+                f"费损≤{float(effective_risk.max_fee_to_risk_ratio)*100:.0f}% "
+                f"日熔断=-{float(effective_risk.daily_loss_limit_pct)*100:.1f}%/{effective_risk.max_consecutive_losses}连亏",
+            )
 
             store = SQLiteStore(self._backtest_db_path) if req.save_db else None
             symbol_results: list[dict[str, Any]] = []
@@ -572,7 +587,7 @@ class WorkbenchTaskManager:
                         )
                         runner = BacktestRunner(
                             instrument=instrument,
-                            risk_config=self._cfg.risk,
+                            risk_config=effective_risk,
                             initial_equity=initial_equity,
                             store=store,
                             strategy_id=strat_id,
@@ -580,6 +595,7 @@ class WorkbenchTaskManager:
                             ctx_tf=strat_ctx_tf,
                             strategy_params=resolved_params,
                             check_same_bar_sl=is_single_tf,
+                            risk_level=req.risk_level,
                         )
                         is_rep, oos_rep = runner.run_is_oos_split(bars, in_sample_ratio=0.7, run_tag=run_tag)
                         is_ser = _serialize_backtest_report(is_rep, initial_equity)
@@ -617,6 +633,8 @@ class WorkbenchTaskManager:
                 "mode": req.mode,
                 "initial_equity": req.initial_equity,
                 "save_db": req.save_db,
+                "risk_level": req.risk_level,
+                "risk_config": effective_risk.to_summary_dict(),
                 "run_ids": all_run_ids,
                 "symbols": symbol_results,
             }

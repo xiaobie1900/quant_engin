@@ -815,6 +815,63 @@ tr.selected-row {
   margin-top: 4px;
 }
 
+.risk-preview-card {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.risk-preview-desc {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.risk-preview-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 10px;
+  font-size: 11px;
+}
+.risk-kv {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+.risk-kv .rk {
+  color: var(--text-muted);
+}
+.risk-kv .rv {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.risk-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.risk-tier-pill.conservative {
+  background: var(--bull-soft);
+  color: var(--bull-green);
+}
+.risk-tier-pill.moderate {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.risk-tier-pill.aggressive {
+  background: var(--warn-soft);
+  color: var(--warn-amber);
+}
+
 .cli-preview {
   background: var(--bg-canvas);
   border: 1px solid var(--border-subtle);

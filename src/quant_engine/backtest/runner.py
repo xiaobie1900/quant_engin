@@ -122,6 +122,7 @@ class BacktestRunner:
         strategy_params: dict[str, Any] | None = None,
         fast_eval: bool = False,
         check_same_bar_sl: bool = False,
+        risk_level: str | None = None,
     ) -> None:
         self._instrument = instrument
         self._scenarios = scenarios
@@ -135,6 +136,7 @@ class BacktestRunner:
         self._strategy_params = dict(strategy_params or {})
         self._fast_eval = fast_eval
         self._check_same_bar_sl = check_same_bar_sl
+        self._risk_level = risk_level
 
     def _build_engine(self) -> StrategyEngineProtocol:
         if self._strategy_id == "pa_v1_mvp" and self._scenarios is not None:
@@ -187,8 +189,14 @@ class BacktestRunner:
             "timeframe_pair": tf_label,
             "timeframe_label": tf_label,
             "initial_equity": str(self._initial_equity),
+            "risk_level": self._risk_level,
+            "risk_per_trade_pct": str(self._risk_cfg.risk_per_trade_pct),
+            "max_portfolio_risk_pct": str(self._risk_cfg.max_portfolio_risk_pct),
+            "max_correlated_risk_pct": str(self._risk_cfg.max_correlated_risk_pct),
             "min_stop_loss_pct": str(self._risk_cfg.min_stop_loss_pct),
             "min_rr_ratio": str(self._risk_cfg.min_rr_ratio),
+            "daily_loss_limit_pct": str(self._risk_cfg.daily_loss_limit_pct),
+            "max_consecutive_losses": self._risk_cfg.max_consecutive_losses,
             "max_fee_to_risk_ratio": str(self._risk_cfg.max_fee_to_risk_ratio),
             "max_leverage": str(self._risk_cfg.max_leverage),
             "strategy_params": self._strategy_params,

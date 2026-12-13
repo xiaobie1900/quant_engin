@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from quant_engine.config import AppConfig
+from quant_engine.config import RISK_LEVEL_META, RISK_LEVEL_ORDER, AppConfig
 from quant_engine.dashboard.schemas import (
     BacktestJobRequest,
     DataSyncRequest,
@@ -479,20 +479,18 @@ def create_app(
                     else "未配置"
                 ),
             },
-            "risk": {
-                "risk_per_trade_pct": str(cfg.risk.risk_per_trade_pct),
-                "max_portfolio_risk_pct": str(cfg.risk.max_portfolio_risk_pct),
-                "max_correlated_risk_pct": str(cfg.risk.max_correlated_risk_pct),
-                "max_positions_per_symbol": cfg.risk.max_positions_per_symbol,
-                "allow_hedge": cfg.risk.allow_hedge,
-                "min_stop_loss_pct": str(cfg.risk.min_stop_loss_pct),
-                "min_rr_ratio": str(cfg.risk.min_rr_ratio),
-                "daily_loss_limit_pct": str(cfg.risk.daily_loss_limit_pct),
-                "max_consecutive_losses": cfg.risk.max_consecutive_losses,
-                "max_leverage": str(cfg.risk.max_leverage),
-                "max_signal_staleness_ms": cfg.risk.max_signal_staleness_ms,
-                "max_fee_to_risk_ratio": str(cfg.risk.max_fee_to_risk_ratio),
+            "risk": cfg.risk.to_summary_dict(),
+            "risk_presets": {
+                key: {
+                    "key": key,
+                    "label": RISK_LEVEL_META.get(key, {}).get("label", key),
+                    "short_label": RISK_LEVEL_META.get(key, {}).get("short_label", key),
+                    "description": RISK_LEVEL_META.get(key, {}).get("description", ""),
+                    "params": preset.to_summary_dict(),
+                }
+                for key, preset in cfg.all_risk_presets().items()
             },
+            "risk_preset_order": list(RISK_LEVEL_ORDER),
         }
 
     @app.post("/api/jobs/backtest", response_model=JobSnapshot)

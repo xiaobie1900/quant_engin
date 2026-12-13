@@ -26,6 +26,48 @@ risk:
   max_signal_staleness_ms: 10000
   max_fee_to_risk_ratio: "0.15"       # max estimated round-trip friction / 1R (15%)
 
+# 针对 PA_V2.1 策略经联合组合 + IS/OOS 实证寻优的三档风控预设（可通过 --risk-level 或回测页面选择）
+risk_presets:
+  conservative:
+    risk_per_trade_pct: "0.005"       # 0.5% per trade（低回撤优先）
+    max_portfolio_risk_pct: "0.012"   # 1.2% total open risk
+    max_correlated_risk_pct: "0.008"  # 0.8% same-direction cap（禁止 BTC+ETH 同向双开）
+    max_positions_per_symbol: 1
+    allow_hedge: false
+    min_stop_loss_pct: "0.0035"       # 0.35% min SL distance
+    min_rr_ratio: "1.5"
+    daily_loss_limit_pct: "0.015"     # -1.5% daily circuit breaker
+    max_consecutive_losses: 3
+    max_leverage: "3"
+    max_signal_staleness_ms: 10000
+    max_fee_to_risk_ratio: "0.14"     # 14% 严格摩擦过滤
+  moderate:
+    risk_per_trade_pct: "0.01"        # 1.0% per trade（收益/回撤最均衡）
+    max_portfolio_risk_pct: "0.025"   # 2.5% total open risk
+    max_correlated_risk_pct: "0.018"  # 1.8% same-direction cap
+    max_positions_per_symbol: 1
+    allow_hedge: false
+    min_stop_loss_pct: "0.0025"
+    min_rr_ratio: "1.5"
+    daily_loss_limit_pct: "0.03"      # -3.0% daily circuit breaker
+    max_consecutive_losses: 5
+    max_leverage: "5"
+    max_signal_staleness_ms: 10000
+    max_fee_to_risk_ratio: "0.15"
+  aggressive:
+    risk_per_trade_pct: "0.02"        # 2.0% per trade（高增长弹性）
+    max_portfolio_risk_pct: "0.060"   # 6.0% total open risk
+    max_correlated_risk_pct: "0.040"  # 4.0% same-direction cap（允许 BTC+ETH 同向并发）
+    max_positions_per_symbol: 1
+    allow_hedge: false
+    min_stop_loss_pct: "0.0025"
+    min_rr_ratio: "1.5"
+    daily_loss_limit_pct: "0.04"      # -4.0% daily circuit breaker（两笔满损即封顶）
+    max_consecutive_losses: 6
+    max_leverage: "8"
+    max_signal_staleness_ms: 10000
+    max_fee_to_risk_ratio: "0.15"
+
 strategy:
   default_strategy_id: "pa_v2.1"
   exec_tf: "15m"

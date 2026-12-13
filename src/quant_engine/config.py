@@ -103,6 +103,92 @@ class RiskConfig(BaseModel):
     # Phase 2: friction-to-risk gate (set to "0" or >= "1" to disable; default 0.15 = 15% of 1R)
     max_fee_to_risk_ratio: Decimal = Decimal("0.15")
 
+    def to_summary_dict(self) -> dict[str, Any]:
+        """Serialize risk settings as JSON-safe primitives for APIs and run metadata."""
+        return {
+            "risk_per_trade_pct": str(self.risk_per_trade_pct),
+            "max_portfolio_risk_pct": str(self.max_portfolio_risk_pct),
+            "max_correlated_risk_pct": str(self.max_correlated_risk_pct),
+            "max_positions_per_symbol": self.max_positions_per_symbol,
+            "allow_hedge": self.allow_hedge,
+            "min_stop_loss_pct": str(self.min_stop_loss_pct),
+            "min_rr_ratio": str(self.min_rr_ratio),
+            "daily_loss_limit_pct": str(self.daily_loss_limit_pct),
+            "max_consecutive_losses": self.max_consecutive_losses,
+            "max_leverage": str(self.max_leverage),
+            "max_signal_staleness_ms": self.max_signal_staleness_ms,
+            "max_fee_to_risk_ratio": str(self.max_fee_to_risk_ratio),
+        }
+
+
+RISK_LEVEL_ORDER: tuple[str, ...] = ("conservative", "moderate", "aggressive")
+
+RISK_LEVEL_META: dict[str, dict[str, str]] = {
+    "conservative": {
+        "label": "保守 (Conservative)",
+        "short_label": "保守",
+        "description": "低回撤优先：单笔 0.5% / 3x 杠杆，禁同向双开，严格费损≤14% 与日熔断 -1.5%",
+    },
+    "moderate": {
+        "label": "中等 (Moderate)",
+        "short_label": "中等",
+        "description": "均衡收益回撤：单笔 1.0% / 5x 杠杆，组合 2.5% / 相关性 1.8%，费损≤15% 与日熔断 -3.0%",
+    },
+    "aggressive": {
+        "label": "激进 (Aggressive)",
+        "short_label": "激进",
+        "description": "高增长弹性：单笔 2.0% / 8x 杠杆，允许同向并发，费损≤15% 与日熔断 -4.0%（两笔止损封顶）",
+    },
+}
+
+
+def default_risk_presets() -> dict[str, RiskConfig]:
+    """Calibrated Conservative / Moderate / Aggressive RiskConfig presets for PA_V2.1."""
+    return {
+        "conservative": RiskConfig(
+            risk_per_trade_pct=Decimal("0.005"),
+            max_portfolio_risk_pct=Decimal("0.012"),
+            max_correlated_risk_pct=Decimal("0.008"),
+            max_positions_per_symbol=1,
+            allow_hedge=False,
+            min_stop_loss_pct=Decimal("0.0035"),
+            min_rr_ratio=Decimal("1.5"),
+            daily_loss_limit_pct=Decimal("0.015"),
+            max_consecutive_losses=3,
+            max_leverage=Decimal("3"),
+            max_signal_staleness_ms=10_000,
+            max_fee_to_risk_ratio=Decimal("0.14"),
+        ),
+        "moderate": RiskConfig(
+            risk_per_trade_pct=Decimal("0.01"),
+            max_portfolio_risk_pct=Decimal("0.025"),
+            max_correlated_risk_pct=Decimal("0.018"),
+            max_positions_per_symbol=1,
+            allow_hedge=False,
+            min_stop_loss_pct=Decimal("0.0025"),
+            min_rr_ratio=Decimal("1.5"),
+            daily_loss_limit_pct=Decimal("0.03"),
+            max_consecutive_losses=5,
+            max_leverage=Decimal("5"),
+            max_signal_staleness_ms=10_000,
+            max_fee_to_risk_ratio=Decimal("0.15"),
+        ),
+        "aggressive": RiskConfig(
+            risk_per_trade_pct=Decimal("0.02"),
+            max_portfolio_risk_pct=Decimal("0.060"),
+            max_correlated_risk_pct=Decimal("0.040"),
+            max_positions_per_symbol=1,
+            allow_hedge=False,
+            min_stop_loss_pct=Decimal("0.0025"),
+            min_rr_ratio=Decimal("1.5"),
+            daily_loss_limit_pct=Decimal("0.04"),
+            max_consecutive_losses=6,
+            max_leverage=Decimal("8"),
+            max_signal_staleness_ms=10_000,
+            max_fee_to_risk_ratio=Decimal("0.15"),
+        ),
+    }
+
 
 class AssetClassProfile(BaseModel):
     """Layer 1 cross-asset parameter overrides (Crypto / US Equity / Metals / Energy)."""
@@ -377,6 +463,7 @@ class AppConfig(BaseSettings):
     proxy: ProxyConfig = Field(default_factory=ProxyConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     risk: RiskConfig = Field(default_factory=RiskConfig)
+    risk_presets: dict[str, RiskConfig] = Field(default_factory=default_risk_presets)
     strategy: StrategyProfileConfig = Field(default_factory=StrategyProfileConfig)
     binance: BinanceConfig = Field(default_factory=BinanceConfig)
     notifier: NotifierConfig = Field(default_factory=NotifierConfig)
@@ -438,3 +525,27 @@ class AppConfig(BaseSettings):
 
     def instrument_map(self) -> dict[str, InstrumentSpec]:
         return {item.symbol: item.to_instrument() for item in self.symbols}
+
+    def resolve_risk_config(self, risk_level: str | None = None) -> RiskConfig:
+        """Resolve RiskConfig by preset name ('conservative' | 'moderate' | 'aggressive'), or default."""
+        if risk_level is None or not risk_level.strip() or risk_level.strip().lower() == "default":
+            return self.risk
+        key = risk_level.strip().lower()
+        defaults = default_risk_presets()
+        if key in self.risk_presets:
+            return self.risk_presets[key]
+        if key in defaults:
+            return defaults[key]
+        allowed = ", ".join(RISK_LEVEL_ORDER)
+        raise ValueError(f"Unsupported risk_level '{risk_level}'. Allowed: {allowed}")
+
+    def all_risk_presets(self) -> dict[str, RiskConfig]:
+        """Return ordered Conservative / Moderate / Aggressive presets (YAML overrides merged onto defaults)."""
+        defaults = default_risk_presets()
+        merged: dict[str, RiskConfig] = {}
+        for key in RISK_LEVEL_ORDER:
+            merged[key] = self.risk_presets.get(key, defaults[key])
+        for key, val in self.risk_presets.items():
+            if key not in merged:
+                merged[key] = val
+        return merged

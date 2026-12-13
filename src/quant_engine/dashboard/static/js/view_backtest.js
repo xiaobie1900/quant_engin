@@ -17,9 +17,16 @@ const state = {
   symbols: ["BTCUSDT", "ETHUSDT"],
   exec_tf: "",
   ctx_tf: "1h",
+  risk_level: "moderate",
   data_mode: "cache",
   days: null,
   save_db: true,
+};
+
+const RISK_LEVEL_BADGE = {
+  conservative: { short: "保守", icon: "🛡️", cls: "conservative" },
+  moderate: { short: "中等", icon: "⚖️", cls: "moderate" },
+  aggressive: { short: "激进", icon: "🔥", cls: "aggressive" },
 };
 
 function isSingleTfStrategy(stratId) {
@@ -56,6 +63,7 @@ function computeCli() {
   } else if (state.days) {
     parts.push("--days", String(state.days));
   }
+  if (state.risk_level) parts.push("--risk-level", state.risk_level);
   if (!state.save_db) parts.push("--no-save-db");
   return parts.join(" ");
 }
@@ -189,6 +197,26 @@ function renderResults(result) {
   }
 
   let html = "";
+  if (result.risk_config) {
+    const rCfg = result.risk_config;
+    const rLvl = result.risk_level || "default";
+    const metaPreset = appMeta?.risk_presets?.[rLvl];
+    const badgeInfo = RISK_LEVEL_BADGE[rLvl] || { short: "配置默认", icon: "⚙️", cls: "moderate" };
+    const rLabel = metaPreset?.label || badgeInfo.short;
+    html += `
+      <div class="card">
+        <div class="card-body" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="risk-tier-pill ${escHtml(badgeInfo.cls)}">${badgeInfo.icon} 风控等级: ${escHtml(rLabel)}</span>
+            <span class="muted" style="font-size:12px;">${escHtml(metaPreset?.description || "使用配置文件默认风控参数")}</span>
+          </div>
+          <div class="mono muted" style="font-size:11.5px;">
+            单笔 ${(Number(rCfg.risk_per_trade_pct) * 100).toFixed(2)}% · ${escHtml(rCfg.max_leverage)}x · 组合 ${(Number(rCfg.max_portfolio_risk_pct) * 100).toFixed(1)}% · 相关性 ${(Number(rCfg.max_correlated_risk_pct) * 100).toFixed(1)}% · 日熔断 -${(Number(rCfg.daily_loss_limit_pct) * 100).toFixed(1)}%/${escHtml(rCfg.max_consecutive_losses)}连亏 · 费损≤${(Number(rCfg.max_fee_to_risk_ratio) * 100).toFixed(0)}%
+          </div>
+        </div>
+      </div>
+    `;
+  }
   for (const symBlock of result.symbols) {
     // Compare mode summary table on top
     if (result.mode === "compare" && symBlock.strategies.length > 1) {
@@ -334,6 +362,19 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
             </div>
             <div class="muted mono" id="bt-tf-hint" style="font-size:11px;margin-top:3px;display:none;"></div>
             <div class="preset-row" id="bt-preset-row"></div>
+          </div>
+
+          <div class="form-group">
+            <div class="form-label">
+              <span>风险等级 (PA_V2.1 实证寻优预设)</span>
+              <span class="muted mono" id="bt-risk-badge" style="font-weight:500;"></span>
+            </div>
+            <div class="segmented" id="bt-risk-seg" style="width:100%;">
+              <button type="button" data-risk="conservative" style="flex:1;">🛡️ 保守</button>
+              <button type="button" class="active" data-risk="moderate" style="flex:1;">⚖️ 中等</button>
+              <button type="button" data-risk="aggressive" style="flex:1;">🔥 激进</button>
+            </div>
+            <div class="risk-preview-card" id="bt-risk-preview"></div>
           </div>
 
           <div class="form-group">
@@ -508,6 +549,49 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     updateCliPreview();
   });
 
+  function syncRiskPreview() {
+    const presets = appMeta?.risk_presets || {};
+    const preset = presets[state.risk_level];
+    const p = preset?.params || appMeta?.risk || {};
+    const badgeEl = document.getElementById("bt-risk-badge");
+    const previewEl = document.getElementById("bt-risk-preview");
+    const info = RISK_LEVEL_BADGE[state.risk_level] || RISK_LEVEL_BADGE.moderate;
+    if (badgeEl) {
+      badgeEl.textContent = p.risk_per_trade_pct
+        ? `${(Number(p.risk_per_trade_pct) * 100).toFixed(2)}% / ${p.max_leverage}x`
+        : info.short;
+    }
+    if (previewEl) {
+      if (!p.risk_per_trade_pct) {
+        previewEl.innerHTML = `<div class="risk-preview-desc">加载预设参数中...</div>`;
+        return;
+      }
+      const pct = (v, digits = 1) => `${(Number(v) * 100).toFixed(digits)}%`;
+      previewEl.innerHTML = `
+        <div class="risk-preview-desc">${escHtml(preset?.description || "")}</div>
+        <div class="risk-preview-grid">
+          <div class="risk-kv"><span class="rk">单笔风险</span><span class="rv">${pct(p.risk_per_trade_pct, 2)}</span></div>
+          <div class="risk-kv"><span class="rk">最大杠杆</span><span class="rv">${escHtml(p.max_leverage)}x</span></div>
+          <div class="risk-kv"><span class="rk">组合 / 同向</span><span class="rv">${pct(p.max_portfolio_risk_pct, 1)} / ${pct(p.max_correlated_risk_pct, 1)}</span></div>
+          <div class="risk-kv"><span class="rk">最小SL / RR</span><span class="rv">${pct(p.min_stop_loss_pct, 2)} / ${escHtml(p.min_rr_ratio)}R</span></div>
+          <div class="risk-kv"><span class="rk">日熔断 / 连亏</span><span class="rv">-${pct(p.daily_loss_limit_pct, 1)} / ${escHtml(p.max_consecutive_losses)}笔</span></div>
+          <div class="risk-kv"><span class="rk">费损占1R上限</span><span class="rv">≤ ${pct(p.max_fee_to_risk_ratio, 0)}</span></div>
+        </div>
+      `;
+    }
+  }
+
+  container.querySelectorAll("#bt-risk-seg button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      container.querySelectorAll("#bt-risk-seg button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.risk_level = btn.dataset.risk;
+      syncRiskPreview();
+      updateCliPreview();
+    });
+  });
+  syncRiskPreview();
+
   function syncDaysControls() {
     const isRefresh = state.data_mode === "refresh";
     const labelEl = document.getElementById("bt-days-label");
@@ -593,6 +677,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
         compare_strategies: state.compareStrategies,
         exec_tf: state.exec_tf || null,
         ctx_tf: needsCtxTf() ? state.ctx_tf : null,
+        risk_level: state.risk_level,
         data_mode: state.data_mode,
         days: state.days,
         save_db: state.save_db,

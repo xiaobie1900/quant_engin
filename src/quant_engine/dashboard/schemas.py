@@ -14,6 +14,7 @@ SliceModeLiteral = Literal["RECENT_ADAPTIVE", "REGIME_BALANCED", "CUSTOM_SLICE"]
 JobTypeLiteral = Literal["backtest", "evolution", "data_sync", "smoke_test"]
 JobStatusLiteral = Literal["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
 ParamVersionStatusLiteral = Literal["SHADOW", "ACTIVE", "ARCHIVED"]
+RiskLevelLiteral = Literal["conservative", "moderate", "aggressive"]
 
 
 class BacktestJobRequest(BaseModel):
@@ -31,6 +32,7 @@ class BacktestJobRequest(BaseModel):
     days: int | None = Field(default=None, ge=1, le=3650)
     save_db: bool = True
     initial_equity: float = Field(default=10000.0, gt=0, le=10_000_000.0)
+    risk_level: RiskLevelLiteral | None = None
 
     @field_validator("symbols")
     @classmethod
