@@ -83,7 +83,7 @@
 | `--compare` | `str[]` | 空 | 同场 A/B 对比多个策略（支持混合单周期与周期对，如 `--compare pa_v2 pa_v2.1`） |
 | `--exec-tf` | `str` | 空（`pa_v2.1` 自动按币种读取 `strategy_exec_tfs`，旧策略默认 `5m`/`15m`） | 执行周期（`5m` / `15m` / `30m` / `1h`） |
 | `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；纯单周期 `pa_v2.1` 无需传参） |
-| `--days` | `int` | `90` | 冷启动或 `--refresh` 时向前回溯的天数 |
+| `--days` | `int` | 空（缓存默认全量；冷启动/`--refresh` 默认 `90`） | 本地缓存/增量模式下截取最近 N 天数据；冷启动或 `--refresh` 时向前回溯的天数 |
 | `--update` | `flag` | `false` | 增量拉取自缓存最后一根 K 线之后的新数据 |
 | `--refresh` | `flag` | `false` | 强制重新拉取全量 `--days` 天数据并覆盖缓存 |
 | `--no-save-db` | `flag` | `false` | 不将本轮回测记录写入 SQLite（默认每轮自动以独立 `run_id` 落盘供看板复盘） |

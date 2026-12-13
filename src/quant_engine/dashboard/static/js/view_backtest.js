@@ -18,7 +18,7 @@ const state = {
   exec_tf: "",
   ctx_tf: "1h",
   data_mode: "cache",
-  days: 90,
+  days: null,
   save_db: true,
 };
 
@@ -48,8 +48,14 @@ function computeCli() {
   if (needsCtxTf()) {
     parts.push("--ctx-tf", state.ctx_tf);
   }
-  if (state.data_mode === "update") parts.push("--update");
-  else if (state.data_mode === "refresh") parts.push("--refresh", "--days", String(state.days));
+  if (state.data_mode === "update") {
+    parts.push("--update");
+    if (state.days) parts.push("--days", String(state.days));
+  } else if (state.data_mode === "refresh") {
+    parts.push("--refresh", "--days", String(state.days || 90));
+  } else if (state.days) {
+    parts.push("--days", String(state.days));
+  }
   if (!state.save_db) parts.push("--no-save-db");
   return parts.join(" ");
 }
@@ -339,9 +345,20 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
             </select>
           </div>
 
-          <div class="form-group" id="bt-days-group" style="display:none;">
-            <label class="form-label" for="bt-days-input">回溯天数 (--days)</label>
-            <input type="number" id="bt-days-input" min="1" max="365" value="90" />
+          <div class="form-group" id="bt-days-group">
+            <label class="form-label" for="bt-days-input">
+              <span id="bt-days-label">回测时间范围 (--days，留空 = 全部缓存)</span>
+            </label>
+            <input type="number" id="bt-days-input" min="1" max="3650" value="" placeholder="留空使用全部本地缓存，或输入最近 N 天 (如 30)" />
+            <div class="preset-row" id="bt-days-presets">
+              <button type="button" class="btn btn-sm bt-day-preset btn-primary" data-days="">全部缓存</button>
+              <button type="button" class="btn btn-sm bt-day-preset" data-days="7">7天</button>
+              <button type="button" class="btn btn-sm bt-day-preset" data-days="30">30天</button>
+              <button type="button" class="btn btn-sm bt-day-preset" data-days="60">60天</button>
+              <button type="button" class="btn btn-sm bt-day-preset" data-days="90">90天</button>
+              <button type="button" class="btn btn-sm bt-day-preset" data-days="180">180天</button>
+              <button type="button" class="btn btn-sm bt-day-preset" data-days="365">365天</button>
+            </div>
           </div>
 
           <div class="form-group">
@@ -491,16 +508,62 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     updateCliPreview();
   });
 
+  function syncDaysControls() {
+    const isRefresh = state.data_mode === "refresh";
+    const labelEl = document.getElementById("bt-days-label");
+    const inputEl = document.getElementById("bt-days-input");
+    if (isRefresh && !state.days) {
+      state.days = 90;
+    }
+    if (labelEl) {
+      labelEl.textContent = isRefresh
+        ? "全量重拉天数 (--refresh --days)"
+        : state.days
+          ? `回测时间范围：最近 ${state.days} 天 (--days ${state.days})`
+          : "回测时间范围：全部本地缓存 (可输入最近 N 天)";
+    }
+    if (inputEl) {
+      inputEl.value = state.days ? String(state.days) : "";
+      inputEl.placeholder = isRefresh
+        ? "输入重拉回溯天数 (默认 90)"
+        : "留空使用全部本地缓存，或输入最近 N 天 (如 30)";
+    }
+    container.querySelectorAll(".bt-day-preset").forEach((btn) => {
+      const val = btn.dataset.days;
+      const isAllBtn = val === "";
+      btn.disabled = isRefresh && isAllBtn;
+      const active = isAllBtn ? state.days === null : Number(val) === state.days;
+      btn.classList.toggle("btn-primary", active);
+    });
+  }
+
   document.getElementById("bt-data-mode").addEventListener("change", (e) => {
     state.data_mode = e.target.value;
-    document.getElementById("bt-days-group").style.display = state.data_mode === "refresh" ? "flex" : "none";
+    syncDaysControls();
     updateCliPreview();
   });
 
   document.getElementById("bt-days-input").addEventListener("input", (e) => {
-    state.days = Math.max(1, Math.min(365, Number(e.target.value) || 90));
+    const raw = e.target.value.trim();
+    if (!raw) {
+      state.days = state.data_mode === "refresh" ? 90 : null;
+    } else {
+      const parsed = Math.max(1, Math.min(3650, Math.floor(Number(raw)) || 1));
+      state.days = parsed;
+    }
+    syncDaysControls();
     updateCliPreview();
   });
+
+  container.querySelectorAll(".bt-day-preset").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const val = btn.dataset.days;
+      state.days = val === "" ? null : Number(val);
+      syncDaysControls();
+      updateCliPreview();
+    });
+  });
+  syncDaysControls();
 
   document.getElementById("bt-save-db").addEventListener("change", (e) => {
     state.save_db = e.target.checked;

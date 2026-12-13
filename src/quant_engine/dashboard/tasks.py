@@ -58,6 +58,14 @@ def _merge_bars(existing: list[Bar], incoming: list[Bar]) -> list[Bar]:
     return [merged[ts] for ts in sorted(merged)]
 
 
+def _slice_recent_days(bars: list[Bar], days: int) -> list[Bar]:
+    if not bars or days <= 0:
+        return bars
+    cutoff_ms = bars[-1].ts_close - days * 24 * 60 * 60 * 1000
+    sliced = [b for b in bars if b.ts_open >= cutoff_ms]
+    return sliced or bars
+
+
 def _serialize_scenario_stats(stats: ScenarioStats) -> dict[str, Any]:
     return {
         "scenario": stats.scenario,
@@ -118,8 +126,12 @@ def build_backtest_cli(req: BacktestJobRequest) -> str:
         parts.extend(["--ctx-tf", req.ctx_tf])
     if req.data_mode == "update":
         parts.append("--update")
+        if req.days is not None:
+            parts.extend(["--days", str(req.days)])
     elif req.data_mode == "refresh":
-        parts.extend(["--refresh", "--days", str(req.days)])
+        parts.extend(["--refresh", "--days", str(req.days or 90)])
+    elif req.days is not None:
+        parts.extend(["--days", str(req.days)])
     if not req.save_db:
         parts.append("--no-save-db")
     return " ".join(parts)
@@ -524,7 +536,15 @@ class WorkbenchTaskManager:
                 for symbol in req.symbols:
                     if job.cancel_event.is_set():
                         break
-                    bars = self._load_or_fetch_bars(job, symbol, req.data_mode, req.days)
+                    bars = self._load_or_fetch_bars(job, symbol, req.data_mode, req.days or 90)
+                    if req.days is not None and req.data_mode != "refresh":
+                        total_cached = len(bars)
+                        bars = _slice_recent_days(bars, req.days)
+                        self._append_log(
+                            job,
+                            f"[{symbol}] 按最近 {req.days} 天切片: {len(bars)} / {total_cached} 根 5m K 线 "
+                            f"({_fmt_ts_utc(bars[0].ts_open)} -> {_fmt_ts_utc(bars[-1].ts_close)})",
+                        )
                     instrument = instruments[symbol]
                     strat_entries: list[dict[str, Any]] = []
 

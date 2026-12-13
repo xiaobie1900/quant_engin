@@ -91,9 +91,17 @@ def _merge_bars(existing: list[Bar], incoming: list[Bar]) -> list[Bar]:
     return [merged[ts] for ts in sorted(merged)]
 
 
+def _slice_recent_days(bars: list[Bar], days: int) -> list[Bar]:
+    if not bars or days <= 0:
+        return bars
+    cutoff_ms = bars[-1].ts_close - days * 24 * 60 * 60 * 1000
+    sliced = [b for b in bars if b.ts_open >= cutoff_ms]
+    return sliced or bars
+
+
 def _load_or_fetch_bars(
     symbol: str,
-    days: int,
+    days: int | None,
     refresh: bool,
     update: bool,
     fetcher: BinanceHistoryFetcher,
@@ -103,23 +111,39 @@ def _load_or_fetch_bars(
     now_ms = int(time.time() * 1000)
 
     if cached and not refresh and not update:
+        if days is not None:
+            sliced = _slice_recent_days(cached, days)
+            print(
+                f"Using cached {len(sliced)} / {len(cached)} bars (last {days}d): "
+                f"{_fmt_ts(sliced[0].ts_open)} -> {_fmt_ts(sliced[-1].ts_close)}"
+            )
+            return sliced
         print(f"Using cached {len(cached)} bars: {_fmt_ts(cached[0].ts_open)} -> {_fmt_ts(cached[-1].ts_close)}")
         return cached
 
     if cached and update and not refresh:
         start_ms = cached[-1].ts_open + Timeframe.M5.interval_ms
         if start_ms >= now_ms:
+            bars = cached
             print(f"Cache already up-to-date ({len(cached)} bars).")
-            return cached
-        print(f"Incrementally fetching {symbol} 5m klines since {_fmt_ts(start_ms)}...")
-        new_bars = fetcher.fetch_klines(symbol, start_ms, now_ms, Timeframe.M5)
-        bars = _merge_bars(cached, new_bars)
-        pq_store.write_bars(symbol, Timeframe.M5, bars)
-        print(f"Appended {len(new_bars)} bars; total {len(bars)}: {_fmt_ts(bars[0].ts_open)} -> {_fmt_ts(bars[-1].ts_close)}")
+        else:
+            print(f"Incrementally fetching {symbol} 5m klines since {_fmt_ts(start_ms)}...")
+            new_bars = fetcher.fetch_klines(symbol, start_ms, now_ms, Timeframe.M5)
+            bars = _merge_bars(cached, new_bars)
+            pq_store.write_bars(symbol, Timeframe.M5, bars)
+            print(f"Appended {len(new_bars)} bars; total {len(bars)}: {_fmt_ts(bars[0].ts_open)} -> {_fmt_ts(bars[-1].ts_close)}")
+        if days is not None:
+            sliced = _slice_recent_days(bars, days)
+            print(
+                f"Sliced last {days}d: {len(sliced)} / {len(bars)} bars "
+                f"({_fmt_ts(sliced[0].ts_open)} -> {_fmt_ts(sliced[-1].ts_close)})"
+            )
+            return sliced
         return bars
 
-    start_ms = now_ms - days * 24 * 60 * 60 * 1000
-    print(f"Fetching {symbol} 5m klines ({days} days)...")
+    fetch_days = days if days is not None else 90
+    start_ms = now_ms - fetch_days * 24 * 60 * 60 * 1000
+    print(f"Fetching {symbol} 5m klines ({fetch_days} days)...")
     bars = fetcher.fetch_klines(symbol, start_ms, now_ms, Timeframe.M5)
     pq_store.write_bars(symbol, Timeframe.M5, bars)
     print(f"Fetched & cached {len(bars)} bars: {_fmt_ts(bars[0].ts_open)} -> {_fmt_ts(bars[-1].ts_close)}")
@@ -137,7 +161,12 @@ def parse_args() -> argparse.Namespace:
         help="Execution timeframe (5m, 15m, 30m, 1h; omit to use strategy/symbol configured default)",
     )
     parser.add_argument("--ctx-tf", default=None, help="Context timeframe (1h, 4h, 1d; optional for single-TF strategies like pa_v2.1)")
-    parser.add_argument("--days", type=int, default=90, help="Lookback days for --refresh or cold start")
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="Slice recent N days from cache/update, or lookback days for --refresh / cold start (default: all cached / 90 for refresh)",
+    )
     parser.add_argument("--update", action="store_true", help="Incrementally fetch new bars since last cached bar")
     parser.add_argument("--refresh", action="store_true", help="Force full re-fetch of --days history")
     parser.add_argument("--no-save-db", action="store_true", help="Skip persisting backtest runs to SQLite")

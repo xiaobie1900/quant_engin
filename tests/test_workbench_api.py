@@ -427,6 +427,65 @@ def test_pa_v2_1_single_tf_backtest_and_evolution_normalization(tmp_path: Path) 
         assert tf_by_sym == {"BTCUSDT": "15m", "ETHUSDT": "30m"}
 
 
+def test_backtest_local_cache_recent_days_slicing(tmp_path: Path) -> None:
+    # Create 40 days of 5m bars (288 bars/day -> use 10 days = 2880 bars for fast test)
+    bars_10d = _make_bars("BTCUSDT", 288 * 10)
+    pq_dir = tmp_path / "parquet"
+    bt_db = tmp_path / "backtest.db"
+    ParquetBarStore(pq_dir).write_bars("BTCUSDT", Timeframe.M5, bars_10d)
+
+    cfg = AppConfig(
+        storage=StorageConfig(
+            backtest_db_path=bt_db,
+            demo_db_path=tmp_path / "demo.db",
+            mainnet_db_path=tmp_path / "mainnet.db",
+            parquet_dir=pq_dir,
+        )
+    )
+
+    with TestClient(create_app({EnvMode.BACKTEST: bt_db}, app_config=cfg)) as client:
+        # 1. Request recent 3 days from local cache
+        r_3d = client.post(
+            "/api/jobs/backtest",
+            json={
+                "symbols": ["BTCUSDT"],
+                "mode": "single",
+                "strategy": "pa_v2.1",
+                "exec_tf": "15m",
+                "data_mode": "cache",
+                "days": 3,
+                "save_db": False,
+            },
+        )
+        assert r_3d.status_code == 200
+        snap_3d = r_3d.json()
+        assert "--days 3" in snap_3d["cli_command"]
+        done_3d = _wait_job(client, snap_3d["job_id"])
+        assert done_3d["status"] == "SUCCEEDED", done_3d.get("error")
+        bars_used_3d = done_3d["result"]["symbols"][0]["bar_count"]
+        assert 288 * 3 - 2 <= bars_used_3d <= 288 * 3 + 2
+
+        # 2. Request full local cache (days=None)
+        r_all = client.post(
+            "/api/jobs/backtest",
+            json={
+                "symbols": ["BTCUSDT"],
+                "mode": "single",
+                "strategy": "pa_v2.1",
+                "exec_tf": "15m",
+                "data_mode": "cache",
+                "days": None,
+                "save_db": False,
+            },
+        )
+        assert r_all.status_code == 200
+        snap_all = r_all.json()
+        assert "--days" not in snap_all["cli_command"]
+        done_all = _wait_job(client, snap_all["job_id"])
+        assert done_all["status"] == "SUCCEEDED", done_all.get("error")
+        assert done_all["result"]["symbols"][0]["bar_count"] == len(bars_10d)
+
+
 def test_app_config_from_yaml_env_precedence(tmp_path: Path, monkeypatch: Any) -> None:
     yaml_file = tmp_path / "settings.yaml"
     yaml_file.write_text(

@@ -28,7 +28,7 @@ class BacktestJobRequest(BaseModel):
     exec_tf: ExecTimeframeLiteral | None = "15m"
     ctx_tf: CtxTimeframeLiteral | None = "1h"
     data_mode: Literal["cache", "update", "refresh"] = "cache"
-    days: int = Field(default=90, ge=1, le=365)
+    days: int | None = Field(default=None, ge=1, le=3650)
     save_db: bool = True
     initial_equity: float = Field(default=10000.0, gt=0, le=10_000_000.0)
 
@@ -46,6 +46,8 @@ class BacktestJobRequest(BaseModel):
             self.ctx_tf = None
         elif self.mode == "compare" and all(s in SINGLE_TF_STRATEGIES for s in self.compare_strategies):
             self.ctx_tf = None
+        if self.data_mode == "refresh" and self.days is None:
+            self.days = 90
         return self
 
 
