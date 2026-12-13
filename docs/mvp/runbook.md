@@ -40,15 +40,17 @@
   - `max_positions_per_symbol`：单币种最大同时持仓数（默认 `1`）
   - `allow_hedge`：是否允许同币种多空对冲（默认 `false`）
   - `min_stop_loss_pct`：最小止损幅度保护（默认 `0.0025`，即 `0.25%`）
-  - `min_rr_ratio`：距最近反向 1H 关键带的最小盈亏比要求（默认 `1.5`）
+  - `min_rr_ratio`：距最近反向关键位（由策略 `OpposingLevelProvider` 提供，如 `pa_v1_mvp`/`pa_v2` 为 1H 关键带、`pa_v2.1` 为单周期大波段/区间边沿）的最小盈亏比要求（默认 `1.5`）
   - `daily_loss_limit_pct`：单日最大亏损熔断阈值（默认 `0.03`，即 `-3%`）
   - `max_consecutive_losses`：连续亏损熔断笔数（默认 `5`）
   - `max_leverage`：单笔最大名义杠杆（默认 `5`）
   - `max_signal_staleness_ms`：外部信号最大允许延迟毫秒数（默认 `10000`）
   - `max_fee_to_risk_ratio`：预估双边手续费+滑点占 1R 上限（默认 `0.15`，超过则拒单）
-- **`strategy`**：3 层参数继承配置（Global → AssetClassProfile → SymbolOverride → ActiveParamSnapshot）：
-  - `default_strategy_id`：默认策略 ID（`pa_v1_mvp` / `pa_v2`）
-  - `exec_tf` / `ctx_tf`：执行周期与大周期（如 `5m`/`15m` + `1h`/`4h`）
+- **`strategy`**：3 层参数继承与按策略隔离配置（Global → AssetClassProfile → SymbolOverride → ActiveParamSnapshot）：
+  - `default_strategy_id`：默认策略 ID（`pa_v2.1` / `pa_v2` / `pa_v1_mvp`，`settings.example.yaml` 默认 `pa_v2.1`）
+  - `exec_tf` / `ctx_tf`：通用执行周期与大周期背景（如 `15m` + `1h`；`pa_v2.1` 为纯单周期引擎，忽略 `ctx_tf`）
+  - `strategy_exec_tfs`：按 `strategy_id:symbol` 作用域固化的默认执行周期映射（如 `pa_v2.1:BTCUSDT: "15m"`、`pa_v2.1:ETHUSDT: "30m"`），未传 `--exec-tf` 时自动生效且不污染其他策略
+  - `active_snapshots`：按 `strategy_id:symbol` 作用域固化的专属参数快照，包含 `pa_v2.1` 的 9 类 Setup 开关（`enable_h2_l2_ema`、`enable_h1_l1_tight`、`enable_first_ema_gap`、`enable_breakout_pullback`、`enable_failed_breakout`、`enable_tr_fade`、`enable_wedge_reversal`、`enable_double_top_bottom`、`enable_mtr`）、信号 K 与方程参数（`signal_bar_clv_min`、`sl_buffer_atr`、`scalp_target_r`、`swing_target_r`、`partial_close_pct`）及 L6 持仓顾问参数（`be_trigger_r`、`trail_buffer_atr`、`time_stop_bars`、`enable_strong_reversal_exit`、`enable_weak_ft_tighten`）
 - **`symbols`**：配置交易对的 `symbol`、`tick_size`、`step_size`、`min_notional`、`correlation_group`、`asset_class`。
 
 ---
@@ -123,36 +125,6 @@
 
 ---
 
-## 3. 币安合约模拟盘下单测试
-
-### 3.1 下单/查单/撤单冒烟测试（`scripts/smoke_demo_order.py`）
-验证模拟盘 API 鉴权、账户权益查询、挂安全限价单（现价 50% 处 `0.002 BTC`）与撤单是否正常（无命令行参数，读取 `.env` 与 `config/settings.example.yaml`）：
-
-```powershell
-.\.venv\Scripts\python.exe scripts/smoke_demo_order.py
-```
-
-### 3.2 启动模拟盘实时闭环（`scripts/run_live_demo.py`）
-
-```powershell
-# 1. 只连接主网 5m WS 实时流、不发单（无需 API Key）
-.\.venv\Scripts\python.exe scripts/run_live_demo.py --dry-run
-
-# 2. 使用 PA_V2 在 15m+1h 周期上连接模拟盘下单 + 自动对账 + SQLite 落盘
-.\.venv\Scripts\python.exe scripts/run_live_demo.py --strategy pa_v2 --exec-tf 15m --ctx-tf 1h
-```
-
-| 参数 | 类型 | 默认值 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
-| `--dry-run` | `flag` | `false` | 仅监听行情并输出信号/风控日志，不向交易所下单或撤单 |
-| `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数 |
-| `--strategy` | `str` | `pa_v1_mvp` | 实时引擎使用的策略 ID（`pa_v1_mvp` / `pa_v2` / `pa_v2.1`） |
-| `--exec-tf` | `str` | 空（`pa_v2.1` 自动按币种读取 `strategy_exec_tfs`，旧策略默认 `5m`/`15m`） | 执行周期（`5m` / `15m` / `30m` / `1h`） |
-| `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；`pa_v2.1` 无需传参） |
-
----
-
 ## 2.4 跨分支基准对比报告（`scripts/compare_branches.py`）
 
 使用同一套指标计算器（含确定性 Bootstrap 95% 置信区间与专业术语速查表）对比 `master.db` 与 `branch.db`：
@@ -175,13 +147,46 @@
 
 ---
 
+## 3. 币安合约模拟盘下单测试
+
+### 3.1 下单/查单/撤单冒烟测试（`scripts/smoke_demo_order.py`）
+验证模拟盘 API 鉴权、账户权益查询、挂安全限价单（现价 50% 处 `0.002 BTC`）与撤单是否正常（无命令行参数，读取 `.env` 与 `config/settings.example.yaml`）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts/smoke_demo_order.py
+```
+
+### 3.2 启动模拟盘实时闭环（`scripts/run_live_demo.py`）
+
+```powershell
+# 1. 只连接主网 5m WS 实时流、不发单（无需 API Key）
+.\.venv\Scripts\python.exe scripts/run_live_demo.py --dry-run
+
+# 2. 使用 PA_V2 在 15m+1h 周期上连接模拟盘下单 + 自动对账 + SQLite 落盘
+.\.venv\Scripts\python.exe scripts/run_live_demo.py --strategy pa_v2 --exec-tf 15m --ctx-tf 1h
+
+# 3. 使用 PA_V2.1 纯单周期在 15m 上启动模拟盘实时闭环（无需 --ctx-tf）
+.\.venv\Scripts\python.exe scripts/run_live_demo.py --strategy pa_v2.1 --exec-tf 15m
+```
+
+| 参数 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
+| `--dry-run` | `flag` | `false` | 仅监听行情并输出信号/风控日志，不向交易所下单或撤单 |
+| `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数 |
+| `--strategy` | `str` | `pa_v1_mvp` | 实时引擎使用的策略 ID（`pa_v1_mvp` / `pa_v2` / `pa_v2.1`） |
+| `--exec-tf` | `str` | 空（`pa_v2.1` 自动按币种读取 `strategy_exec_tfs`，旧策略默认 `5m`/`15m`） | 执行周期（`5m` / `15m` / `30m` / `1h`） |
+| `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；`pa_v2.1` 无需传参） |
+
+---
+
 ## 4. 启动本地量化工作台 Quant Engine Studio（`scripts/run_dashboard.py`）
 
 启动本地 Web 工作台（`FastAPI + TradingView lightweight-charts + 零构建原生 ES Modules`），支持 **Obsidian Pro 深色 / Crisp Studio 浅色 / 跟随系统** 双主题实时换肤，并将核心量化与运维工作流一站式集成至 4 大视图：
 
-- **📈 图表复盘（Chart & Audit）**：按回测 / 模拟盘 / 实盘及独立 `run_id` 隔离复盘，支持可拖拽分栏、图表全屏、1H KeyZones 价格带、结构化中文决策检查器与可排序搜索审计表。
-- **🧪 回测实验台（Backtest Lab）**：可视化配置单策略回测或同场 A/B 对比（`--compare`），实时预览/复制等效 CLI 命令，异步执行并展示 IS/OOS 双栏报告、场景与 `close_reason` 归因、风控拒单分布，支持一键跳入图表深度复盘。
-- **🧬 自动演进（Evolution Studio）**：可视化触发 Stage 1 消融 + Stage 2 Optuna TPE Rolling WFO + 4 道防过拟合闸门体检，并支持网页端对 `param_versions` 执行一键「批准晋升为 ACTIVE」或「归档」。
+- **📈 图表复盘（Chart & Audit）**：按回测 / 模拟盘 / 实盘及独立 `run_id` 隔离复盘，支持可拖拽分栏、图表全屏、1H KeyZones 价格带（`pa_v2.1` 展示单周期 EMA20、TR 区间上下沿、Always-In 方向与 5 态 `BrooksCycle` 色带）、结构化中文决策检查器与可排序搜索审计表。
+- **🧪 回测实验台（Backtest Lab）**：可视化配置单策略回测或同场 A/B 对比（`--compare`），选择 `pa_v2.1` 时自动隐藏大周期选项，实时预览/复制等效 CLI 命令，异步执行并展示 IS/OOS 双栏报告、场景与 `close_reason` 归因、风控拒单分布，支持一键跳入图表深度复盘。
+- **🧬 自动演进（Evolution Studio）**：可视化触发 Stage 1 消融（支持 `pa_v2.1` 单周期池 `5m/15m/30m/1h`）+ Stage 2 Optuna TPE Rolling WFO + 4 道防过拟合闸门体检，并支持网页端对 `param_versions` 执行一键「批准晋升为 ACTIVE」或「归档」。
 - **⚡ 模拟盘与运维（Live & Ops Center）**：2×2 运维矩阵，涵盖本地 Parquet 缓存增量同步/重拉、模拟盘 API 5 步冒烟测试、模拟盘实时引擎（含 `--dry-run` 与多策略/周期选择）网页启停及 SSE 实时日志流，以及严格脱敏的环境与 6 道风控参数只读检视面板。
 
 ```powershell
