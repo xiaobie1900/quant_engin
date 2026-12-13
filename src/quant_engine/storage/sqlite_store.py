@@ -73,7 +73,8 @@ class SQLiteStore:
                 started_at INTEGER NOT NULL,
                 finished_at INTEGER,
                 params_json TEXT NOT NULL DEFAULT '{}',
-                summary_json TEXT NOT NULL DEFAULT '{}'
+                summary_json TEXT NOT NULL DEFAULT '{}',
+                created_at INTEGER
             );
 
             CREATE TABLE IF NOT EXISTS bars_snapshot (
@@ -231,6 +232,9 @@ class SQLiteStore:
     def _ensure_phase2_columns(self) -> None:
         """Add Phase 2 rationale/version columns to pre-existing SQLite tables losslessly."""
         migrations: dict[str, list[tuple[str, str]]] = {
+            "runs": [
+                ("created_at", "INTEGER"),
+            ],
             "signals": [
                 ("strategy_id", "TEXT NOT NULL DEFAULT 'pa_v1_mvp'"),
                 ("strategy_version", "TEXT NOT NULL DEFAULT '1.0'"),
@@ -345,8 +349,8 @@ class SQLiteStore:
         self._conn.execute(
             """
             INSERT OR REPLACE INTO runs
-            (run_id, env_mode, name, symbol, started_at, finished_at, params_json, summary_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            (run_id, env_mode, name, symbol, started_at, finished_at, params_json, summary_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run.run_id,
@@ -357,6 +361,7 @@ class SQLiteStore:
                 run.finished_at,
                 run.params_json,
                 run.summary_json,
+                run.created_at,
             ),
         )
         self._conn.commit()
@@ -374,6 +379,7 @@ class SQLiteStore:
             finished_at=int(row["finished_at"]) if row["finished_at"] is not None else None,
             params_json=row["params_json"],
             summary_json=row["summary_json"],
+            created_at=int(row["created_at"]) if row["created_at"] is not None else None,
         )
 
     def list_runs(
@@ -389,7 +395,7 @@ class SQLiteStore:
             params.append(symbol)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self._conn.execute(
-            f"SELECT * FROM runs {where_sql} ORDER BY started_at DESC, rowid DESC", params
+            f"SELECT * FROM runs {where_sql} ORDER BY COALESCE(created_at, started_at) DESC, rowid DESC", params
         ).fetchall()
         return [
             RunRecord(
@@ -401,6 +407,7 @@ class SQLiteStore:
                 finished_at=int(row["finished_at"]) if row["finished_at"] is not None else None,
                 params_json=row["params_json"],
                 summary_json=row["summary_json"],
+                created_at=int(row["created_at"]) if row["created_at"] is not None else None,
             )
             for row in rows
         ]

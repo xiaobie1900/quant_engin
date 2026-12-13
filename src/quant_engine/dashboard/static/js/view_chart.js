@@ -18,6 +18,8 @@ let currentRunId = "";
 let currentTf = "5m";
 let currentDetail = null;
 let currentExperiments = [];
+let currentRuns = [];
+let currentRunSort = "created_at";
 let currentTab = "trades";
 let searchQuery = "";
 let lastSelectedSnapshot = null;
@@ -699,10 +701,31 @@ async function loadExperiments() {
 export async function refreshChartView(preferredRunId = null, preferredSymbol = null) {
   await loadExperiments();
   const qs = currentEnv ? `?env_mode=${encodeURIComponent(currentEnv)}` : "";
-  const runs = await apiGet(`/api/runs${qs}`);
+  currentRuns = await apiGet(`/api/runs${qs}`);
+  renderRunSelector(preferredRunId, preferredSymbol);
+}
+
+function getSortedRuns(runs) {
+  const list = [...runs];
+  if (currentRunSort === "started_at") {
+    list.sort((a, b) => (b.started_at || 0) - (a.started_at || 0));
+  } else {
+    list.sort((a, b) => {
+      const diff = (b.created_at || b.started_at || 0) - (a.created_at || a.started_at || 0);
+      if (diff !== 0) return diff;
+      const aOos = a.params?.split_role === "OOS" ? 1 : 0;
+      const bOos = b.params?.split_role === "OOS" ? 1 : 0;
+      return bOos - aOos;
+    });
+  }
+  return list;
+}
+
+async function renderRunSelector(preferredRunId = null, preferredSymbol = null) {
   const sel = document.getElementById("run-select");
   if (!sel) return;
 
+  const runs = getSortedRuns(currentRuns);
   if (!runs.length) {
     sel.innerHTML = `<option value="">暂无运行记录 (先在回测实验台或模拟盘运行)</option>`;
     currentDetail = null;
@@ -847,6 +870,11 @@ export function initChartView() {
   document.getElementById("run-select")?.addEventListener("change", (e) => {
     currentRunId = e.target.value;
     loadRunDetail(currentRunId);
+  });
+
+  document.getElementById("run-sort-select")?.addEventListener("change", (e) => {
+    currentRunSort = e.target.value || "created_at";
+    renderRunSelector(currentRunId);
   });
 
   document.getElementById("symbol-select")?.addEventListener("change", (e) => {

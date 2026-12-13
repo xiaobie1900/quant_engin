@@ -106,13 +106,15 @@ class LiveTradingEngine:
         self._last_bar_open: dict[str, int] = {}
 
         if self._store is not None:
+            started_ms = int(time.time() * 1000)
             self._store.upsert_run(
                 RunRecord(
                     run_id=self.run_id,
                     env_mode=self._env_mode,
                     name=self._run_name,
                     symbol=",".join(self._instruments.keys()),
-                    started_at=int(time.time() * 1000),
+                    started_at=started_ms,
+                    created_at=started_ms,
                     params_json=json.dumps(
                         {
                             "strategy_id": strategy_id,

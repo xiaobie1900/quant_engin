@@ -1,6 +1,7 @@
 """Event-driven multi-strategy, multi-timeframe backtest runner with close_reason attribution."""
 
 import json
+import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -162,6 +163,9 @@ class BacktestRunner:
         bars_5m: list[Bar],
         run_id: str | None = None,
         run_name: str | None = None,
+        created_at: int | None = None,
+        batch_tag: str | None = None,
+        split_role: str | None = None,
     ) -> BacktestReport:
         engine = self._build_engine()
         tf_label = engine.timeframe_label
@@ -171,6 +175,7 @@ class BacktestRunner:
         )
         started_at = bars_5m[0].ts_open if bars_5m else 0
         finished_at = bars_5m[-1].ts_close if bars_5m else 0
+        executed_at = created_at if created_at is not None else int(time.time() * 1000)
         base_tf = bars_5m[0].timeframe if bars_5m else Timeframe.M5
 
         required_tfs = engine.required_timeframes()
@@ -206,6 +211,10 @@ class BacktestRunner:
         }
         if self._scenarios is not None:
             params_meta["scenarios"] = [s.name for s in self._scenarios]
+        if batch_tag:
+            params_meta["batch_tag"] = batch_tag
+        if split_role:
+            params_meta["split_role"] = split_role
 
         if self._store is not None:
             self._store.upsert_run(
@@ -217,6 +226,7 @@ class BacktestRunner:
                     started_at=started_at,
                     finished_at=finished_at,
                     params_json=json.dumps(params_meta, ensure_ascii=False, default=str),
+                    created_at=executed_at,
                 )
             )
             self._store.save_bars_bulk(bars_5m, run_id=effective_run_id)
@@ -409,6 +419,7 @@ class BacktestRunner:
                     started_at=started_at,
                     finished_at=finished_at,
                     params_json=json.dumps(params_meta, ensure_ascii=False, default=str),
+                    created_at=executed_at,
                     summary_json=json.dumps(
                         {
                             "strategy_id": engine.strategy_id,
@@ -443,17 +454,24 @@ class BacktestRunner:
     ) -> tuple[BacktestReport, BacktestReport]:
         split_idx = int(len(bars_5m) * in_sample_ratio)
         tag = run_tag or uuid4().hex[:6]
+        batch_ts = int(time.time() * 1000)
         probe_engine = self._build_engine()
         tf_label = probe_engine.timeframe_label
         is_report = self.run(
             bars_5m[:split_idx],
             run_id=f"bt_{self._strategy_id}_{self._instrument.symbol}_is_{tag}",
             run_name=f"回测 {self._strategy_id} {self._instrument.symbol} [{tf_label} IS 70%] #{tag}",
+            created_at=batch_ts,
+            batch_tag=tag,
+            split_role="IS",
         )
         oos_report = self.run(
             bars_5m[split_idx:],
             run_id=f"bt_{self._strategy_id}_{self._instrument.symbol}_oos_{tag}",
             run_name=f"回测 {self._strategy_id} {self._instrument.symbol} [{tf_label} OOS 30%] #{tag}",
+            created_at=batch_ts,
+            batch_tag=tag,
+            split_role="OOS",
         )
         return is_report, oos_report
 

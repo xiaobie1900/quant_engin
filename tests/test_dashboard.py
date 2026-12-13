@@ -362,3 +362,68 @@ def test_dashboard_computes_order_notional_usdt(tmp_path: Path) -> None:
     assert orders["ord_stop"]["notional_usdt"] == "2850.00"
     assert orders["ord_mkt"]["notional_usdt"] == "2500.00"
     assert orders["ord_mkt"]["ref_price"] == "2000"
+
+
+def test_dashboard_sorts_runs_by_execution_time_and_pairs_is_oos(tmp_path: Path) -> None:
+    import json
+
+    from quant_engine.domain.models import RunRecord
+
+    bt_db = tmp_path / "backtest.db"
+    store = SQLiteStore(bt_db)
+
+    # Older execution on newer bar range (2026-06)
+    store.upsert_run(
+        RunRecord(
+            run_id="bt_old_exec_new_bars",
+            env_mode=EnvMode.BACKTEST,
+            name="较早运行的2026行情回测",
+            symbol="BTCUSDT",
+            started_at=1780000000000,
+            created_at=1700000001000,
+        )
+    )
+    # Newer execution IS/OOS batch on older bar range (2025-12)
+    store.upsert_run(
+        RunRecord(
+            run_id="bt_new_batch_is",
+            env_mode=EnvMode.BACKTEST,
+            name="最新批次 [IS 70%]",
+            symbol="BTCUSDT",
+            started_at=1765000000000,
+            created_at=1700000005000,
+            params_json=json.dumps({"batch_tag": "b2", "split_role": "IS"}),
+        )
+    )
+    store.upsert_run(
+        RunRecord(
+            run_id="bt_new_batch_oos",
+            env_mode=EnvMode.BACKTEST,
+            name="最新批次 [OOS 30%]",
+            symbol="BTCUSDT",
+            started_at=1770000000000,
+            created_at=1700000005000,
+            params_json=json.dumps({"batch_tag": "b2", "split_role": "OOS"}),
+        )
+    )
+    # Legacy run with created_at=None -> falls back to started_at
+    store.upsert_run(
+        RunRecord(
+            run_id="bt_legacy_no_created_at",
+            env_mode=EnvMode.BACKTEST,
+            name="历史旧记录",
+            symbol="BTCUSDT",
+            started_at=1690000000000,
+            created_at=None,
+        )
+    )
+    store.close()
+
+    client = TestClient(create_app({EnvMode.BACKTEST: bt_db}))
+    runs = client.get("/api/runs").json()
+    assert [r["run_id"] for r in runs] == [
+        "bt_new_batch_oos",
+        "bt_new_batch_is",
+        "bt_old_exec_new_bars",
+        "bt_legacy_no_created_at",
+    ]

@@ -409,6 +409,7 @@ class RunRecord:
     finished_at: int | None = None
     params_json: str = "{}"
     summary_json: str = "{}"
+    created_at: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

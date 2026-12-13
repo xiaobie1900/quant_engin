@@ -178,6 +178,7 @@ def create_app(
                 order_count = store.count_rows("orders", run_id=r.run_id)
                 symbols = store.list_run_symbols(r.run_id)
 
+                params_dict = json.loads(r.params_json or "{}")
                 payload.append(
                     {
                         "run_id": r.run_id,
@@ -187,7 +188,8 @@ def create_app(
                         "symbols": symbols,
                         "started_at": r.started_at,
                         "finished_at": r.finished_at,
-                        "params": json.loads(r.params_json or "{}"),
+                        "created_at": r.created_at if r.created_at is not None else r.started_at,
+                        "params": params_dict,
                         "summary": json.loads(r.summary_json or "{}"),
                         "trade_count": trade_count,
                         "signal_count": signal_count,
@@ -196,7 +198,13 @@ def create_app(
                         "win_rate": round(win_rate, 1),
                     }
                 )
-        payload.sort(key=lambda item: item["started_at"], reverse=True)
+        payload.sort(
+            key=lambda item: (
+                item["created_at"],
+                1 if item["params"].get("split_role") == "OOS" else 0,
+            ),
+            reverse=True,
+        )
         return payload
 
     @app.get("/api/runs/{run_id}/detail")
