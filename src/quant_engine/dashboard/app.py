@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -79,6 +79,14 @@ def create_app(
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.middleware("http")
+    async def disable_static_dev_cache(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        path = request.url.path
+        if path == "/" or path.startswith("/static/js/") or path.startswith("/static/css/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     @app.get("/")
     def index() -> FileResponse:
@@ -343,6 +351,9 @@ def create_app(
         proxy_mode, effective_proxy = cfg.proxy.effective_proxy_info()
         return {
             "app_name": "Quant Engine Studio",
+            "default_strategy": cfg.strategy.default_strategy_id,
+            "single_tf_strategies": ["pa_v2.1"],
+            "strategy_exec_tfs": {k: v.value for k, v in cfg.strategy.strategy_exec_tfs.items()},
             "strategies": default_strategy_registry.list_strategies(),
             "symbols": [
                 {

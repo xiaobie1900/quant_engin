@@ -348,6 +348,83 @@ def test_studio_static_assets_and_html_shell(tmp_path: Path) -> None:
         for path in expected_assets:
             r = client.get(path)
             assert r.status_code == 200, f"Static asset missing: {path}"
+            if path.startswith("/static/js/") or path.startswith("/static/css/"):
+                assert r.headers.get("cache-control") == "no-cache"
+
+
+def test_pa_v2_1_single_tf_backtest_and_evolution_normalization(tmp_path: Path) -> None:
+    from quant_engine.dashboard.schemas import BacktestJobRequest, EvolutionJobRequest
+    from quant_engine.dashboard.tasks import build_backtest_cli, build_evolution_cli
+
+    # 1. BacktestJobRequest strips ctx_tf for pa_v2.1 and omits --ctx-tf / --exec-tf when default
+    bt_req = BacktestJobRequest(
+        symbols=["BTCUSDT", "ETHUSDT"],
+        mode="single",
+        strategy="pa_v2.1",
+        exec_tf=None,
+        ctx_tf="1h",
+    )
+    assert bt_req.ctx_tf is None
+    bt_cli = build_backtest_cli(bt_req)
+    assert "--ctx-tf" not in bt_cli
+    assert "--exec-tf" not in bt_cli
+    assert "--strategy pa_v2.1" in bt_cli
+
+    # 2. EvolutionJobRequest strips +ctx suffix for pa_v2.1
+    evo_req = EvolutionJobRequest(
+        symbols=["BTCUSDT"],
+        strategy="pa_v2.1",
+        tf_pairs=["5m+1h", "15m+1h", "15m+4h", "30m"],
+    )
+    assert evo_req.tf_pairs == ["5m", "15m", "30m"]
+    evo_cli = build_evolution_cli(evo_req)
+    assert "--strategy pa_v2.1" in evo_cli
+    assert "+1h" not in evo_cli
+    assert "--tf-pairs 5m 15m 30m" in evo_cli
+
+    # 3. End-to-end pa_v2.1 single-TF backtest resolves per-symbol default exec_tf (BTC 15m, ETH 30m)
+    pq_dir = tmp_path / "parquet"
+    bt_db = tmp_path / "backtest.db"
+    ParquetBarStore(pq_dir).write_bars("BTCUSDT", Timeframe.M5, _make_bars("BTCUSDT", 80))
+    ParquetBarStore(pq_dir).write_bars("ETHUSDT", Timeframe.M5, _make_bars("ETHUSDT", 80))
+    cfg = AppConfig(
+        storage=StorageConfig(
+            backtest_db_path=bt_db,
+            demo_db_path=tmp_path / "demo.db",
+            mainnet_db_path=tmp_path / "mainnet.db",
+            parquet_dir=pq_dir,
+        )
+    )
+    with TestClient(create_app({EnvMode.BACKTEST: bt_db}, app_config=cfg)) as client:
+        meta = client.get("/api/workbench/meta").json()
+        assert meta["default_strategy"] == cfg.strategy.default_strategy_id
+        assert "pa_v2.1" in meta["single_tf_strategies"]
+        assert meta["strategy_exec_tfs"]["pa_v2.1:BTCUSDT"] == "15m"
+        assert meta["strategy_exec_tfs"]["pa_v2.1:ETHUSDT"] == "30m"
+
+        resp = client.post(
+            "/api/jobs/backtest",
+            json={
+                "symbols": ["BTCUSDT", "ETHUSDT"],
+                "mode": "single",
+                "strategy": "pa_v2.1",
+                "exec_tf": None,
+                "ctx_tf": "1h",
+                "data_mode": "cache",
+                "save_db": False,
+            },
+        )
+        assert resp.status_code == 200
+        snap = resp.json()
+        assert snap["params"]["ctx_tf"] is None
+        assert "--ctx-tf" not in snap["cli_command"]
+        done = _wait_job(client, snap["job_id"])
+        assert done["status"] == "SUCCEEDED", done.get("error")
+        tf_by_sym = {
+            item["symbol"]: item["strategies"][0]["timeframe_pair"]
+            for item in done["result"]["symbols"]
+        }
+        assert tf_by_sym == {"BTCUSDT": "15m", "ETHUSDT": "30m"}
 
 
 def test_app_config_from_yaml_env_precedence(tmp_path: Path, monkeypatch: Any) -> None:

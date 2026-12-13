@@ -2,13 +2,14 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from quant_engine.domain.enums import Timeframe
 
 ExecTimeframeLiteral = Literal["5m", "15m", "30m", "1h"]
 CtxTimeframeLiteral = Literal["1h", "4h", "1d"]
 StrategyIdLiteral = Literal["pa_v1_mvp", "pa_v2", "pa_v2.1"]
+SINGLE_TF_STRATEGIES = frozenset({"pa_v2.1"})
 SliceModeLiteral = Literal["RECENT_ADAPTIVE", "REGIME_BALANCED", "CUSTOM_SLICE"]
 JobTypeLiteral = Literal["backtest", "evolution", "data_sync", "smoke_test"]
 JobStatusLiteral = Literal["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
@@ -24,7 +25,7 @@ class BacktestJobRequest(BaseModel):
     compare_strategies: list[StrategyIdLiteral] = Field(
         default_factory=lambda: ["pa_v1_mvp", "pa_v2"], min_length=2, max_length=4
     )
-    exec_tf: ExecTimeframeLiteral = "15m"
+    exec_tf: ExecTimeframeLiteral | None = "15m"
     ctx_tf: CtxTimeframeLiteral | None = "1h"
     data_mode: Literal["cache", "update", "refresh"] = "cache"
     days: int = Field(default=90, ge=1, le=365)
@@ -38,6 +39,14 @@ class BacktestJobRequest(BaseModel):
         if not cleaned:
             raise ValueError("At least one symbol is required")
         return cleaned
+
+    @model_validator(mode="after")
+    def _normalize_single_tf(self) -> "BacktestJobRequest":
+        if self.mode == "single" and self.strategy in SINGLE_TF_STRATEGIES:
+            self.ctx_tf = None
+        elif self.mode == "compare" and all(s in SINGLE_TF_STRATEGIES for s in self.compare_strategies):
+            self.ctx_tf = None
+        return self
 
 
 class EvolutionJobRequest(BaseModel):
@@ -89,6 +98,17 @@ class EvolutionJobRequest(BaseModel):
             raise ValueError("At least one timeframe is required")
         return valid
 
+    @model_validator(mode="after")
+    def _normalize_single_tf_pairs(self) -> "EvolutionJobRequest":
+        if self.strategy in SINGLE_TF_STRATEGIES:
+            normalized: list[str] = []
+            for item in self.tf_pairs:
+                exec_only = item.split("+")[0].strip()
+                if exec_only not in normalized:
+                    normalized.append(exec_only)
+            self.tf_pairs = normalized
+        return self
+
 
 class DataSyncRequest(BaseModel):
     """Validated parameters for local Parquet historical kline synchronization."""
@@ -128,6 +148,12 @@ class LiveDaemonStartRequest(BaseModel):
     strategy: StrategyIdLiteral = "pa_v1_mvp"
     exec_tf: ExecTimeframeLiteral = "5m"
     ctx_tf: CtxTimeframeLiteral | None = "1h"
+
+    @model_validator(mode="after")
+    def _normalize_single_tf(self) -> "LiveDaemonStartRequest":
+        if self.strategy in SINGLE_TF_STRATEGIES:
+            self.ctx_tf = None
+        return self
 
 
 class ParamVersionStatusRequest(BaseModel):

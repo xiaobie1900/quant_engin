@@ -107,8 +107,14 @@ def build_backtest_cli(req: BacktestJobRequest) -> str:
         parts.extend(["--compare", *req.compare_strategies])
     else:
         parts.extend(["--strategy", req.strategy])
-    parts.extend(["--exec-tf", req.exec_tf])
-    if req.ctx_tf and (req.mode == "compare" or req.strategy != "pa_v2.1"):
+    if req.exec_tf:
+        parts.extend(["--exec-tf", req.exec_tf])
+    needs_ctx = (
+        any(s != "pa_v2.1" for s in req.compare_strategies)
+        if req.mode == "compare"
+        else req.strategy != "pa_v2.1"
+    )
+    if req.ctx_tf and needs_ctx:
         parts.extend(["--ctx-tf", req.ctx_tf])
     if req.data_mode == "update":
         parts.append("--update")
@@ -488,7 +494,11 @@ class WorkbenchTaskManager:
     def submit_backtest(self, req: BacktestJobRequest) -> JobSnapshot:
         self._validate_symbols(req.symbols)
         cli = build_backtest_cli(req)
-        tf_desc = req.exec_tf if req.strategy == "pa_v2.1" else f"{req.exec_tf}+{req.ctx_tf or '1h'}"
+        tf_desc = (
+            (req.exec_tf or "配置默认")
+            if req.strategy == "pa_v2.1"
+            else f"{req.exec_tf or '配置默认'}+{req.ctx_tf or '1h'}"
+        )
         label = (
             f"A/B 对比 ({' vs '.join(req.compare_strategies)})"
             if req.mode == "compare"
@@ -500,7 +510,7 @@ class WorkbenchTaskManager:
             instruments = self._cfg.instrument_map()
             initial_equity = Decimal(str(req.initial_equity))
             run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
-            exec_tf = Timeframe(req.exec_tf)
+            explicit_exec_tf = Timeframe(req.exec_tf) if req.exec_tf else None
             ctx_tf = Timeframe(req.ctx_tf) if req.ctx_tf else None
             strategy_list = list(req.compare_strategies) if req.mode == "compare" else [req.strategy]
             total_steps = max(1, len(req.symbols) * len(strategy_list))
@@ -522,9 +532,12 @@ class WorkbenchTaskManager:
                         if job.cancel_event.is_set():
                             break
                         is_single_tf = strat_id == "pa_v2.1"
-                        strat_exec_tf = (
-                            Timeframe.M5 if strat_id == "pa_v1_mvp" and req.mode == "compare" else exec_tf
-                        )
+                        if strat_id == "pa_v1_mvp" and (req.mode == "compare" or explicit_exec_tf is None):
+                            strat_exec_tf = Timeframe.M5
+                        else:
+                            strat_exec_tf = self._cfg.strategy.resolve_exec_tf(
+                                strat_id, symbol, explicit_exec_tf
+                            )
                         strat_ctx_tf: Timeframe | None = (
                             None
                             if is_single_tf

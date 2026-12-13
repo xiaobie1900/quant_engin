@@ -5,14 +5,15 @@
 
 import { apiGet, apiPost, copyText, escHtml, fmtTs, setActiveCli, showToast, trackJob } from "./jobs.js";
 
+let appMeta = null;
 let jumpToChartFn = null;
 
 const state = {
   symbols: ["BTCUSDT"],
-  strategy: "pa_v2",
+  strategy: "pa_v2.1",
   slice_mode: "RECENT_ADAPTIVE",
   days: 90,
-  tf_pairs: ["5m+1h", "15m+1h", "15m+4h"],
+  tf_pairs: ["5m", "15m", "30m", "1h"],
   n_trials: 20,
   n_folds: 3,
   top_k: 2,
@@ -20,6 +21,11 @@ const state = {
   min_oos_trades: 25,
   save_db: true,
 };
+
+function isSingleTfStrategy(stratId) {
+  const singleList = appMeta?.single_tf_strategies || ["pa_v2.1"];
+  return singleList.includes(stratId);
+}
 
 function computeCli() {
   const parts = [
@@ -144,10 +150,16 @@ function renderEvolutionResult(result) {
       })
       .join("");
 
+    const tfColLabel = isSingleTfStrategy(block.strategy_id) ? "执行周期" : "周期对";
+    const barsBadge =
+      block.curated_bars_count && block.total_cached_bars
+        ? `<span class="badge BACKTEST">切片 ${block.curated_bars_count} / ${block.total_cached_bars} 根</span>`
+        : "";
+
     html += `
       <div class="card">
         <div class="card-header">
-          <div class="card-title">📊 ${escHtml(block.symbol)} 市场背景切片分布 (${escHtml(block.slice_mode)})</div>
+          <div class="card-title">📊 ${escHtml(block.symbol)} 市场背景切片分布 (${escHtml(block.slice_mode)}) ${barsBadge}</div>
         </div>
         <div class="card-body">
           <div class="dist-bar">${regBar}</div>
@@ -162,7 +174,7 @@ function renderEvolutionResult(result) {
         <div class="card-body" style="padding:0;">
           <div class="table-wrap" style="max-height:240px;">
             <table>
-              <thead><tr><th>排名</th><th>周期对</th><th>消融预设</th><th>笔数</th><th>胜率</th><th>Exp(R)</th><th>MaxDD</th><th>净盈亏</th></tr></thead>
+              <thead><tr><th>排名</th><th>${tfColLabel}</th><th>消融预设</th><th>笔数</th><th>胜率</th><th>Exp(R)</th><th>MaxDD</th><th>净盈亏</th></tr></thead>
               <tbody>${ablationRows || '<tr><td colspan="8" class="muted">无消融结果</td></tr>'}</tbody>
             </table>
           </div>
@@ -255,9 +267,17 @@ export async function refreshParamVersions() {
 }
 
 export function initEvolutionView(meta, { onJumpToChart } = {}) {
+  appMeta = meta;
   jumpToChartFn = onJumpToChart;
   const container = document.getElementById("view-evolution");
   if (!container) return;
+
+  const strategies = meta?.strategies || ["pa_v1_mvp", "pa_v2", "pa_v2.1"];
+  if (meta?.default_strategy && strategies.includes(meta.default_strategy)) {
+    state.strategy = meta.default_strategy;
+  } else if (strategies.includes("pa_v2.1")) {
+    state.strategy = "pa_v2.1";
+  }
 
   const configuredSymbols = (meta?.symbols || []).map((s) => s.symbol);
   if (configuredSymbols.length) {
@@ -288,9 +308,12 @@ export function initEvolutionView(meta, { onJumpToChart } = {}) {
             <div class="form-group">
               <label class="form-label" for="evo-strategy">目标策略</label>
               <select id="evo-strategy">
-                <option value="pa_v2.1">pa_v2.1 (纯单周期)</option>
-                <option value="pa_v2" selected>pa_v2</option>
-                <option value="pa_v1_mvp">pa_v1_mvp</option>
+                ${strategies
+                  .map(
+                    (s) =>
+                      `<option value="${escHtml(s)}" ${s === state.strategy ? "selected" : ""}>${escHtml(s)}${isSingleTfStrategy(s) ? " (纯单周期)" : ""}</option>`
+                  )
+                  .join("")}
               </select>
             </div>
             <div class="form-group">
@@ -304,15 +327,8 @@ export function initEvolutionView(meta, { onJumpToChart } = {}) {
           </div>
 
           <div class="form-group">
-            <span class="form-label">Stage 1 消融周期池</span>
-            <div class="chip-group" id="evo-tf-pool-group">
-              ${["5m+1h", "15m+1h", "15m+4h", "30m+4h"]
-                .map(
-                  (p) =>
-                    `<label class="check-chip"><input type="checkbox" class="evo-tf-chk" value="${p}" ${state.tf_pairs.includes(p) ? "checked" : ""} /> ${p}</label>`
-                )
-                .join("")}
-            </div>
+            <span class="form-label" id="evo-tf-pool-label">Stage 1 消融周期池</span>
+            <div class="chip-group" id="evo-tf-pool-group"></div>
           </div>
 
           <div class="form-row-2">
@@ -397,10 +413,16 @@ export function initEvolutionView(meta, { onJumpToChart } = {}) {
   });
   function renderTfPoolChips() {
     const group = document.getElementById("evo-tf-pool-group");
+    const label = document.getElementById("evo-tf-pool-label");
     if (!group) return;
-    const isV21 = state.strategy === "pa_v2.1";
-    const options = isV21 ? ["5m", "15m", "30m", "1h"] : ["5m+1h", "15m+1h", "15m+4h", "30m+4h"];
-    state.tf_pairs = isV21 ? ["5m", "15m", "30m", "1h"] : ["5m+1h", "15m+1h", "15m+4h"];
+    const isSingle = isSingleTfStrategy(state.strategy);
+    if (label) {
+      label.textContent = isSingle
+        ? "Stage 1 单周期消融池 (纯单周期，无大周期)"
+        : "Stage 1 周期对消融池 (exec_tf+ctx_tf)";
+    }
+    const options = isSingle ? ["5m", "15m", "30m", "1h"] : ["5m+1h", "15m+1h", "15m+4h", "30m+4h"];
+    state.tf_pairs = isSingle ? ["5m", "15m", "30m", "1h"] : ["5m+1h", "15m+1h", "15m+4h"];
     group.innerHTML = options
       .map(
         (p) =>

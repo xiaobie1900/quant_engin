@@ -326,12 +326,14 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
             </select>
             <input type="number" id="ops-live-warmup" value="300" min="50" max="5000" title="预热 5m K 线根数" placeholder="预热 K 线根数" />
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:10px;">
+          <div id="ops-live-tf-grid" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:10px;">
             <select id="ops-live-strategy">
-              ${(meta?.strategies || ["pa_v1_mvp", "pa_v2"]).map((s) => `<option value="${escHtml(s)}">${escHtml(s)}</option>`).join("")}
+              ${(meta?.strategies || ["pa_v1_mvp", "pa_v2", "pa_v2.1"])
+                .map((s) => `<option value="${escHtml(s)}" ${s === (meta?.default_strategy || "pa_v2.1") ? "selected" : ""}>${escHtml(s)}</option>`)
+                .join("")}
             </select>
             <select id="ops-live-exec-tf">
-              ${["5m", "15m", "30m", "1h"].map((t) => `<option value="${t}">执行: ${t}</option>`).join("")}
+              ${["5m", "15m", "30m", "1h"].map((t) => `<option value="${t}" ${t === "15m" ? "selected" : ""}>执行: ${t}</option>`).join("")}
             </select>
             <select id="ops-live-ctx-tf">
               ${["1h", "4h", "1d"].map((t) => `<option value="${t}">背景: ${t}</option>`).join("")}
@@ -391,13 +393,27 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
   });
 
   // Live daemon start/stop
+  const singleTfList = meta?.single_tf_strategies || ["pa_v2.1"];
+  function syncLiveCtxVisibility() {
+    const strat = document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp";
+    const isSingle = singleTfList.includes(strat);
+    const ctxSel = document.getElementById("ops-live-ctx-tf");
+    const grid = document.getElementById("ops-live-tf-grid");
+    if (ctxSel) ctxSel.style.display = isSingle ? "none" : "";
+    if (grid) grid.style.gridTemplateColumns = isSingle ? "1fr 1fr" : "1fr 1fr 1fr";
+  }
+  document.getElementById("ops-live-strategy")?.addEventListener("change", syncLiveCtxVisibility);
+  syncLiveCtxVisibility();
+
   document.getElementById("ops-live-start")?.addEventListener("click", async () => {
+    const strat = document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp";
+    const isSingle = singleTfList.includes(strat);
     const payload = {
       dry_run: document.getElementById("ops-live-mode")?.value === "dry",
       warmup_bars: Number(document.getElementById("ops-live-warmup")?.value) || 300,
-      strategy: document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp",
+      strategy: strat,
       exec_tf: document.getElementById("ops-live-exec-tf")?.value || "5m",
-      ctx_tf: document.getElementById("ops-live-ctx-tf")?.value || "1h",
+      ctx_tf: isSingle ? null : (document.getElementById("ops-live-ctx-tf")?.value || "1h"),
     };
     try {
       const box = document.getElementById("ops-live-log-box");

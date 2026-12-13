@@ -12,15 +12,27 @@ let lastResult = null;
 
 const state = {
   mode: "single",
-  strategy: "pa_v2",
-  compareStrategies: ["pa_v1_mvp", "pa_v2"],
+  strategy: "pa_v2.1",
+  compareStrategies: ["pa_v2", "pa_v2.1"],
   symbols: ["BTCUSDT", "ETHUSDT"],
-  exec_tf: "15m",
+  exec_tf: "",
   ctx_tf: "1h",
   data_mode: "cache",
   days: 90,
   save_db: true,
 };
+
+function isSingleTfStrategy(stratId) {
+  const singleList = appMeta?.single_tf_strategies || ["pa_v2.1"];
+  return singleList.includes(stratId);
+}
+
+function needsCtxTf() {
+  if (state.mode === "compare") {
+    return state.compareStrategies.some((s) => !isSingleTfStrategy(s));
+  }
+  return !isSingleTfStrategy(state.strategy);
+}
 
 function computeCli() {
   const parts = [".\\.venv\\Scripts\\python.exe", "scripts/run_backtest.py"];
@@ -30,8 +42,10 @@ function computeCli() {
   } else {
     parts.push("--strategy", state.strategy);
   }
-  parts.push("--exec-tf", state.exec_tf);
-  if (state.mode === "compare" || state.strategy !== "pa_v2.1") {
+  if (state.exec_tf) {
+    parts.push("--exec-tf", state.exec_tf);
+  }
+  if (needsCtxTf()) {
     parts.push("--ctx-tf", state.ctx_tf);
   }
   if (state.data_mode === "update") parts.push("--update");
@@ -236,6 +250,14 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
   const container = document.getElementById("view-backtest");
   if (!container) return;
 
+  const strategies = meta?.strategies || ["pa_v1_mvp", "pa_v2", "pa_v2.1"];
+  if (meta?.default_strategy && strategies.includes(meta.default_strategy)) {
+    state.strategy = meta.default_strategy;
+  } else if (strategies.includes("pa_v2.1")) {
+    state.strategy = "pa_v2.1";
+  }
+  state.exec_tf = isSingleTfStrategy(state.strategy) ? "" : "15m";
+
   const configuredSymbols = (meta?.symbols || []).map((s) => s.symbol);
   if (configuredSymbols.length) {
     state.symbols = configuredSymbols.slice(0, 2);
@@ -260,8 +282,11 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
           <div class="form-group" id="bt-single-strategy-group">
             <label class="form-label" for="bt-strategy-sel">策略选择</label>
             <select id="bt-strategy-sel">
-              ${(meta?.strategies || ["pa_v2", "pa_v1_mvp"])
-                .map((s) => `<option value="${escHtml(s)}" ${s === state.strategy ? "selected" : ""}>${escHtml(s)}</option>`)
+              ${strategies
+                .map(
+                  (s) =>
+                    `<option value="${escHtml(s)}" ${s === state.strategy ? "selected" : ""}>${escHtml(s)}${isSingleTfStrategy(s) ? " (纯单周期)" : ""}</option>`
+                )
                 .join("")}
             </select>
           </div>
@@ -269,7 +294,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
           <div class="form-group" id="bt-compare-strategy-group" style="display:none;">
             <span class="form-label">A/B 对比策略（多选）</span>
             <div class="chip-group">
-              ${(meta?.strategies || ["pa_v1_mvp", "pa_v2"])
+              ${strategies
                 .map(
                   (s) =>
                     `<label class="check-chip"><input type="checkbox" class="bt-cmp-strat" value="${escHtml(s)}" ${state.compareStrategies.includes(s) ? "checked" : ""} /> ${escHtml(s)}</label>`
@@ -291,20 +316,18 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
           </div>
 
           <div class="form-group">
-            <span class="form-label">周期对配置 (exec_tf × ctx_tf)</span>
-            <div class="form-row-2">
+            <span class="form-label" id="bt-tf-label">周期对配置 (exec_tf × ctx_tf)</span>
+            <div class="form-row-2" id="bt-tf-row">
               <select id="bt-exec-tf">
+                <option value="" ${state.exec_tf === "" ? "selected" : ""}>执行: 配置默认 (按币种)</option>
                 ${["5m", "15m", "30m", "1h"].map((t) => `<option value="${t}" ${t === state.exec_tf ? "selected" : ""}>执行: ${t}</option>`).join("")}
               </select>
               <select id="bt-ctx-tf">
                 ${["1h", "4h", "1d"].map((t) => `<option value="${t}" ${t === state.ctx_tf ? "selected" : ""}>背景: ${t}</option>`).join("")}
               </select>
             </div>
-            <div class="preset-row">
-              <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="1h">15m+1h</button>
-              <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="4h">15m+4h</button>
-              <button class="btn btn-sm bt-tf-preset" data-exec="5m" data-ctx="1h">5m+1h</button>
-            </div>
+            <div class="muted mono" id="bt-tf-hint" style="font-size:11px;margin-top:3px;display:none;"></div>
+            <div class="preset-row" id="bt-preset-row"></div>
           </div>
 
           <div class="form-group">
@@ -351,12 +374,70 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     </div>
   `;
 
-  function syncCtxTfVisibility() {
-    const isSingleV21 = state.mode === "single" && state.strategy === "pa_v2.1";
+  function syncTfControls() {
+    const showCtx = needsCtxTf();
+    const labelEl = document.getElementById("bt-tf-label");
+    const rowEl = document.getElementById("bt-tf-row");
     const ctxSel = document.getElementById("bt-ctx-tf");
-    if (ctxSel) ctxSel.style.display = isSingleV21 ? "none" : "";
-    const presetRow = container.querySelector(".preset-row");
-    if (presetRow) presetRow.style.display = isSingleV21 ? "none" : "";
+    const hintEl = document.getElementById("bt-tf-hint");
+    const presetRow = document.getElementById("bt-preset-row");
+
+    if (labelEl) {
+      labelEl.textContent = showCtx
+        ? "周期对配置 (exec_tf × ctx_tf)"
+        : "执行周期配置 (exec_tf · 纯单周期，无大周期)";
+    }
+    if (rowEl) {
+      rowEl.style.gridTemplateColumns = showCtx ? "1fr 1fr" : "1fr";
+    }
+    if (ctxSel) {
+      ctxSel.style.display = showCtx ? "" : "none";
+    }
+    if (hintEl) {
+      if (!showCtx) {
+        const tfMap = appMeta?.strategy_exec_tfs || {};
+        const pairs = state.symbols
+          .map((sym) => {
+            const mapped = tfMap[`${state.strategy}:${sym}`];
+            return mapped ? `${sym}:${mapped}` : null;
+          })
+          .filter(Boolean);
+        hintEl.textContent = pairs.length
+          ? `已消除大周期依赖 · 配置默认周期: ${pairs.join(" / ")}`
+          : "已消除大周期依赖 · 仅使用单一执行周期 K 线";
+        hintEl.style.display = "block";
+      } else {
+        hintEl.style.display = "none";
+      }
+    }
+    if (presetRow) {
+      if (showCtx) {
+        presetRow.innerHTML = `
+          <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="1h">15m+1h</button>
+          <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="4h">15m+4h</button>
+          <button class="btn btn-sm bt-tf-preset" data-exec="5m" data-ctx="1h">5m+1h</button>
+        `;
+      } else {
+        presetRow.innerHTML = `
+          <button class="btn btn-sm bt-tf-preset" data-exec="" data-ctx="">配置默认</button>
+          <button class="btn btn-sm bt-tf-preset" data-exec="5m" data-ctx="">5m</button>
+          <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="">15m</button>
+          <button class="btn btn-sm bt-tf-preset" data-exec="30m" data-ctx="">30m</button>
+          <button class="btn btn-sm bt-tf-preset" data-exec="1h" data-ctx="">1h</button>
+        `;
+      }
+      presetRow.querySelectorAll(".bt-tf-preset").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.exec_tf = btn.dataset.exec;
+          document.getElementById("bt-exec-tf").value = state.exec_tf;
+          if (btn.dataset.ctx) {
+            state.ctx_tf = btn.dataset.ctx;
+            document.getElementById("bt-ctx-tf").value = state.ctx_tf;
+          }
+          updateCliPreview();
+        });
+      });
+    }
   }
 
   // Event bindings
@@ -367,21 +448,28 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
       state.mode = btn.dataset.mode;
       document.getElementById("bt-single-strategy-group").style.display = state.mode === "single" ? "flex" : "none";
       document.getElementById("bt-compare-strategy-group").style.display = state.mode === "compare" ? "flex" : "none";
-      syncCtxTfVisibility();
+      syncTfControls();
       updateCliPreview();
     });
   });
 
   document.getElementById("bt-strategy-sel").addEventListener("change", (e) => {
     state.strategy = e.target.value;
-    syncCtxTfVisibility();
+    if (isSingleTfStrategy(state.strategy)) {
+      state.exec_tf = "";
+      document.getElementById("bt-exec-tf").value = "";
+    } else if (!state.exec_tf) {
+      state.exec_tf = "15m";
+      document.getElementById("bt-exec-tf").value = "15m";
+    }
+    syncTfControls();
     updateCliPreview();
   });
-  syncCtxTfVisibility();
 
   container.querySelectorAll(".bt-cmp-strat").forEach((chk) => {
     chk.addEventListener("change", () => {
       state.compareStrategies = Array.from(container.querySelectorAll(".bt-cmp-strat:checked")).map((el) => el.value);
+      syncTfControls();
       updateCliPreview();
     });
   });
@@ -389,6 +477,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
   container.querySelectorAll(".bt-sym-chk").forEach((chk) => {
     chk.addEventListener("change", () => {
       state.symbols = Array.from(container.querySelectorAll(".bt-sym-chk:checked")).map((el) => el.value);
+      syncTfControls();
       updateCliPreview();
     });
   });
@@ -400,16 +489,6 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
   document.getElementById("bt-ctx-tf").addEventListener("change", (e) => {
     state.ctx_tf = e.target.value;
     updateCliPreview();
-  });
-
-  container.querySelectorAll(".bt-tf-preset").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.exec_tf = btn.dataset.exec;
-      state.ctx_tf = btn.dataset.ctx;
-      document.getElementById("bt-exec-tf").value = state.exec_tf;
-      document.getElementById("bt-ctx-tf").value = state.ctx_tf;
-      updateCliPreview();
-    });
   });
 
   document.getElementById("bt-data-mode").addEventListener("change", (e) => {
@@ -449,8 +528,8 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
         mode: state.mode,
         strategy: state.strategy,
         compare_strategies: state.compareStrategies,
-        exec_tf: state.exec_tf,
-        ctx_tf: state.ctx_tf,
+        exec_tf: state.exec_tf || null,
+        ctx_tf: needsCtxTf() ? state.ctx_tf : null,
         data_mode: state.data_mode,
         days: state.days,
         save_db: state.save_db,
@@ -471,6 +550,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     }
   });
 
+  syncTfControls();
   updateCliPreview();
 }
 
