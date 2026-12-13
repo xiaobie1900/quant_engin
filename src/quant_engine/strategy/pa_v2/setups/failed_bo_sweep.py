@@ -1,4 +1,4 @@
-"""Setup C: Liquidity Sweep / Failed Breakout at Trading Range Edge or PDH/PDL."""
+"""Setup C: Liquidity Sweep / Failed Breakout at Trading Range Edge or HTF Boundary Magnet."""
 
 from decimal import Decimal
 
@@ -10,7 +10,10 @@ ZERO = Decimal("0")
 
 
 class FailedBreakoutSweepDetector:
-    """Detects liquidity sweeps beyond an HTF boundary zone with rapid reclaim back inside."""
+    """Detects liquidity sweeps beyond an HTF boundary zone with rapid reclaim back inside.
+
+    Active in ExecTF TRADING_RANGE OR when price pokes an extreme edge of a ContextTF trading range.
+    """
 
     setup_type: SetupType = SetupType.FAILED_BO_SWEEP
 
@@ -18,27 +21,32 @@ class FailedBreakoutSweepDetector:
         self.min_freshness = min_freshness
 
     def detect(self, bar: Bar, ctx: SetupContext) -> SetupCandidate | None:
-        if ctx.cycle is not MarketCycle.TRADING_RANGE:
+        if ctx.cycle is MarketCycle.CHOP_BARBWIRE:
             return None
         if ctx.atr_exec is None or ctx.atr_exec <= ZERO or len(ctx.exec_bars) < 3:
             return None
 
+        in_exec_range = ctx.cycle is MarketCycle.TRADING_RANGE
+        at_htf_low_edge = ctx.is_htf_range_extreme(Side.SHORT, bar.low)
+        at_htf_high_edge = ctx.is_htf_range_extreme(Side.LONG, bar.high)
+        if not (in_exec_range or at_htf_low_edge or at_htf_high_edge):
+            return None
+
         prev = ctx.exec_bars[-2]
-        rng_high = ctx.structure.range_high
-        rng_low = ctx.structure.range_low
+        rng_high = ctx.htf_range_high if ctx.htf_range_high is not None else ctx.structure.range_high
+        rng_low = ctx.htf_range_low if ctx.htf_range_low is not None else ctx.structure.range_low
         range_mid = (
             (rng_high + rng_low) / Decimal("2")
             if rng_high is not None and rng_low is not None and rng_high > rng_low
             else None
         )
 
-        # Avoid opening in the middle of the trading range
         for zone in ctx.registry.zones:
             if zone.freshness < self.min_freshness:
                 continue
 
             # Bullish sweep: poke below support/PDL then reclaim back above zone.low
-            if zone.role in (ZoneRole.SUPPORT, ZoneRole.FLIPPED_SUPPORT):
+            if zone.role in (ZoneRole.SUPPORT, ZoneRole.FLIPPED_SUPPORT) and (in_exec_range or at_htf_low_edge):
                 swept = bar.low < zone.low or prev.low < zone.low
                 reclaimed = bar.close > zone.low and bar.is_bullish
                 if swept and reclaimed:
@@ -52,7 +60,7 @@ class FailedBreakoutSweepDetector:
                         target_hint=target,
                         rationale_code="FAILED_BO_SWEEP_LONG",
                         rationale_summary=(
-                            f"震荡区间下沿({zone.zone_id})假跌破扫荡止损后强势收回，"
+                            f"区间下沿磁铁位({zone.zone_id})假跌破扫荡止损后强势收回，"
                             f"博弈回归区间中轴/上沿"
                         ),
                         tags=("TRADING_RANGE", "LIQUIDITY_SWEEP", "FAILED_BO_LONG"),
@@ -66,7 +74,7 @@ class FailedBreakoutSweepDetector:
                     )
 
             # Bearish sweep: poke above resistance/PDH then reclaim back below zone.high
-            if zone.role in (ZoneRole.RESISTANCE, ZoneRole.FLIPPED_RESISTANCE):
+            if zone.role in (ZoneRole.RESISTANCE, ZoneRole.FLIPPED_RESISTANCE) and (in_exec_range or at_htf_high_edge):
                 swept = bar.high > zone.high or prev.high > zone.high
                 reclaimed = bar.close < zone.high and bar.is_bearish
                 if swept and reclaimed:
@@ -80,7 +88,7 @@ class FailedBreakoutSweepDetector:
                         target_hint=target,
                         rationale_code="FAILED_BO_SWEEP_SHORT",
                         rationale_summary=(
-                            f"震荡区间上沿({zone.zone_id})假突破扫荡止损后强势收回，"
+                            f"区间上沿磁铁位({zone.zone_id})假突破扫荡止损后强势收回，"
                             f"博弈回归区间中轴/下沿"
                         ),
                         tags=("TRADING_RANGE", "LIQUIDITY_SWEEP", "FAILED_BO_SHORT"),

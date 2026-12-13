@@ -158,8 +158,10 @@ class PaV2Engine:
         self.ctx_tf = ctx_tf
         self.cfg = PaV2Config.from_dict(params)
 
-        # L1 Context state
-        self.structure = StructureTracker(left_right=2)
+        # L1 Context state: ExecTF-primary structure & cycle + selective ContextTF auxiliary structure
+        self.exec_structure = StructureTracker(left_right=2)
+        self.ctx_structure = StructureTracker(left_right=2)
+        self.structure = self.exec_structure
         self.cycle_classifier = MarketCycleClassifier()
         self.registry = EnhancedKeyZoneRegistry()
         self.swing_provider = SwingZoneProvider(left_right=2, band_atr_mult=Decimal("0.28"))
@@ -171,6 +173,7 @@ class PaV2Engine:
         self._prev_ema_ctx: Decimal | None = None
         self.atr_exec = RollingATR(14)
         self.ema20_exec = RollingEMA(20)
+        self._prev_ema_exec: Decimal | None = None
 
         self._ctx_bars: deque[Bar] = deque(maxlen=80)
         self._exec_bars: deque[Bar] = deque(maxlen=80)
@@ -216,12 +219,12 @@ class PaV2Engine:
         self.registry.add_or_merge(zone)
 
     def on_context_bar(self, bar: Bar) -> None:
-        """Update L1 structure, indicators, and KeyZones on a closed ContextTF bar."""
+        """Update selective HTF magnets (KeyZones) and auxiliary ContextTF structure."""
         self._ctx_bars.append(bar)
         self._prev_ema_ctx = self.ema20_ctx.value
         atr = self.atr_ctx.update(bar)
         self.ema20_ctx.update(bar.close)
-        self.structure.on_bar(bar)
+        self.ctx_structure.on_bar(bar)
         self.registry.on_context_bar(bar)
 
         for z in self.swing_provider.on_1h_bar(bar, atr):
@@ -237,19 +240,19 @@ class PaV2Engine:
         instrument: InstrumentSpec,
         snapshot_id: str,
     ) -> list[TradePlan]:
-        """Process a closed ExecTF bar through L1 -> L2 -> L3 -> L4 -> L5."""
+        """Process a closed ExecTF bar through ExecTF-primary L1 -> L2 -> L3 -> L4 -> L5."""
         self._exec_bars.append(bar)
         self._exec_bar_index += 1
+        self._prev_ema_exec = self.ema20_exec.value
         atr_exec = self.atr_exec.update(bar)
         self.ema20_exec.update(bar.close)
+        self.exec_structure.on_bar(bar)
 
         self.cycle = self.cycle_classifier.classify(
-            ctx_bars=list(self._ctx_bars),
             exec_bars=list(self._exec_bars),
-            structure=self.structure,
-            ema_ctx=self.ema20_ctx.value,
-            prev_ema_ctx=self._prev_ema_ctx,
-            atr_ctx=self.atr_ctx.value,
+            exec_structure=self.exec_structure,
+            ema_exec=self.ema20_exec.value,
+            prev_ema_exec=self._prev_ema_exec,
             atr_exec=atr_exec,
         )
 
@@ -264,9 +267,9 @@ class PaV2Engine:
             exec_tf=self.exec_tf,
             ctx_tf=self.ctx_tf,
             cycle=self.cycle,
-            structure_state=self.structure.state,
-            trend_bias=self.structure.trend_bias,
-            structure=self.structure,
+            structure_state=self.exec_structure.state,
+            trend_bias=self.exec_structure.trend_bias,
+            structure=self.exec_structure,
             registry=self.registry,
             ctx_bars=list(self._ctx_bars),
             exec_bars=list(self._exec_bars),
@@ -274,9 +277,14 @@ class PaV2Engine:
             atr_ctx=self.atr_ctx.value,
             ema_exec=self.ema20_exec.value,
             atr_exec=atr_exec,
+            ctx_structure=self.ctx_structure,
+            ctx_structure_state=self.ctx_structure.state,
+            ctx_trend_bias=self.ctx_structure.trend_bias,
+            htf_range_high=self.ctx_structure.range_high,
+            htf_range_low=self.ctx_structure.range_low,
         )
 
-        # Evaluate enabled L2 setups, score with L3, pick highest-scoring valid plan
+        # Evaluate enabled L2 setups, score with L3 (+ soft HTF bonus), pick highest-scoring valid plan
         best_plan: TradePlan | None = None
         best_score = Decimal("-1")
 
@@ -287,9 +295,10 @@ class PaV2Engine:
             sb_score = self.scorer.score(bar, candidate.side, atr_exec)
             if not sb_score.passed:
                 continue
-            plan = self._build_plan(candidate, sb_score, atr_exec, instrument, snapshot_id)
-            if plan is not None and sb_score.score > best_score:
-                best_score = sb_score.score
+            effective_score = min(Decimal("1"), sb_score.score + candidate.score_bonus)
+            plan = self._build_plan(candidate, sb_score, effective_score, atr_exec, instrument, snapshot_id)
+            if plan is not None and effective_score > best_score:
+                best_score = effective_score
                 best_plan = plan
 
         if best_plan is not None:
@@ -301,6 +310,7 @@ class PaV2Engine:
         self,
         candidate: SetupCandidate,
         sb_score: SignalBarScore,
+        effective_score: Decimal,
         atr_exec: Decimal,
         instrument: InstrumentSpec,
         snapshot_id: str,
@@ -439,12 +449,13 @@ class PaV2Engine:
                 "clv": f"{sb_score.clv:.2f}",
                 "body_ratio": f"{sb_score.body_ratio:.2f}",
                 "atr_ratio": f"{sb_score.atr_ratio:.2f}",
-                "sb_score": f"{sb_score.score:.2f}",
+                "sb_score": f"{effective_score:.2f}",
+                "htf_bonus": f"{candidate.score_bonus:.2f}",
             }
         )
         signal_rationale = DecisionRationale(
             code=candidate.rationale_code,
-            summary=f"{candidate.rationale_summary}（{sb_kind} CLV={sb_score.clv:.2f}, 评分={sb_score.score:.2f}）",
+            summary=f"{candidate.rationale_summary}（{sb_kind} CLV={sb_score.clv:.2f}, 评分={effective_score:.2f}）",
             tags=candidate.tags,
             evidence=sig_evidence,
         )
@@ -463,7 +474,7 @@ class PaV2Engine:
             entry=entry_rationale,
             stop_loss=sl_rationale,
             take_profit=tp_rationale,
-            signal_bar_score=sb_score.score,
+            signal_bar_score=effective_score,
         )
 
         return TradePlan(
@@ -505,8 +516,10 @@ class PaV2Engine:
             "atr_exec": str(self.atr_exec.value) if self.atr_exec.value is not None else "",
             "ema20_exec": str(self.ema20_exec.value) if self.ema20_exec.value is not None else "",
             "market_cycle": self.cycle.value,
-            "structure_state": self.structure.state.value,
-            "structure_event": self.structure.last_event,
+            "structure_state": self.exec_structure.state.value,
+            "structure_event": self.exec_structure.last_event,
+            "ctx_structure_state": self.ctx_structure.state.value,
+            "ctx_structure_event": self.ctx_structure.last_event,
         }
         return ContextSnapshot(
             snapshot_id=snapshot_id,

@@ -134,7 +134,7 @@ class StructureTracker:
 
 
 class MarketCycleClassifier:
-    """Classifies Al Brooks 4-state market cycle on ContextTF + ExecTF."""
+    """Classifies Al Brooks 4-state market cycle primarily on ExecTF (Trade the chart in front of you)."""
 
     @staticmethod
     def _overlap_ratio(bars: list[Bar]) -> Decimal:
@@ -153,15 +153,13 @@ class MarketCycleClassifier:
 
     def classify(
         self,
-        ctx_bars: list[Bar],
         exec_bars: list[Bar],
-        structure: StructureTracker,
-        ema_ctx: Decimal | None,
-        prev_ema_ctx: Decimal | None,
-        atr_ctx: Decimal | None,
+        exec_structure: StructureTracker,
+        ema_exec: Decimal | None,
+        prev_ema_exec: Decimal | None,
         atr_exec: Decimal | None,
     ) -> MarketCycle:
-        # 1. Barbwire / low-vol chop check on execution timeframe
+        # 1. Barbwire / low-vol chop check on execution timeframe (hard no-trade)
         if len(exec_bars) >= 5 and atr_exec is not None and atr_exec > ZERO:
             recent_exec = exec_bars[-5:]
             span = max(b.high for b in recent_exec) - min(b.low for b in recent_exec)
@@ -172,32 +170,32 @@ class MarketCycleClassifier:
             if span < atr_exec * Decimal("2.1") and (doji_cnt >= 3 or overlap_exec >= Decimal("0.72")):
                 return MarketCycle.CHOP_BARBWIRE
 
-        if not ctx_bars or ema_ctx is None or atr_ctx is None or atr_ctx <= ZERO:
+        if not exec_bars or ema_exec is None or atr_exec is None or atr_exec <= ZERO:
             return MarketCycle.TRADING_RANGE
 
-        last_ctx = ctx_bars[-1]
-        dist_from_ema = abs(last_ctx.close - ema_ctx) / atr_ctx
+        last_exec = exec_bars[-1]
+        dist_from_ema = abs(last_exec.close - ema_exec) / atr_exec
         ema_slope = (
-            abs(ema_ctx - prev_ema_ctx) / atr_ctx
-            if prev_ema_ctx is not None and atr_ctx > ZERO
+            abs(ema_exec - prev_ema_exec) / atr_exec
+            if prev_ema_exec is not None and atr_exec > ZERO
             else ZERO
         )
-        ctx_overlap = self._overlap_ratio(ctx_bars[-5:]) if len(ctx_bars) >= 5 else Decimal("0.5")
+        exec_overlap = self._overlap_ratio(exec_bars[-5:]) if len(exec_bars) >= 5 else Decimal("0.5")
 
-        # 2. Strong Trend (Tight Channel / Breakout)
-        if structure.state in (StructureState.BULL_STRUCTURE, StructureState.BEAR_STRUCTURE):
-            if dist_from_ema >= Decimal("0.65") and ema_slope >= Decimal("0.08") and ctx_overlap < Decimal("0.55"):
+        # 2. Strong Trend (Tight Channel / Breakout) on ExecTF
+        if exec_structure.state in (StructureState.BULL_STRUCTURE, StructureState.BEAR_STRUCTURE):
+            if dist_from_ema >= Decimal("0.65") and ema_slope >= Decimal("0.08") and exec_overlap < Decimal("0.55"):
                 return MarketCycle.STRONG_TREND
             return MarketCycle.BROAD_CHANNEL
 
         # 3. Transition CHoCH behaves like a broad channel or range edge
-        if structure.state is StructureState.TRANSITION_CHOCH:
+        if exec_structure.state is StructureState.TRANSITION_CHOCH:
             if dist_from_ema >= Decimal("0.50"):
                 return MarketCycle.BROAD_CHANNEL
             return MarketCycle.TRADING_RANGE
 
-        # 4. Range bound, unless EMA displacement is very strong
-        if dist_from_ema >= Decimal("1.10") and ema_slope >= Decimal("0.12") and ctx_overlap < Decimal("0.45"):
+        # 4. Range bound, unless ExecTF EMA displacement is very strong
+        if dist_from_ema >= Decimal("1.10") and ema_slope >= Decimal("0.12") and exec_overlap < Decimal("0.45"):
             return MarketCycle.STRONG_TREND
 
         return MarketCycle.TRADING_RANGE

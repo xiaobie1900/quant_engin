@@ -1,4 +1,4 @@
-"""Setup A: Al Brooks H2/L2 Two-Legged Pullback (with optional H1/L1 in STRONG_TREND)."""
+"""Setup A: Al Brooks H2/L2 Two-Legged Pullback (ExecTF-primary + selective HTF edge guard & alignment)."""
 
 from decimal import Decimal
 
@@ -10,10 +10,13 @@ ZERO = Decimal("0")
 
 
 class H2L2PullbackDetector:
-    """Detects 2-legged ABC pullbacks (H2/L2) into EMA20 or S/R Flip zone in trending markets.
+    """Detects 2-legged ABC pullbacks (H2/L2) on ExecTF with selective HTF safeguards.
 
-    In ``STRONG_TREND`` cycles, optionally permits ``H1/L1`` first pullback entries when
-    ``allow_h1_in_strong_trend=True``.
+    - Primary trend & cycle come from ExecTF (trade the chart in front of you).
+    - Selective HTF Scenario 2 (Range Edge Guard): blocks buying in top 25% / selling in bottom 25%
+      of a ContextTF trading range.
+    - Selective HTF Scenario 4 (Soft Alignment): HTF alignment grants a score bonus and permits
+      H1/L1 in STRONG_TREND; counter-HTF requires full 2-leg H2/L2 confirmation.
     """
 
     setup_type: SetupType = SetupType.H2_L2_PULLBACK
@@ -31,7 +34,6 @@ class H2L2PullbackDetector:
     @staticmethod
     def _count_pullback_legs(bars: list[Bar], side: Side) -> int:
         """Count distinct counter-trend pullback legs (1 = H1/L1, 2+ = H2/L2) before the signal bar."""
-        # Exclude the current signal bar itself
         prior = bars[:-1]
         if len(prior) < 2:
             return 0
@@ -63,27 +65,41 @@ class H2L2PullbackDetector:
             return None
 
         side = ctx.trend_bias
+
+        # Selective HTF Scenario 2: block buying high / selling low at ContextTF range extremes
+        if ctx.is_htf_range_extreme(side, bar.close):
+            return None
+
         window = ctx.exec_bars[-self.lookback_bars :]
         legs = self._count_pullback_legs(window, side)
-        min_legs = 1 if (ctx.cycle is MarketCycle.STRONG_TREND and self.allow_h1_in_strong_trend) else 2
+
+        # Selective HTF Scenario 4: only allow H1/L1 when not trading directly against HTF bias
+        htf_aligned = ctx.is_htf_aligned(side)
+        htf_opposing = ctx.ctx_trend_bias is side.opposite
+        can_use_h1 = (
+            ctx.cycle is MarketCycle.STRONG_TREND
+            and self.allow_h1_in_strong_trend
+            and not htf_opposing
+        )
+        min_legs = 1 if can_use_h1 else 2
         if legs < min_legs:
             return None
 
         tol = ctx.atr_exec * self.ema_touch_atr_tol
         prev_bar = window[-2]
+        score_bonus = Decimal("0.08") if htf_aligned else ZERO
+        htf_note = f"（{ctx.ctx_tf.value}同向共振）" if htf_aligned else ""
+        htf_tags = ("HTF_ALIGNED",) if htf_aligned else ()
 
-        # Check pullback reached EMA20_exec or a fresh HTF support/resistance (or S/R Flip) zone
         if side is Side.LONG:
             touched_ema = min(bar.low, prev_bar.low) <= (ctx.ema_exec + tol) and bar.close >= (ctx.ema_exec - tol)
             zones = ctx.registry.support_zones_near(min(bar.low, prev_bar.low), tol)
             zone = zones[0] if zones else None
             if not (touched_ema or zone is not None):
                 return None
-            # Signal bar must turn bullish / reject lower prices
             if bar.close <= prev_bar.low:
                 return None
             pb_low = min(b.low for b in window[-4:])
-            # Measured move AB=CD hint: prior impulse high + leg distance
             recent_high = max(b.high for b in window)
             impulse = max(recent_high - pb_low, ctx.atr_exec * Decimal("2"))
             target_hint = bar.high + impulse
@@ -97,16 +113,19 @@ class H2L2PullbackDetector:
                 target_hint=target_hint,
                 rationale_code=f"{leg_tag}_LONG",
                 rationale_summary=(
-                    f"{ctx.ctx_tf.value}多头{ctx.cycle.value}，{ctx.exec_tf.value}形成{legs}段回调"
-                    f"回踩{confluence_desc}后企稳反攻"
+                    f"{ctx.exec_tf.value}多头{ctx.cycle.value}形成{legs}段回调"
+                    f"回踩{confluence_desc}企稳反攻{htf_note}"
                 ),
-                tags=(ctx.structure_state.value, ctx.cycle.value, leg_tag, "SR_CONFLUENCE" if zone else "EMA_TOUCH"),
+                tags=(ctx.structure_state.value, ctx.cycle.value, leg_tag, "SR_CONFLUENCE" if zone else "EMA_TOUCH")
+                + htf_tags,
                 evidence={
                     "pullback_legs": str(legs),
                     "ema_exec": f"{ctx.ema_exec:.2f}",
                     "zone": zone.zone_id if zone else "NONE",
+                    "htf_aligned": str(htf_aligned),
                 },
                 confluence_zone=zone,
+                score_bonus=score_bonus,
             )
 
         # SHORT side
@@ -132,14 +151,17 @@ class H2L2PullbackDetector:
             target_hint=target_hint,
             rationale_code=f"{leg_tag}_SHORT",
             rationale_summary=(
-                f"{ctx.ctx_tf.value}空头{ctx.cycle.value}，{ctx.exec_tf.value}形成{legs}段反弹"
-                f"回踩{confluence_desc}后遇阻回落"
+                f"{ctx.exec_tf.value}空头{ctx.cycle.value}形成{legs}段反弹"
+                f"回踩{confluence_desc}遇阻回落{htf_note}"
             ),
-            tags=(ctx.structure_state.value, ctx.cycle.value, leg_tag, "SR_CONFLUENCE" if zone else "EMA_TOUCH"),
+            tags=(ctx.structure_state.value, ctx.cycle.value, leg_tag, "SR_CONFLUENCE" if zone else "EMA_TOUCH")
+            + htf_tags,
             evidence={
                 "pullback_legs": str(legs),
                 "ema_exec": f"{ctx.ema_exec:.2f}",
                 "zone": zone.zone_id if zone else "NONE",
+                "htf_aligned": str(htf_aligned),
             },
             confluence_zone=zone,
+            score_bonus=score_bonus,
         )
