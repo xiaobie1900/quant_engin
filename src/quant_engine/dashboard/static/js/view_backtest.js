@@ -16,11 +16,23 @@ const state = {
   compareStrategies: ["pa_v1_mvp", "pa_v2"],
   symbols: ["BTCUSDT", "ETHUSDT"],
   exec_tf: "15m",
-  ctx_tf: "1h",
+  ctx_tf: "auto",
   data_mode: "cache",
   days: 90,
   save_db: true,
 };
+
+function resolveAutoCtx(execTf) {
+  const map = appMeta?.auto_ctx_map || { "5m": "1h", "15m": "1h", "30m": "4h", "1h": "4h", "4h": "1d" };
+  return map[execTf] || "1h";
+}
+
+function updateAutoCtxHint() {
+  const el = document.getElementById("bt-auto-ctx-hint");
+  if (!el) return;
+  const autoCtx = resolveAutoCtx(state.exec_tf);
+  el.innerHTML = `PA 策略自动匹配大周期：<strong>${escHtml(state.exec_tf)} → ${escHtml(autoCtx)}</strong>（无需手动指定）`;
+}
 
 function computeCli() {
   const parts = [".\\.venv\\Scripts\\python.exe", "scripts/run_backtest.py"];
@@ -30,7 +42,10 @@ function computeCli() {
   } else {
     parts.push("--strategy", state.strategy);
   }
-  parts.push("--exec-tf", state.exec_tf, "--ctx-tf", state.ctx_tf);
+  parts.push("--exec-tf", state.exec_tf);
+  if (state.ctx_tf && state.ctx_tf !== "auto") {
+    parts.push("--ctx-tf", state.ctx_tf);
+  }
   if (state.data_mode === "update") parts.push("--update");
   else if (state.data_mode === "refresh") parts.push("--refresh", "--days", String(state.days));
   if (!state.save_db) parts.push("--no-save-db");
@@ -288,20 +303,17 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
           </div>
 
           <div class="form-group">
-            <span class="form-label">周期对配置 (exec_tf × ctx_tf)</span>
-            <div class="form-row-2">
-              <select id="bt-exec-tf">
-                ${["5m", "15m", "30m", "1h"].map((t) => `<option value="${t}" ${t === state.exec_tf ? "selected" : ""}>执行: ${t}</option>`).join("")}
-              </select>
-              <select id="bt-ctx-tf">
-                ${["1h", "4h", "1d"].map((t) => `<option value="${t}" ${t === state.ctx_tf ? "selected" : ""}>背景: ${t}</option>`).join("")}
-              </select>
-            </div>
+            <label class="form-label" for="bt-exec-tf">执行周期 (exec_tf)</label>
+            <select id="bt-exec-tf">
+              ${["5m", "15m", "30m", "1h"].map((t) => `<option value="${t}" ${t === state.exec_tf ? "selected" : ""}>执行周期: ${t}</option>`).join("")}
+            </select>
             <div class="preset-row">
-              <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="1h">15m+1h</button>
-              <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="4h">15m+4h</button>
-              <button class="btn btn-sm bt-tf-preset" data-exec="5m" data-ctx="1h">5m+1h</button>
+              <button class="btn btn-sm bt-tf-preset" data-exec="5m">5m</button>
+              <button class="btn btn-sm bt-tf-preset" data-exec="15m">15m (推荐)</button>
+              <button class="btn btn-sm bt-tf-preset" data-exec="30m">30m</button>
+              <button class="btn btn-sm bt-tf-preset" data-exec="1h">1h</button>
             </div>
+            <div id="bt-auto-ctx-hint" class="muted mono" style="font-size:11.5px;margin-top:4px;"></div>
           </div>
 
           <div class="form-group">
@@ -381,19 +393,15 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
 
   document.getElementById("bt-exec-tf").addEventListener("change", (e) => {
     state.exec_tf = e.target.value;
-    updateCliPreview();
-  });
-  document.getElementById("bt-ctx-tf").addEventListener("change", (e) => {
-    state.ctx_tf = e.target.value;
+    updateAutoCtxHint();
     updateCliPreview();
   });
 
   container.querySelectorAll(".bt-tf-preset").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.exec_tf = btn.dataset.exec;
-      state.ctx_tf = btn.dataset.ctx;
       document.getElementById("bt-exec-tf").value = state.exec_tf;
-      document.getElementById("bt-ctx-tf").value = state.ctx_tf;
+      updateAutoCtxHint();
       updateCliPreview();
     });
   });
@@ -457,9 +465,11 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     }
   });
 
+  updateAutoCtxHint();
   updateCliPreview();
 }
 
 export function onBacktestViewActivated() {
+  updateAutoCtxHint();
   updateCliPreview();
 }

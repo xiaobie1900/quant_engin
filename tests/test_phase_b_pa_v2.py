@@ -205,6 +205,27 @@ def test_h2_l2_pullback_detector_identifies_two_legs() -> None:
     assert cand_aligned.score_bonus > Decimal("0")
     assert "HTF_ALIGNED" in cand_aligned.tags
 
+    # Hard counter-HTF guard: block LONG H2/L2 against established BEAR ContextTF trend
+    ctx_counter = SetupContext(
+        symbol="BTCUSDT",
+        exec_tf=Timeframe.M15,
+        ctx_tf=Timeframe.H1,
+        cycle=MarketCycle.BROAD_CHANNEL,
+        structure_state=StructureState.BULL_STRUCTURE,
+        trend_bias=Side.LONG,
+        structure=StructureTracker(),
+        registry=EnhancedKeyZoneRegistry(),
+        ctx_bars=[],
+        exec_bars=bars,
+        ema_ctx=Decimal("980"),
+        atr_ctx=Decimal("80"),
+        ema_exec=Decimal("1005"),
+        atr_exec=Decimal("20"),
+        ctx_structure_state=StructureState.BEAR_STRUCTURE,
+        ctx_trend_bias=Side.SHORT,
+    )
+    assert detector.detect(bars[-1], ctx_counter) is None
+
 
 def test_oms_partial_limit_tp_and_structure_swing_trail() -> None:
     inst = {"BTCUSDT": InstrumentSpec("BTCUSDT", Decimal("0.1"), Decimal("0.001"))}

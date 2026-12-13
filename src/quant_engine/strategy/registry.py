@@ -116,6 +116,19 @@ class PaV1MvpEngine:
 StrategyFactory = Callable[..., StrategyEngineProtocol]
 
 
+# Standard Al Brooks / PA multi-timeframe pairing (approx. 4x~12x macro context ratio)
+PA_AUTO_CTX_TIMEFRAME_MAP: dict[Timeframe, Timeframe] = {
+    Timeframe.M1: Timeframe.M15,
+    Timeframe.M3: Timeframe.M15,
+    Timeframe.M5: Timeframe.H1,
+    Timeframe.M15: Timeframe.H1,
+    Timeframe.M30: Timeframe.H4,
+    Timeframe.H1: Timeframe.H4,
+    Timeframe.H4: Timeframe.D1,
+    Timeframe.D1: Timeframe.D1,
+}
+
+
 class StrategyRegistry:
     """Central registry for strategy engines supporting coexistence and A/B comparison."""
 
@@ -131,23 +144,46 @@ class StrategyRegistry:
     def list_strategies(self) -> list[str]:
         return sorted(self._factories.keys())
 
+    @staticmethod
+    def resolve_context_timeframe(
+        strategy_id: str,
+        exec_tf: Timeframe,
+        explicit_ctx_tf: Timeframe | None = None,
+    ) -> Timeframe:
+        """Resolve the appropriate PA context timeframe for a strategy and execution timeframe.
+
+        When ``explicit_ctx_tf`` is None, the strategy automatically chooses a context timeframe
+        following Al Brooks PA multi-timeframe conventions (4x~12x macro structure ratio).
+        """
+        if explicit_ctx_tf is not None:
+            return explicit_ctx_tf
+        if strategy_id == "pa_v1_mvp":
+            return Timeframe.H1 if exec_tf.interval_ms <= Timeframe.H1.interval_ms else PA_AUTO_CTX_TIMEFRAME_MAP.get(exec_tf, Timeframe.H4)
+        return PA_AUTO_CTX_TIMEFRAME_MAP.get(exec_tf, Timeframe.H1)
+
+    @staticmethod
+    def auto_ctx_map() -> dict[str, str]:
+        """Serializable exec_tf -> auto ctx_tf map for workbench UI display."""
+        return {k.value: v.value for k, v in PA_AUTO_CTX_TIMEFRAME_MAP.items()}
+
     def create(
         self,
         strategy_id: str,
         *,
         symbol: str,
         exec_tf: Timeframe = Timeframe.M5,
-        ctx_tf: Timeframe = Timeframe.H1,
+        ctx_tf: Timeframe | None = None,
         params: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> StrategyEngineProtocol:
         if strategy_id not in self._factories:
             available = ", ".join(self.list_strategies())
             raise KeyError(f"Unknown strategy '{strategy_id}'. Available: {available}")
+        resolved_ctx = self.resolve_context_timeframe(strategy_id, exec_tf, ctx_tf)
         return self._factories[strategy_id](
             symbol=symbol,
             exec_tf=exec_tf,
-            ctx_tf=ctx_tf,
+            ctx_tf=resolved_ctx,
             params=params,
             **kwargs,
         )

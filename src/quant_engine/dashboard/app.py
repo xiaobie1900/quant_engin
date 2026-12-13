@@ -356,7 +356,8 @@ def create_app(
                 for s in cfg.symbols
             ],
             "exec_timeframes": ["5m", "15m", "30m", "1h"],
-            "ctx_timeframes": ["1h", "4h", "1d"],
+            "ctx_timeframes": ["auto", "1h", "4h", "1d"],
+            "auto_ctx_map": default_strategy_registry.auto_ctx_map(),
             "slice_modes": [m.value for m in DataSliceMode],
             "parquet_cache": mgr.get_parquet_summary(),
             "environment": {

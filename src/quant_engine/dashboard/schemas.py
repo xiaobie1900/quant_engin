@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from quant_engine.domain.enums import Timeframe
 
 ExecTimeframeLiteral = Literal["5m", "15m", "30m", "1h"]
-CtxTimeframeLiteral = Literal["1h", "4h", "1d"]
+CtxTimeframeLiteral = Literal["auto", "1h", "4h", "1d"]
 StrategyIdLiteral = Literal["pa_v1_mvp", "pa_v2"]
 SliceModeLiteral = Literal["RECENT_ADAPTIVE", "REGIME_BALANCED", "CUSTOM_SLICE"]
 JobTypeLiteral = Literal["backtest", "evolution", "data_sync", "smoke_test"]
@@ -25,7 +25,7 @@ class BacktestJobRequest(BaseModel):
         default_factory=lambda: ["pa_v1_mvp", "pa_v2"], min_length=2, max_length=4
     )
     exec_tf: ExecTimeframeLiteral = "15m"
-    ctx_tf: CtxTimeframeLiteral = "1h"
+    ctx_tf: CtxTimeframeLiteral | None = "auto"
     data_mode: Literal["cache", "update", "refresh"] = "cache"
     days: int = Field(default=90, ge=1, le=365)
     save_db: bool = True

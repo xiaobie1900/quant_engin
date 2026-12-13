@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from quant_engine.domain.enums import MarketCycle, SetupType, Side
+from quant_engine.domain.enums import MarketCycle, SetupType, Side, StructureState
 from quant_engine.domain.models import Bar
 from quant_engine.strategy.pa_v2.setups.base import SetupCandidate, SetupContext
 
@@ -68,6 +68,14 @@ class H2L2PullbackDetector:
 
         # Selective HTF Scenario 2: block buying high / selling low at ContextTF range extremes
         if ctx.is_htf_range_extreme(side, bar.close):
+            return None
+
+        # Hard counter-HTF guard: allow ExecTF-primary in HTF RANGE_BOUND/CHOCH or aligned trend,
+        # but never open H2/L2 directly against an established ContextTF BULL/BEAR trend.
+        if (
+            ctx.ctx_structure_state in (StructureState.BULL_STRUCTURE, StructureState.BEAR_STRUCTURE)
+            and ctx.ctx_trend_bias is side.opposite
+        ):
             return None
 
         window = ctx.exec_bars[-self.lookback_bars :]

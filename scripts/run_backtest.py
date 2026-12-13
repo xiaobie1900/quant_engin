@@ -20,6 +20,7 @@ from quant_engine.domain.enums import EnvMode, Timeframe
 from quant_engine.domain.models import Bar
 from quant_engine.storage.parquet_store import ParquetBarStore
 from quant_engine.storage.sqlite_store import SQLiteStore
+from quant_engine.strategy.registry import default_strategy_registry
 
 
 def _fmt_ts(ts_ms: int) -> str:
@@ -132,7 +133,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--strategy", default="pa_v1_mvp", help="Strategy ID (pa_v1_mvp | pa_v2)")
     parser.add_argument("--compare", nargs="+", default=None, help="Run A/B comparison across strategies, e.g. --compare pa_v1_mvp pa_v2")
     parser.add_argument("--exec-tf", default="5m", help="Execution timeframe (5m, 15m, 30m, 1h)")
-    parser.add_argument("--ctx-tf", default="1h", help="Context timeframe (1h, 4h, 1d)")
+    parser.add_argument(
+        "--ctx-tf",
+        default="auto",
+        help="Context timeframe ('auto' lets strategy decide by PA rules, or explicit 1h/4h/1d)",
+    )
     parser.add_argument("--days", type=int, default=90, help="Lookback days for --refresh or cold start")
     parser.add_argument("--update", action="store_true", help="Incrementally fetch new bars since last cached bar")
     parser.add_argument("--refresh", action="store_true", help="Force full re-fetch of --days history")
@@ -152,7 +157,7 @@ def main() -> None:
     run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
 
     exec_tf = Timeframe(args.exec_tf)
-    ctx_tf = Timeframe(args.ctx_tf)
+    explicit_ctx_tf = None if str(args.ctx_tf).strip().lower() == "auto" else Timeframe(args.ctx_tf)
     strategy_list = args.compare if args.compare else [args.strategy]
 
     try:
@@ -172,7 +177,11 @@ def main() -> None:
 
             for strat_id in strategy_list:
                 strat_exec_tf = Timeframe.M5 if strat_id == "pa_v1_mvp" and args.compare else exec_tf
-                strat_ctx_tf = Timeframe.H1 if strat_id == "pa_v1_mvp" and args.compare else ctx_tf
+                strat_ctx_tf = default_strategy_registry.resolve_context_timeframe(
+                    strat_id,
+                    strat_exec_tf,
+                    None if (strat_id == "pa_v1_mvp" and args.compare) else explicit_ctx_tf,
+                )
                 resolved_params = cfg.strategy.resolve_params(
                     strategy_id=strat_id,
                     symbol=symbol,

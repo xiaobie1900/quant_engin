@@ -38,6 +38,7 @@ from quant_engine.domain.models import Bar, OrderSpec, round_price_tick, round_t
 from quant_engine.evolution import EvolutionEngine, PromotionGateConfig
 from quant_engine.storage.parquet_store import ParquetBarStore
 from quant_engine.storage.sqlite_store import SQLiteStore
+from quant_engine.strategy.registry import default_strategy_registry
 
 ZERO = Decimal("0")
 RUN_ID_PATTERN = re.compile(r"run_id=([A-Za-z0-9_\-]+)")
@@ -107,7 +108,9 @@ def build_backtest_cli(req: BacktestJobRequest) -> str:
         parts.extend(["--compare", *req.compare_strategies])
     else:
         parts.extend(["--strategy", req.strategy])
-    parts.extend(["--exec-tf", req.exec_tf, "--ctx-tf", req.ctx_tf])
+    parts.extend(["--exec-tf", req.exec_tf])
+    if req.ctx_tf and req.ctx_tf != "auto":
+        parts.extend(["--ctx-tf", req.ctx_tf])
     if req.data_mode == "update":
         parts.append("--update")
     elif req.data_mode == "refresh":
@@ -487,10 +490,17 @@ class WorkbenchTaskManager:
     def submit_backtest(self, req: BacktestJobRequest) -> JobSnapshot:
         self._validate_symbols(req.symbols)
         cli = build_backtest_cli(req)
+        exec_tf_preview = Timeframe(req.exec_tf)
+        explicit_ctx_preview = (
+            None if (not req.ctx_tf or req.ctx_tf == "auto") else Timeframe(req.ctx_tf)
+        )
+        resolved_ctx_preview = default_strategy_registry.resolve_context_timeframe(
+            req.strategy, exec_tf_preview, explicit_ctx_preview
+        )
         label = (
             f"A/B 对比 ({' vs '.join(req.compare_strategies)})"
             if req.mode == "compare"
-            else f"回测 {req.strategy} ({req.exec_tf}+{req.ctx_tf})"
+            else f"回测 {req.strategy} ({exec_tf_preview.value}+{resolved_ctx_preview.value})"
         )
         title = f"{label} · {','.join(req.symbols)}"
 
@@ -499,7 +509,7 @@ class WorkbenchTaskManager:
             initial_equity = Decimal(str(req.initial_equity))
             run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
             exec_tf = Timeframe(req.exec_tf)
-            ctx_tf = Timeframe(req.ctx_tf)
+            explicit_ctx_tf = None if (not req.ctx_tf or req.ctx_tf == "auto") else Timeframe(req.ctx_tf)
             strategy_list = list(req.compare_strategies) if req.mode == "compare" else [req.strategy]
             total_steps = max(1, len(req.symbols) * len(strategy_list))
             done_steps = 0
@@ -522,8 +532,10 @@ class WorkbenchTaskManager:
                         strat_exec_tf = (
                             Timeframe.M5 if strat_id == "pa_v1_mvp" and req.mode == "compare" else exec_tf
                         )
-                        strat_ctx_tf = (
-                            Timeframe.H1 if strat_id == "pa_v1_mvp" and req.mode == "compare" else ctx_tf
+                        strat_ctx_tf = default_strategy_registry.resolve_context_timeframe(
+                            strat_id,
+                            strat_exec_tf,
+                            None if (strat_id == "pa_v1_mvp" and req.mode == "compare") else explicit_ctx_tf,
                         )
                         tf_pair = f"{strat_exec_tf.value}+{strat_ctx_tf.value}"
                         self._append_log(job, f"[{symbol}] 运行 {strat_id} ({tf_pair}) 70/30 IS/OOS 回测...")

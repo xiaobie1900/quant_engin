@@ -82,7 +82,7 @@
 | `--strategy` | `str` | `pa_v1_mvp` | 策略 ID（`pa_v1_mvp` 或 `pa_v2`） |
 | `--compare` | `str[]` | 空 | 同场 A/B 对比多个策略（如 `--compare pa_v1_mvp pa_v2`） |
 | `--exec-tf` | `str` | `5m` | 执行周期（`5m` / `15m` / `30m` / `1h`） |
-| `--ctx-tf` | `str` | `1h` | 大周期背景（`1h` / `4h` / `1d`） |
+| `--ctx-tf` | `str` | `auto` | 大周期背景（默认 `auto` 由策略按 PA 规则自动匹配：`5m/15m→1h`、`30m/1h→4h`，也可显式传 `1h`/`4h`/`1d`） |
 | `--days` | `int` | `90` | 冷启动或 `--refresh` 时向前回溯的天数 |
 | `--update` | `flag` | `false` | 增量拉取自缓存最后一根 K 线之后的新数据 |
 | `--refresh` | `flag` | `false` | 强制重新拉取全量 `--days` 天数据并覆盖缓存 |
@@ -146,7 +146,7 @@
 | `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数 |
 | `--strategy` | `str` | `pa_v1_mvp` | 实时引擎使用的策略 ID（`pa_v1_mvp` 或 `pa_v2`） |
 | `--exec-tf` | `str` | `5m` | 执行周期（`5m` / `15m` / `30m` / `1h`） |
-| `--ctx-tf` | `str` | `1h` | 大周期背景（`1h` / `4h` / `1d`） |
+| `--ctx-tf` | `str` | `auto` | 大周期背景（默认 `auto` 由策略按 PA 规则自动匹配：`5m/15m→1h`、`30m/1h→4h`，也可显式传 `1h`/`4h`/`1d`） |
 
 ---
 

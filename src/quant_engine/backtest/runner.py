@@ -112,7 +112,7 @@ class BacktestRunner:
         store: SQLiteStore | None = None,
         strategy_id: str = "pa_v1_mvp",
         exec_tf: Timeframe = Timeframe.M5,
-        ctx_tf: Timeframe = Timeframe.H1,
+        ctx_tf: Timeframe | None = None,
         strategy_params: dict[str, Any] | None = None,
         fast_eval: bool = False,
     ) -> None:
@@ -124,7 +124,7 @@ class BacktestRunner:
         self._store = None if fast_eval else store
         self._strategy_id = strategy_id
         self._exec_tf = exec_tf
-        self._ctx_tf = ctx_tf
+        self._ctx_tf = default_strategy_registry.resolve_context_timeframe(strategy_id, exec_tf, ctx_tf)
         self._strategy_params = dict(strategy_params or {})
         self._fast_eval = fast_eval
 
