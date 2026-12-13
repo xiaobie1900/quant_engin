@@ -18,6 +18,7 @@ const state = {
   exec_tf: "",
   ctx_tf: "1h",
   risk_level: "moderate",
+  strategy_level: "moderate",
   data_mode: "cache",
   days: null,
   save_db: true,
@@ -39,6 +40,13 @@ function needsCtxTf() {
     return state.compareStrategies.some((s) => !isSingleTfStrategy(s));
   }
   return !isSingleTfStrategy(state.strategy);
+}
+
+function hasPaV21() {
+  if (state.mode === "compare") {
+    return state.compareStrategies.includes("pa_v2.1");
+  }
+  return state.strategy === "pa_v2.1";
 }
 
 function computeCli() {
@@ -64,6 +72,7 @@ function computeCli() {
     parts.push("--days", String(state.days));
   }
   if (state.risk_level) parts.push("--risk-level", state.risk_level);
+  if (hasPaV21() && state.strategy_level) parts.push("--strategy-level", state.strategy_level);
   if (!state.save_db) parts.push("--no-save-db");
   return parts.join(" ");
 }
@@ -197,22 +206,48 @@ function renderResults(result) {
   }
 
   let html = "";
-  if (result.risk_config) {
+  if (result.risk_config || result.strategy_profile_params) {
     const rCfg = result.risk_config;
     const rLvl = result.risk_level || "default";
     const metaPreset = appMeta?.risk_presets?.[rLvl];
     const badgeInfo = RISK_LEVEL_BADGE[rLvl] || { short: "配置默认", icon: "⚙️", cls: "moderate" };
     const rLabel = metaPreset?.label || badgeInfo.short;
+
+    const sLvl = result.strategy_level || "";
+    const sProf = result.strategy_profile_params;
+    const sMeta = appMeta?.strategy_profiles?.["pa_v2.1"]?.[sLvl];
+    const sBadge = RISK_LEVEL_BADGE[sLvl] || { short: "币种快照默认", icon: "⚙️", cls: "moderate" };
+    const sRow = sLvl
+      ? `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:6px;border-top:1px dashed var(--border-subtle);">
+           <div style="display:flex;align-items:center;gap:8px;">
+             <span class="risk-tier-pill ${escHtml(sBadge.cls)}">${sBadge.icon} PA_V2.1 底层参数: ${escHtml(sMeta?.label || sBadge.short)}</span>
+             <span class="muted" style="font-size:12px;">${escHtml(sMeta?.description || "")}</span>
+           </div>
+           ${
+             sProf
+               ? `<div class="mono muted" style="font-size:11.5px;">实体≥${escHtml(sProf.trend_bar_body_ratio)} · CLV≥${escHtml(sProf.signal_bar_clv_min)} · SL缓冲 ${escHtml(sProf.sl_buffer_atr)}ATR · 目标 ${escHtml(sProf.scalp_target_r)}/${escHtml(sProf.swing_target_r)}R · 分批 ${(Number(sProf.partial_close_pct) * 100).toFixed(0)}% · 保本 ${escHtml(sProf.be_trigger_r)}R · 时间停 ${escHtml(sProf.time_stop_bars)}K</div>`
+               : ""
+           }
+         </div>`
+      : "";
+
     html += `
       <div class="card">
-        <div class="card-body" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <span class="risk-tier-pill ${escHtml(badgeInfo.cls)}">${badgeInfo.icon} 风控等级: ${escHtml(rLabel)}</span>
-            <span class="muted" style="font-size:12px;">${escHtml(metaPreset?.description || "使用配置文件默认风控参数")}</span>
-          </div>
-          <div class="mono muted" style="font-size:11.5px;">
-            单笔 ${(Number(rCfg.risk_per_trade_pct) * 100).toFixed(2)}% · ${escHtml(rCfg.max_leverage)}x · 组合 ${(Number(rCfg.max_portfolio_risk_pct) * 100).toFixed(1)}% · 相关性 ${(Number(rCfg.max_correlated_risk_pct) * 100).toFixed(1)}% · 日熔断 -${(Number(rCfg.daily_loss_limit_pct) * 100).toFixed(1)}%/${escHtml(rCfg.max_consecutive_losses)}连亏 · 费损≤${(Number(rCfg.max_fee_to_risk_ratio) * 100).toFixed(0)}%
-          </div>
+        <div class="card-body" style="padding:10px 14px;display:flex;flex-direction:column;gap:8px;">
+          ${
+            rCfg
+              ? `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span class="risk-tier-pill ${escHtml(badgeInfo.cls)}">${badgeInfo.icon} 账户风控: ${escHtml(rLabel)}</span>
+                    <span class="muted" style="font-size:12px;">${escHtml(metaPreset?.description || "使用配置文件默认风控参数")}</span>
+                  </div>
+                  <div class="mono muted" style="font-size:11.5px;">
+                    单笔 ${(Number(rCfg.risk_per_trade_pct) * 100).toFixed(2)}% · ${escHtml(rCfg.max_leverage)}x · 组合 ${(Number(rCfg.max_portfolio_risk_pct) * 100).toFixed(1)}% · 相关性 ${(Number(rCfg.max_correlated_risk_pct) * 100).toFixed(1)}% · 日熔断 -${(Number(rCfg.daily_loss_limit_pct) * 100).toFixed(1)}%/${escHtml(rCfg.max_consecutive_losses)}连亏 · 费损≤${(Number(rCfg.max_fee_to_risk_ratio) * 100).toFixed(0)}%
+                  </div>
+                </div>`
+              : ""
+          }
+          ${sRow}
         </div>
       </div>
     `;
@@ -366,7 +401,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
 
           <div class="form-group">
             <div class="form-label">
-              <span>风险等级 (PA_V2.1 实证寻优预设)</span>
+              <span>账户风控等级 (RiskConfig)</span>
               <span class="muted mono" id="bt-risk-badge" style="font-weight:500;"></span>
             </div>
             <div class="segmented" id="bt-risk-seg" style="width:100%;">
@@ -375,6 +410,20 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
               <button type="button" data-risk="aggressive" style="flex:1;">🔥 激进</button>
             </div>
             <div class="risk-preview-card" id="bt-risk-preview"></div>
+          </div>
+
+          <div class="form-group" id="bt-pa-profile-group">
+            <div class="form-label">
+              <span>PA_V2.1 底层参数等级 (PaV21Config)</span>
+              <span class="muted mono" id="bt-pa-badge" style="font-weight:500;"></span>
+            </div>
+            <div class="segmented" id="bt-pa-seg" style="width:100%;">
+              <button type="button" data-pa-level="conservative" style="flex:1;">🛡️ 保守</button>
+              <button type="button" class="active" data-pa-level="moderate" style="flex:1;">⚖️ 中等</button>
+              <button type="button" data-pa-level="aggressive" style="flex:1;">🔥 激进</button>
+              <button type="button" data-pa-level="" style="flex:1;" title="使用 YAML active_snapshots 分币种快照">⚙️ 快照</button>
+            </div>
+            <div class="risk-preview-card" id="bt-pa-preview"></div>
           </div>
 
           <div class="form-group">
@@ -496,6 +545,10 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
         });
       });
     }
+    const paGroup = document.getElementById("bt-pa-profile-group");
+    if (paGroup) {
+      paGroup.style.display = hasPaV21() ? "flex" : "none";
+    }
   }
 
   // Event bindings
@@ -592,6 +645,64 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
   });
   syncRiskPreview();
 
+  function syncPaProfilePreview() {
+    const profiles = appMeta?.strategy_profiles?.["pa_v2.1"] || {};
+    const prof = state.strategy_level ? profiles[state.strategy_level] : null;
+    const badgeEl = document.getElementById("bt-pa-badge");
+    const previewEl = document.getElementById("bt-pa-preview");
+    if (!state.strategy_level) {
+      if (badgeEl) badgeEl.textContent = "分币种快照";
+      if (previewEl) {
+        previewEl.innerHTML = `<div class="risk-preview-desc">使用配置文件 active_snapshots 中按币种固化的 PA_V2.1 参数快照。</div>`;
+      }
+      return;
+    }
+    const p = prof?.params;
+    if (badgeEl) {
+      badgeEl.textContent = p ? `CLV≥${p.signal_bar_clv_min} / ${p.swing_target_r}R` : state.strategy_level;
+    }
+    if (previewEl) {
+      if (!p) {
+        previewEl.innerHTML = `<div class="risk-preview-desc">加载 PA_V2.1 参数预设中...</div>`;
+        return;
+      }
+      const setupKeys = [
+        "enable_h2_l2_ema",
+        "enable_h1_l1_tight",
+        "enable_first_ema_gap",
+        "enable_breakout_pullback",
+        "enable_failed_breakout",
+        "enable_tr_fade",
+        "enable_wedge_reversal",
+        "enable_double_top_bottom",
+        "enable_mtr",
+      ];
+      const enabledCount = setupKeys.filter((k) => !!p[k]).length;
+      previewEl.innerHTML = `
+        <div class="risk-preview-desc">${escHtml(prof.description || "")}</div>
+        <div class="risk-preview-grid">
+          <div class="risk-kv"><span class="rk">启用 Setup</span><span class="rv">${enabledCount} / 9</span></div>
+          <div class="risk-kv"><span class="rk">实体 / CLV</span><span class="rv">${escHtml(p.trend_bar_body_ratio)} / ${escHtml(p.signal_bar_clv_min)}</span></div>
+          <div class="risk-kv"><span class="rk">SL缓冲 / EV</span><span class="rv">${escHtml(p.sl_buffer_atr)}ATR / ${escHtml(p.min_ev_r)}R</span></div>
+          <div class="risk-kv"><span class="rk">目标 Scalp/Sw</span><span class="rv">${escHtml(p.scalp_target_r)} / ${escHtml(p.swing_target_r)}R</span></div>
+          <div class="risk-kv"><span class="rk">分批 / 保本</span><span class="rv">${(Number(p.partial_close_pct) * 100).toFixed(0)}% / ${escHtml(p.be_trigger_r)}R</span></div>
+          <div class="risk-kv"><span class="rk">时间停 / TTL</span><span class="rv">${escHtml(p.time_stop_bars)}K / ${escHtml(p.entry_ttl_bars)}K</span></div>
+        </div>
+      `;
+    }
+  }
+
+  container.querySelectorAll("#bt-pa-seg button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      container.querySelectorAll("#bt-pa-seg button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.strategy_level = btn.dataset.paLevel || "";
+      syncPaProfilePreview();
+      updateCliPreview();
+    });
+  });
+  syncPaProfilePreview();
+
   function syncDaysControls() {
     const isRefresh = state.data_mode === "refresh";
     const labelEl = document.getElementById("bt-days-label");
@@ -678,6 +789,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
         exec_tf: state.exec_tf || null,
         ctx_tf: needsCtxTf() ? state.ctx_tf : null,
         risk_level: state.risk_level,
+        strategy_level: hasPaV21() && state.strategy_level ? state.strategy_level : null,
         data_mode: state.data_mode,
         days: state.days,
         save_db: state.save_db,

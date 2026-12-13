@@ -23,6 +23,7 @@ from quant_engine.adapters.binance_demo import BinanceDemoExecutor
 from quant_engine.adapters.binance_history import BinanceHistoryFetcher
 from quant_engine.backtest.runner import BacktestReport, BacktestRunner, ScenarioStats
 from quant_engine.config import RISK_LEVEL_META, AppConfig
+from quant_engine.strategy.pa_v2_1.config import PA_V21_PROFILE_META
 from quant_engine.dashboard.schemas import (
     BacktestJobRequest,
     DataSyncRequest,
@@ -134,6 +135,9 @@ def build_backtest_cli(req: BacktestJobRequest) -> str:
         parts.extend(["--days", str(req.days)])
     if req.risk_level:
         parts.extend(["--risk-level", req.risk_level])
+    has_v21 = ("pa_v2.1" in req.compare_strategies) if req.mode == "compare" else (req.strategy == "pa_v2.1")
+    if req.strategy_level and has_v21:
+        parts.extend(["--strategy-level", req.strategy_level])
     if not req.save_db:
         parts.append("--no-save-db")
     return " ".join(parts)
@@ -515,11 +519,17 @@ class WorkbenchTaskManager:
             else f"{req.exec_tf or '配置默认'}+{req.ctx_tf or '1h'}"
         )
         risk_short = RISK_LEVEL_META.get(req.risk_level or "", {}).get("short_label")
-        risk_suffix = f" · {risk_short}风控" if risk_short else ""
+        strat_short = PA_V21_PROFILE_META.get(req.strategy_level or "", {}).get("short_label")
+        suffix_parts = []
+        if risk_short:
+            suffix_parts.append(f"{risk_short}风控")
+        if strat_short:
+            suffix_parts.append(f"{strat_short}策略")
+        tag_suffix = f" · {'/'.join(suffix_parts)}" if suffix_parts else ""
         label = (
             f"A/B 对比 ({' vs '.join(req.compare_strategies)})"
             if req.mode == "compare"
-            else f"回测 {req.strategy} ({tf_desc}{risk_suffix})"
+            else f"回测 {req.strategy} ({tf_desc}{tag_suffix})"
         )
         title = f"{label} · {','.join(req.symbols)}"
 
@@ -542,6 +552,23 @@ class WorkbenchTaskManager:
                 f"费损≤{float(effective_risk.max_fee_to_risk_ratio)*100:.0f}% "
                 f"日熔断=-{float(effective_risk.daily_loss_limit_pct)*100:.1f}%/{effective_risk.max_consecutive_losses}连亏",
             )
+            has_v21 = ("pa_v2.1" in strategy_list)
+            effective_strategy_profile: dict[str, Any] | None = None
+            if has_v21:
+                strat_lvl_label = PA_V21_PROFILE_META.get(req.strategy_level or "", {}).get("label", "币种快照默认")
+                if req.strategy_level:
+                    effective_strategy_profile = self._cfg.strategy.all_strategy_profiles("pa_v2.1").get(req.strategy_level)
+                    if effective_strategy_profile:
+                        self._append_log(
+                            job,
+                            f"PA_V2.1 底层参数等级: {strat_lvl_label} | 实体≥{effective_strategy_profile['trend_bar_body_ratio']} "
+                            f"CLV≥{effective_strategy_profile['signal_bar_clv_min']} SL缓冲={effective_strategy_profile['sl_buffer_atr']}ATR "
+                            f"目标={effective_strategy_profile['scalp_target_r']}/{effective_strategy_profile['swing_target_r']}R "
+                            f"分批={float(effective_strategy_profile['partial_close_pct'])*100:.0f}% 保本={effective_strategy_profile['be_trigger_r']}R "
+                            f"时间停={effective_strategy_profile['time_stop_bars']}K",
+                        )
+                else:
+                    self._append_log(job, f"PA_V2.1 底层参数等级: {strat_lvl_label}")
 
             store = SQLiteStore(self._backtest_db_path) if req.save_db else None
             symbol_results: list[dict[str, Any]] = []
@@ -580,10 +607,12 @@ class WorkbenchTaskManager:
                         )
                         tf_pair = strat_exec_tf.value if is_single_tf else f"{strat_exec_tf.value}+{strat_ctx_tf.value}"
                         self._append_log(job, f"[{symbol}] 运行 {strat_id} ({tf_pair}) 70/30 IS/OOS 回测...")
+                        strat_level = req.strategy_level if strat_id == "pa_v2.1" else None
                         resolved_params = self._cfg.strategy.resolve_params(
                             strategy_id=strat_id,
                             symbol=symbol,
                             asset_class=instrument.asset_class,
+                            strategy_level=strat_level,
                         )
                         runner = BacktestRunner(
                             instrument=instrument,
@@ -596,6 +625,7 @@ class WorkbenchTaskManager:
                             strategy_params=resolved_params,
                             check_same_bar_sl=is_single_tf,
                             risk_level=req.risk_level,
+                            strategy_level=strat_level,
                         )
                         is_rep, oos_rep = runner.run_is_oos_split(bars, in_sample_ratio=0.7, run_tag=run_tag)
                         is_ser = _serialize_backtest_report(is_rep, initial_equity)
@@ -635,6 +665,8 @@ class WorkbenchTaskManager:
                 "save_db": req.save_db,
                 "risk_level": req.risk_level,
                 "risk_config": effective_risk.to_summary_dict(),
+                "strategy_level": req.strategy_level,
+                "strategy_profile_params": effective_strategy_profile,
                 "run_ids": all_run_ids,
                 "symbols": symbol_results,
             }

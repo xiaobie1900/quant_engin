@@ -33,6 +33,7 @@ class BacktestJobRequest(BaseModel):
     save_db: bool = True
     initial_equity: float = Field(default=10000.0, gt=0, le=10_000_000.0)
     risk_level: RiskLevelLiteral | None = None
+    strategy_level: RiskLevelLiteral | None = None
 
     @field_validator("symbols")
     @classmethod
@@ -48,6 +49,10 @@ class BacktestJobRequest(BaseModel):
             self.ctx_tf = None
         elif self.mode == "compare" and all(s in SINGLE_TF_STRATEGIES for s in self.compare_strategies):
             self.ctx_tf = None
+        if self.mode == "single" and self.strategy != "pa_v2.1":
+            self.strategy_level = None
+        elif self.mode == "compare" and "pa_v2.1" not in self.compare_strategies:
+            self.strategy_level = None
         if self.data_mode == "refresh" and self.days is None:
             self.days = 90
         return self

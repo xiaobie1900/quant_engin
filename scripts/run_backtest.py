@@ -176,6 +176,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Risk profile preset (conservative | moderate | aggressive; omit to use YAML risk config)",
     )
+    parser.add_argument(
+        "--strategy-level",
+        choices=["conservative", "moderate", "aggressive"],
+        default=None,
+        help="Strategy parameter profile for pa_v2.1 (conservative | moderate | aggressive; omit to use active_snapshots)",
+    )
     parser.add_argument("--config", default="config/settings.example.yaml", help="Path to YAML config")
     return parser.parse_args()
 
@@ -193,7 +199,8 @@ def main() -> None:
     print(
         f"Risk Profile: {args.risk_level or 'yaml-default'} "
         f"(risk={effective_risk.risk_per_trade_pct}, lev={effective_risk.max_leverage}x, "
-        f"fee_cap={effective_risk.max_fee_to_risk_ratio}, daily_limit={effective_risk.daily_loss_limit_pct})"
+        f"fee_cap={effective_risk.max_fee_to_risk_ratio}, daily_limit={effective_risk.daily_loss_limit_pct}) | "
+        f"PA_V2.1 Strategy Profile: {args.strategy_level or 'active_snapshots'}"
     )
 
     explicit_exec_tf = Timeframe(args.exec_tf) if args.exec_tf else None
@@ -226,10 +233,12 @@ def main() -> None:
                     if is_single_tf
                     else (Timeframe.H1 if strat_id == "pa_v1_mvp" and args.compare else (ctx_tf or Timeframe.H1))
                 )
+                strat_level = args.strategy_level if strat_id == "pa_v2.1" else None
                 resolved_params = cfg.strategy.resolve_params(
                     strategy_id=strat_id,
                     symbol=symbol,
                     asset_class=instrument.asset_class,
+                    strategy_level=strat_level,
                 )
                 runner = BacktestRunner(
                     instrument=instrument,
@@ -242,6 +251,7 @@ def main() -> None:
                     strategy_params=resolved_params,
                     check_same_bar_sl=is_single_tf,
                     risk_level=args.risk_level,
+                    strategy_level=strat_level,
                 )
                 is_rep, oos_rep = runner.run_is_oos_split(bars, in_sample_ratio=0.7, run_tag=run_tag)
                 _print_report(f"{symbol} [In-Sample 70%]", is_rep, initial_equity)

@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from quant_engine.config import RISK_LEVEL_META, RISK_LEVEL_ORDER, AppConfig
+from quant_engine.strategy.pa_v2_1.config import PA_V21_PROFILE_META, PA_V21_PROFILE_ORDER
 from quant_engine.dashboard.schemas import (
     BacktestJobRequest,
     DataSyncRequest,
@@ -491,6 +492,19 @@ def create_app(
                 for key, preset in cfg.all_risk_presets().items()
             },
             "risk_preset_order": list(RISK_LEVEL_ORDER),
+            "strategy_profiles": {
+                "pa_v2.1": {
+                    key: {
+                        "key": key,
+                        "label": PA_V21_PROFILE_META.get(key, {}).get("label", key),
+                        "short_label": PA_V21_PROFILE_META.get(key, {}).get("short_label", key),
+                        "description": PA_V21_PROFILE_META.get(key, {}).get("description", ""),
+                        "params": params_dict,
+                    }
+                    for key, params_dict in cfg.strategy.all_strategy_profiles("pa_v2.1").items()
+                }
+            },
+            "strategy_profile_order": list(PA_V21_PROFILE_ORDER),
         }
 
     @app.post("/api/jobs/backtest", response_model=JobSnapshot)

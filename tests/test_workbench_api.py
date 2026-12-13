@@ -594,4 +594,89 @@ def test_risk_presets_resolution_and_backtest_job_levels(tmp_path: Path) -> None
         assert {"conservative", "aggressive"}.issubset(levels_in_runs)
 
 
+def test_pa_v2_1_strategy_profiles_and_backtest_job_levels(tmp_path: Path) -> None:
+    import pytest
+
+    pq_dir = tmp_path / "parquet"
+    bt_db = tmp_path / "backtest.db"
+    ParquetBarStore(pq_dir).write_bars("BTCUSDT", Timeframe.M5, _make_bars("BTCUSDT", 80))
+
+    example_cfg = AppConfig.from_yaml("config/settings.example.yaml")
+    profiles = example_cfg.strategy.all_strategy_profiles("pa_v2.1")
+    assert set(profiles) == {"conservative", "moderate", "aggressive"}
+
+    con_p = example_cfg.strategy.resolve_params("pa_v2.1", "BTCUSDT", strategy_level="conservative")
+    mod_p = example_cfg.strategy.resolve_params("pa_v2.1", "BTCUSDT", strategy_level="moderate")
+    agg_p = example_cfg.strategy.resolve_params("pa_v2.1", "BTCUSDT", strategy_level="aggressive")
+    assert con_p["signal_bar_clv_min"] == "0.62"
+    assert con_p["partial_close_pct"] == "0.70"
+    assert con_p["enable_breakout_pullback"] is False
+    assert mod_p["signal_bar_clv_min"] == "0.58"
+    assert mod_p["be_trigger_r"] == "1.60"
+    assert agg_p["signal_bar_clv_min"] == "0.52"
+    assert agg_p["enable_tr_fade"] is True
+
+    # Default (None) still resolves per-symbol active_snapshots cleanly
+    snap_p = example_cfg.strategy.resolve_params("pa_v2.1", "BTCUSDT", strategy_level=None)
+    assert snap_p["enable_breakout_pullback"] is True
+
+    with pytest.raises(ValueError, match="Unsupported strategy_level"):
+        example_cfg.strategy.resolve_params("pa_v2.1", "BTCUSDT", strategy_level="yolo")
+
+    cfg = AppConfig(
+        storage=StorageConfig(
+            backtest_db_path=bt_db,
+            demo_db_path=tmp_path / "demo.db",
+            mainnet_db_path=tmp_path / "mainnet.db",
+            parquet_dir=pq_dir,
+        )
+    )
+
+    with TestClient(create_app({EnvMode.BACKTEST: bt_db}, app_config=cfg)) as client:
+        meta = client.get("/api/workbench/meta").json()
+        assert meta["strategy_profile_order"] == ["conservative", "moderate", "aggressive"]
+        v21_profiles = meta["strategy_profiles"]["pa_v2.1"]
+        assert v21_profiles["conservative"]["params"]["partial_close_pct"] == "0.70"
+        assert v21_profiles["moderate"]["params"]["be_trigger_r"] == "1.60"
+        assert v21_profiles["aggressive"]["params"]["enable_tr_fade"] is True
+
+        bad = client.post(
+            "/api/jobs/backtest",
+            json={"symbols": ["BTCUSDT"], "strategy": "pa_v2.1", "strategy_level": "yolo"},
+        )
+        assert bad.status_code == 422
+
+        for level, expected_clv, expected_ts in [
+            ("conservative", "0.62", 16),
+            ("aggressive", "0.52", 28),
+        ]:
+            resp = client.post(
+                "/api/jobs/backtest",
+                json={
+                    "symbols": ["BTCUSDT"],
+                    "mode": "single",
+                    "strategy": "pa_v2.1",
+                    "exec_tf": "15m",
+                    "risk_level": level,
+                    "strategy_level": level,
+                    "data_mode": "cache",
+                    "save_db": True,
+                },
+            )
+            assert resp.status_code == 200
+            snap = resp.json()
+            assert f"--risk-level {level}" in snap["cli_command"]
+            assert f"--strategy-level {level}" in snap["cli_command"]
+            done = _wait_job(client, snap["job_id"])
+            assert done["status"] == "SUCCEEDED", done.get("error")
+            assert done["result"]["strategy_level"] == level
+            assert done["result"]["strategy_profile_params"]["signal_bar_clv_min"] == expected_clv
+            assert done["result"]["strategy_profile_params"]["time_stop_bars"] == expected_ts
+
+        runs = client.get("/api/runs?env_mode=BACKTEST").json()
+        slevels = {r["params"].get("strategy_level") for r in runs}
+        assert {"conservative", "aggressive"}.issubset(slevels)
+
+
+
 

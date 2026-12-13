@@ -12,6 +12,12 @@ from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, Settings
 
 from quant_engine.domain.enums import AssetClass, EnvMode, SessionCalendar, Timeframe
 from quant_engine.domain.models import FeeProfile, InstrumentSpec
+from quant_engine.strategy.pa_v2_1.config import (
+    PA_V21_PROFILE_META,
+    PA_V21_PROFILE_ORDER,
+    PaV21Config,
+    default_pa_v2_1_profiles,
+)
 
 _YAML_OVERRIDES: ContextVar[dict[str, Any] | None] = ContextVar("_YAML_OVERRIDES", default=None)
 
@@ -298,6 +304,9 @@ class StrategyProfileConfig(BaseModel):
             "pa_v2.1:ETHUSDT": Timeframe.M30,
         }
     )
+    strategy_profiles: dict[str, dict[str, dict[str, Any]]] = Field(
+        default_factory=lambda: {"pa_v2.1": default_pa_v2_1_profiles()}
+    )
     active_snapshots: dict[str, dict[str, Any]] = Field(
         default_factory=lambda: {
             "pa_v2.1:BTCUSDT": {
@@ -368,8 +377,9 @@ class StrategyProfileConfig(BaseModel):
         symbol: str,
         asset_class: AssetClass = AssetClass.CRYPTO_PERP,
         active_snapshot: dict[str, Any] | None = None,
+        strategy_level: str | None = None,
     ) -> dict[str, Any]:
-        """Resolve effective parameters via Layer 0 -> Layer 1 -> Layer 2 -> Layer 3 merge."""
+        """Resolve effective parameters via Layer 0 -> Layer 1 -> Layer 2 -> Layer 3 (or StrategyLevel) merge."""
         # Layer 0: Strategy Global Defaults
         resolved: dict[str, Any] = dict(self.global_defaults.get(strategy_id, {}))
 
@@ -383,15 +393,46 @@ class StrategyProfileConfig(BaseModel):
         if sym_override is not None and sym_override.params:
             resolved = _deep_merge(resolved, sym_override.params)
 
-        # Layer 3: ActiveParamSnapshot (configured or passed directly)
-        snap_key = f"{strategy_id}:{symbol}"
-        configured_snap = self.active_snapshots.get(snap_key) or self.active_snapshots.get(symbol)
-        if configured_snap:
-            resolved = _deep_merge(resolved, configured_snap)
+        # Layer 3: Explicit strategy_level profile overrides active_snapshots when chosen
+        if strategy_level and strategy_level.strip() and strategy_level.strip().lower() != "default":
+            lvl = strategy_level.strip().lower()
+            profiles_for_strat = self.strategy_profiles.get(strategy_id) or (
+                default_pa_v2_1_profiles() if strategy_id == "pa_v2.1" else {}
+            )
+            if lvl not in profiles_for_strat:
+                if strategy_id == "pa_v2.1" and lvl in default_pa_v2_1_profiles():
+                    profile_dict = default_pa_v2_1_profiles()[lvl]
+                else:
+                    allowed = ", ".join(PA_V21_PROFILE_ORDER)
+                    raise ValueError(
+                        f"Unsupported strategy_level '{strategy_level}' for '{strategy_id}'. Allowed: {allowed}"
+                    )
+            else:
+                profile_dict = profiles_for_strat[lvl]
+            resolved = _deep_merge(resolved, profile_dict)
+        else:
+            # Default Layer 3: ActiveParamSnapshot (configured or passed directly)
+            snap_key = f"{strategy_id}:{symbol}"
+            configured_snap = self.active_snapshots.get(snap_key) or self.active_snapshots.get(symbol)
+            if configured_snap:
+                resolved = _deep_merge(resolved, configured_snap)
+
         if active_snapshot:
             resolved = _deep_merge(resolved, active_snapshot)
 
         return resolved
+
+    def all_strategy_profiles(self, strategy_id: str = "pa_v2.1") -> dict[str, dict[str, Any]]:
+        """Return ordered Conservative / Moderate / Aggressive strategy parameter profiles with full PaV21 fields."""
+        if strategy_id != "pa_v2.1":
+            return dict(self.strategy_profiles.get(strategy_id, {}))
+        defaults = default_pa_v2_1_profiles()
+        configured = self.strategy_profiles.get(strategy_id, {})
+        ordered: dict[str, dict[str, Any]] = {}
+        for key in PA_V21_PROFILE_ORDER:
+            raw = configured.get(key, defaults[key])
+            ordered[key] = PaV21Config.from_dict(raw).to_dict()
+        return ordered
 
 
 class SymbolConfig(BaseModel):

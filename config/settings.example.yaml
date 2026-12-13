@@ -75,6 +75,87 @@ strategy:
   strategy_exec_tfs:
     "pa_v2.1:BTCUSDT": "15m"
     "pa_v2.1:ETHUSDT": "30m"
+  # 针对 PA_V2.1 底层参数（PaV21Config）经 4 折 WFO + 联合组合寻优的三档预设（可通过 --strategy-level 或回测页面选择）
+  strategy_profiles:
+    "pa_v2.1":
+      conservative:
+        enable_h2_l2_ema: true
+        enable_h1_l1_tight: true
+        enable_first_ema_gap: true
+        enable_breakout_pullback: false
+        enable_failed_breakout: true
+        enable_tr_fade: false
+        enable_wedge_reversal: true
+        enable_double_top_bottom: false
+        enable_mtr: true
+        trend_bar_body_ratio: "0.60"
+        trend_bar_clv_min: "0.64"
+        signal_bar_clv_min: "0.62"
+        min_ev_r: "0.05"
+        sl_buffer_atr: "0.15"
+        scalp_target_r: "1.60"
+        swing_target_r: "2.20"
+        partial_close_pct: "0.70"
+        be_trigger_r: "1.40"
+        be_fee_buffer_r: "0.10"
+        trail_buffer_atr: "0.15"
+        time_stop_bars: 16
+        entry_ttl_bars: 2
+        min_bars_between_signals: 3
+        enable_strong_reversal_exit: false
+        enable_weak_ft_tighten: true
+      moderate:
+        enable_h2_l2_ema: true
+        enable_h1_l1_tight: true
+        enable_first_ema_gap: true
+        enable_breakout_pullback: false
+        enable_failed_breakout: true
+        enable_tr_fade: false
+        enable_wedge_reversal: true
+        enable_double_top_bottom: false
+        enable_mtr: true
+        trend_bar_body_ratio: "0.60"
+        trend_bar_clv_min: "0.60"
+        signal_bar_clv_min: "0.58"
+        min_ev_r: "0.02"
+        sl_buffer_atr: "0.15"
+        scalp_target_r: "1.80"
+        swing_target_r: "2.40"
+        partial_close_pct: "0.60"
+        be_trigger_r: "1.60"
+        be_fee_buffer_r: "0.10"
+        trail_buffer_atr: "0.12"
+        time_stop_bars: 20
+        entry_ttl_bars: 2
+        min_bars_between_signals: 2
+        enable_strong_reversal_exit: false
+        enable_weak_ft_tighten: true
+      aggressive:
+        enable_h2_l2_ema: true
+        enable_h1_l1_tight: true
+        enable_first_ema_gap: true
+        enable_breakout_pullback: false
+        enable_failed_breakout: true
+        enable_tr_fade: true
+        enable_wedge_reversal: true
+        enable_double_top_bottom: true
+        enable_mtr: true
+        trend_bar_body_ratio: "0.48"
+        trend_bar_clv_min: "0.60"
+        signal_bar_clv_min: "0.52"
+        min_ev_r: "0.00"
+        sl_buffer_atr: "0.20"
+        scalp_target_r: "2.00"
+        swing_target_r: "2.60"
+        partial_close_pct: "0.50"
+        be_trigger_r: "1.60"
+        be_fee_buffer_r: "0.08"
+        trail_buffer_atr: "0.15"
+        time_stop_bars: 28
+        entry_ttl_bars: 3
+        min_bars_between_signals: 1
+        enable_strong_reversal_exit: false
+        enable_weak_ft_tighten: false
   active_snapshots:
     "pa_v2.1:BTCUSDT":
       enable_h2_l2_ema: true

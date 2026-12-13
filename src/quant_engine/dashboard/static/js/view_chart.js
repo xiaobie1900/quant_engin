@@ -370,10 +370,14 @@ function updateKpiStrip() {
   rEl.textContent = `${avgR >= 0 ? "+" : ""}${avgR.toFixed(3)}R`;
   rEl.className = `kpi-value ${avgR >= 0 ? "pos" : "neg"}`;
   const rLvl = currentDetail.run?.params?.risk_level;
-  const rLvlLabel = { conservative: "保守", moderate: "中等", aggressive: "激进" }[rLvl] || "";
+  const sLvl = currentDetail.run?.params?.strategy_level;
+  const lvlMap = { conservative: "保守", moderate: "中等", aggressive: "激进" };
+  const rLvlLabel = lvlMap[rLvl] || "";
+  const sLvlLabel = lvlMap[sLvl] || "";
   const rLev = currentDetail.run?.params?.max_leverage;
-  const rExtra = rLvlLabel ? ` <span class="risk-tier-pill ${escHtml(rLvl)}">${escHtml(rLvlLabel)}${rLev ? ` ${escHtml(rLev)}x` : ""}</span>` : "";
-  document.getElementById("kpi-runenv").innerHTML = `<span class="badge ${currentDetail.run.env_mode}">${currentDetail.run.env_mode}</span>${rExtra}`;
+  const rExtra = rLvlLabel ? ` <span class="risk-tier-pill ${escHtml(rLvl)}">风控:${escHtml(rLvlLabel)}${rLev ? ` ${escHtml(rLev)}x` : ""}</span>` : "";
+  const sExtra = sLvlLabel ? ` <span class="risk-tier-pill ${escHtml(sLvl)}">策略:${escHtml(sLvlLabel)}</span>` : "";
+  document.getElementById("kpi-runenv").innerHTML = `<span class="badge ${currentDetail.run.env_mode}">${currentDetail.run.env_mode}</span>${rExtra}${sExtra}`;
 
   document.getElementById("kpi-mfe").textContent = `+${avgMfe.toFixed(2)}R / ${avgMae.toFixed(2)}R`;
   document.getElementById("kpi-orders").textContent = `${currentDetail.orders.length} 笔委托`;
