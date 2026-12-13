@@ -270,3 +270,95 @@ def test_dashboard_computes_trade_margin_roi_from_entry_fills(tmp_path: Path) ->
 
     assert trades["pos_no_fill"]["margin_used"] is None
     assert trades["pos_no_fill"]["margin_roi_pct"] is None
+
+
+def test_dashboard_computes_order_notional_usdt(tmp_path: Path) -> None:
+    from quant_engine.domain.enums import OrderPurpose, OrderStatus, OrderType, Side
+    from quant_engine.domain.models import FillEvent, OrderSpec, RunRecord
+
+    bt_db = tmp_path / "backtest.db"
+    store = SQLiteStore(bt_db)
+    store.upsert_run(
+        RunRecord(
+            run_id="bt_ord_usdt",
+            env_mode=EnvMode.BACKTEST,
+            name="委托单U本位测试",
+            symbol="ETHUSDT",
+            started_at=1700006400000,
+        )
+    )
+    # 1. LIMIT order with price -> 2.0 * 2500 = 5000.00 U
+    store.save_order(
+        OrderSpec(
+            client_order_id="ord_limit",
+            position_id="pos_1",
+            symbol="ETHUSDT",
+            side=Side.LONG,
+            purpose=OrderPurpose.LIMIT_TP,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("2.0"),
+            price=Decimal("2500"),
+            reduce_only=True,
+            ts_event=1700006400000,
+        ),
+        run_id="bt_ord_usdt",
+    )
+    # 2. STOP_MARKET order with stop_price -> 1.5 * 1900 = 2850.00 U
+    store.save_order(
+        OrderSpec(
+            client_order_id="ord_stop",
+            position_id="pos_1",
+            symbol="ETHUSDT",
+            side=Side.SHORT,
+            purpose=OrderPurpose.INITIAL_SL,
+            order_type=OrderType.STOP_MARKET,
+            quantity=Decimal("1.5"),
+            stop_price=Decimal("1900"),
+            reduce_only=True,
+            ts_event=1700006500000,
+        ),
+        run_id="bt_ord_usdt",
+    )
+    # 3. MARKET order without price/stop_price -> falls back to actual fill price 2000 -> 1.25 * 2000 = 2500.00 U
+    store.save_order(
+        OrderSpec(
+            client_order_id="ord_mkt",
+            position_id="pos_1",
+            symbol="ETHUSDT",
+            side=Side.LONG,
+            purpose=OrderPurpose.ENTRY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("1.25"),
+            ts_event=1700006400000,
+        ),
+        run_id="bt_ord_usdt",
+    )
+    store.save_fill(
+        FillEvent(
+            client_order_id="ord_mkt",
+            exchange_order_id="ex_mkt",
+            position_id="pos_1",
+            symbol="ETHUSDT",
+            purpose=OrderPurpose.ENTRY,
+            side=Side.LONG,
+            order_type=OrderType.MARKET,
+            fill_price=Decimal("2000"),
+            quantity=Decimal("1.25"),
+            fee=Decimal("1.0"),
+            fee_asset="USDT",
+            status=OrderStatus.FILLED,
+            ts_event=1700006400000,
+        ),
+        run_id="bt_ord_usdt",
+    )
+    store.close()
+
+    client = TestClient(create_app({EnvMode.BACKTEST: bt_db}))
+    resp = client.get("/api/runs/bt_ord_usdt/detail?timeframe=5m")
+    assert resp.status_code == 200
+    orders = {o["client_order_id"]: o for o in resp.json()["orders"]}
+
+    assert orders["ord_limit"]["notional_usdt"] == "5000.00"
+    assert orders["ord_stop"]["notional_usdt"] == "2850.00"
+    assert orders["ord_mkt"]["notional_usdt"] == "2500.00"
+    assert orders["ord_mkt"]["ref_price"] == "2000"

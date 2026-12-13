@@ -69,7 +69,12 @@ const TABLE_COLUMNS = {
     { key: "side", label: "方向", type: "string", get: (o) => o.side },
     { key: "purpose", label: "用途", type: "string", get: (o) => o.purpose },
     { key: "order_type", label: "类型", type: "string", get: (o) => o.order_type },
-    { key: "quantity", label: "数量", type: "number", get: (o) => Number(o.quantity) },
+    {
+      key: "notional_usdt",
+      label: "数量 (U)",
+      type: "number",
+      get: (o) => (o.notional_usdt !== null && o.notional_usdt !== undefined ? Number(o.notional_usdt) : null),
+    },
     { key: "price", label: "价格/触发价", type: "number", get: (o) => (o.price || o.stop_price ? Number(o.price || o.stop_price) : null) },
     { key: "reason_code", label: "触发码", type: "string", get: (o) => o.reason_code || "" },
     { key: "reason_detail", label: "订单理由", type: "string", get: (o) => o.reason_detail || "" },
@@ -437,8 +442,11 @@ function renderTable() {
     container.innerHTML = `<table>${renderTableHeader("signals")}<tbody>${rows || '<tr><td colspan="9" class="muted">暂无匹配的信号记录</td></tr>'}</tbody></table>`;
   } else if (currentTab === "orders") {
     const rows = getFilteredSortedEntries("orders", currentDetail.orders)
-      .map(
-        ({ item: o, origIdx }) => `
+      .map(({ item: o, origIdx }) => {
+        const hasUsdt = o.notional_usdt !== null && o.notional_usdt !== undefined && !Number.isNaN(Number(o.notional_usdt));
+        const usdtText = hasUsdt ? `${Number(o.notional_usdt).toFixed(2)} U` : "-";
+        const qtyTitle = `币本位数量: ${o.quantity}${o.ref_price ? ` · 参考价 ${o.ref_price}` : ""}`;
+        return `
         <tr class="clickable" data-type="order" data-idx="${origIdx}">
           <td class="mono">${fmtTs(o.ts_event)}</td>
           <td class="mono">${escHtml(o.client_order_id)}</td>
@@ -446,12 +454,12 @@ function renderTable() {
           <td><span class="badge ${escHtml(o.side)}">${escHtml(o.side)}</span></td>
           <td class="mono">${escHtml(o.purpose)}</td>
           <td class="mono">${escHtml(o.order_type)}</td>
-          <td class="num">${escHtml(o.quantity)}</td>
+          <td class="num" title="${escHtml(qtyTitle)}">${usdtText}</td>
           <td class="num">${escHtml(o.price || o.stop_price || "MARKET")}</td>
           <td class="mono">${escHtml(o.reason_code || "-")}</td>
           <td title="${escHtml(o.reason_detail || "")}">${escHtml((o.reason_detail || "-").slice(0, 38))}</td>
-        </tr>`
-      )
+        </tr>`;
+      })
       .join("");
     container.innerHTML = `<table>${renderTableHeader("orders")}<tbody>${rows || '<tr><td colspan="10" class="muted">暂无匹配的委托记录</td></tr>'}</tbody></table>`;
   } else {
@@ -588,10 +596,15 @@ function renderTable() {
         const snap = findClosestSnapshot(o.ts_event);
         renderSnapshotZones(snap, [{ price: o.price || o.stop_price, color: pal.warn, title: o.purpose }]);
         focusChartOn(o.ts_event, o.ts_event);
+        const usdtDetail =
+          o.notional_usdt !== null && o.notional_usdt !== undefined
+            ? `${Number(o.notional_usdt).toFixed(2)} U (币本位 ${o.quantity})`
+            : `${o.quantity}`;
         renderInspectorHtml(`
           <div class="rationale-card">
             <div class="rationale-row"><span class="k">委托 ID</span><span class="v mono">${escHtml(o.client_order_id)}</span></div>
             <div class="rationale-row"><span class="k">用途 / 类型</span><span class="v mono">${escHtml(o.purpose)} / ${escHtml(o.order_type)}</span></div>
+            <div class="rationale-row"><span class="k">数量 (U)</span><span class="v num">${escHtml(usdtDetail)}</span></div>
             <div class="rationale-row"><span class="k">触发码</span><span class="v mono">${escHtml(o.reason_code || "-")}</span></div>
             <div class="rationale-row"><span class="k">订单理由</span><span class="v">${escHtml(o.reason_detail || "-")}</span></div>
           </div>

@@ -62,6 +62,42 @@ def _build_entry_notional_map(fills: list[Any]) -> dict[str, Decimal]:
     return totals
 
 
+def _build_fill_vwap_by_order(fills: list[Any]) -> dict[str, Decimal]:
+    """Compute volume-weighted fill price per client_order_id for MARKET order U-notional lookup."""
+    notional_by_coid: dict[str, Decimal] = {}
+    qty_by_coid: dict[str, Decimal] = {}
+    for f in fills:
+        notional_by_coid[f.client_order_id] = notional_by_coid.get(f.client_order_id, ZERO) + (
+            f.fill_price * f.quantity
+        )
+        qty_by_coid[f.client_order_id] = qty_by_coid.get(f.client_order_id, ZERO) + f.quantity
+    return {
+        coid: (notional_by_coid[coid] / qty)
+        for coid, qty in qty_by_coid.items()
+        if qty > ZERO
+    }
+
+
+def _resolve_order_ref_price(
+    order: Any,
+    fill_vwap_by_coid: dict[str, Decimal],
+    bar_closes: list[tuple[int, Decimal]],
+) -> Decimal | None:
+    """Resolve reference price for an order: limit/stop price -> actual fill VWAP -> nearest bar close."""
+    if order.price is not None and order.price > ZERO:
+        return order.price
+    if order.stop_price is not None and order.stop_price > ZERO:
+        return order.stop_price
+    fill_px = fill_vwap_by_coid.get(order.client_order_id)
+    if fill_px is not None and fill_px > ZERO:
+        return fill_px
+    if bar_closes:
+        nearest = min(bar_closes, key=lambda item: abs(item[0] - order.ts_event))
+        if nearest[1] > ZERO:
+            return nearest[1]
+    return None
+
+
 def create_app(
     db_paths: dict[EnvMode, Path | str] | Path | str,
     app_config: AppConfig | None = None,
@@ -212,6 +248,8 @@ def create_app(
         run_params = json.loads(run.params_json or "{}")
         effective_leverage = _resolve_run_leverage(run_params, cfg.risk.max_leverage)
         entry_notional_by_pos = _build_entry_notional_map(fills)
+        fill_vwap_by_coid = _build_fill_vwap_by_order(fills)
+        bar_closes = [(b.ts_close, b.close) for b in bars]
 
         trade_payloads: list[dict[str, Any]] = []
         for t in trades:
@@ -292,6 +330,16 @@ def create_app(
                     "purpose": o.purpose.value,
                     "order_type": o.order_type.value,
                     "quantity": str(o.quantity),
+                    "ref_price": (
+                        f"{ref_px:.4f}".rstrip("0").rstrip(".")
+                        if (ref_px := _resolve_order_ref_price(o, fill_vwap_by_coid, bar_closes)) is not None
+                        else None
+                    ),
+                    "notional_usdt": (
+                        f"{(o.quantity * ref_px):.2f}"
+                        if ref_px is not None
+                        else None
+                    ),
                     "price": str(o.price) if o.price is not None else None,
                     "stop_price": str(o.stop_price) if o.stop_price is not None else None,
                     "reduce_only": o.reduce_only,
