@@ -144,6 +144,7 @@ class StrategyProfileConfig(BaseModel):
     global_defaults: dict[str, dict[str, Any]] = Field(
         default_factory=lambda: {
             "pa_v1_mvp": {},
+            "pa_v2.1": {},
             "pa_v2": {
                 "enable_h2_l2": True,
                 "enable_bo_retest": True,

@@ -25,10 +25,17 @@ from quant_engine.storage.sqlite_store import SQLiteStore
 
 ZERO = Decimal("0")
 
-DEFAULT_TF_PAIRS: tuple[tuple[Timeframe, Timeframe], ...] = (
+DEFAULT_TF_PAIRS: tuple[tuple[Timeframe, Timeframe | None], ...] = (
     (Timeframe.M5, Timeframe.H1),
     (Timeframe.M15, Timeframe.H1),
     (Timeframe.M15, Timeframe.H4),
+)
+
+DEFAULT_SINGLE_TFS: tuple[tuple[Timeframe, Timeframe | None], ...] = (
+    (Timeframe.M5, None),
+    (Timeframe.M15, None),
+    (Timeframe.M30, None),
+    (Timeframe.H1, None),
 )
 
 SETUP_ABLATION_PRESETS: list[tuple[str, dict[str, Any]]] = [
@@ -38,6 +45,97 @@ SETUP_ABLATION_PRESETS: list[tuple[str, dict[str, Any]]] = [
     ("SWEEP_ONLY", {"enable_h2_l2": False, "enable_bo_retest": False, "enable_failed_bo_sweep": True, "enable_mtr_reversal": False}),
     ("ALL_WITH_MTR", {"enable_h2_l2": True, "enable_bo_retest": True, "enable_failed_bo_sweep": True, "enable_mtr_reversal": True}),
 ]
+
+PA_V2_1_ABLATION_PRESETS: list[tuple[str, dict[str, Any]]] = [
+    (
+        "ALL_9",
+        {
+            "enable_h2_l2_ema": True,
+            "enable_h1_l1_tight": True,
+            "enable_first_ema_gap": True,
+            "enable_breakout_pullback": True,
+            "enable_failed_breakout": True,
+            "enable_tr_fade": True,
+            "enable_wedge_reversal": True,
+            "enable_double_top_bottom": True,
+            "enable_mtr": True,
+        },
+    ),
+    (
+        "TREND_PB",
+        {
+            "enable_h2_l2_ema": True,
+            "enable_h1_l1_tight": True,
+            "enable_first_ema_gap": True,
+            "enable_breakout_pullback": True,
+            "enable_failed_breakout": False,
+            "enable_tr_fade": False,
+            "enable_wedge_reversal": False,
+            "enable_double_top_bottom": False,
+            "enable_mtr": False,
+        },
+    ),
+    (
+        "TREND_MTR",
+        {
+            "enable_h2_l2_ema": True,
+            "enable_h1_l1_tight": False,
+            "enable_first_ema_gap": True,
+            "enable_breakout_pullback": True,
+            "enable_failed_breakout": False,
+            "enable_tr_fade": False,
+            "enable_wedge_reversal": False,
+            "enable_double_top_bottom": True,
+            "enable_mtr": True,
+        },
+    ),
+    (
+        "RANGE_FBO",
+        {
+            "enable_h2_l2_ema": False,
+            "enable_h1_l1_tight": False,
+            "enable_first_ema_gap": False,
+            "enable_breakout_pullback": False,
+            "enable_failed_breakout": True,
+            "enable_tr_fade": True,
+            "enable_wedge_reversal": False,
+            "enable_double_top_bottom": True,
+            "enable_mtr": False,
+        },
+    ),
+    (
+        "REVERSAL_CORE",
+        {
+            "enable_h2_l2_ema": False,
+            "enable_h1_l1_tight": False,
+            "enable_first_ema_gap": False,
+            "enable_breakout_pullback": False,
+            "enable_failed_breakout": True,
+            "enable_tr_fade": False,
+            "enable_wedge_reversal": True,
+            "enable_double_top_bottom": True,
+            "enable_mtr": True,
+        },
+    ),
+    (
+        "SWING_SELECT",
+        {
+            "enable_h2_l2_ema": True,
+            "enable_h1_l1_tight": False,
+            "enable_first_ema_gap": True,
+            "enable_breakout_pullback": True,
+            "enable_failed_breakout": True,
+            "enable_tr_fade": False,
+            "enable_wedge_reversal": True,
+            "enable_double_top_bottom": True,
+            "enable_mtr": True,
+        },
+    ),
+]
+
+
+def _tf_label(exec_tf: Timeframe, ctx_tf: Timeframe | None) -> str:
+    return exec_tf.value if ctx_tf is None else f"{exec_tf.value}+{ctx_tf.value}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +152,7 @@ class RollingWFOFold:
 class AblationResult:
     timeframe_pair: str
     exec_tf: Timeframe
-    ctx_tf: Timeframe
+    ctx_tf: Timeframe | None
     preset_name: str
     params: dict[str, Any]
     trades: int
@@ -69,7 +167,7 @@ class EvolutionCandidate:
     experiment_id: str
     timeframe_pair: str
     exec_tf: Timeframe
-    ctx_tf: Timeframe
+    ctx_tf: Timeframe | None
     params: dict[str, Any]
     is_expectancy_r: Decimal
     oos_expectancy_r: Decimal
@@ -150,10 +248,11 @@ def _eval_ablation_worker(payload: tuple[Any, ...]) -> AblationResult:
         ctx_tf=ctx_tf,
         strategy_params=params,
         fast_eval=True,
+        check_same_bar_sl=(strategy_id == "pa_v2.1"),
     )
     rep = runner.run(bars)
     return AblationResult(
-        timeframe_pair=f"{exec_tf.value}+{ctx_tf.value}",
+        timeframe_pair=_tf_label(exec_tf, ctx_tf),
         exec_tf=exec_tf,
         ctx_tf=ctx_tf,
         preset_name=preset_name,
@@ -177,6 +276,15 @@ class EvolutionEngine:
         "partial_close_pct",
         "time_stop_bars",
     ]
+    PA_V2_1_NUMERIC_KEYS = [
+        "signal_bar_clv_min",
+        "sl_buffer_atr",
+        "scalp_target_r",
+        "swing_target_r",
+        "be_trigger_r",
+        "time_stop_bars",
+        "wr_broad_pullback",
+    ]
 
     def __init__(
         self,
@@ -196,14 +304,19 @@ class EvolutionEngine:
     def run_stage1_ablation(
         self,
         bars: list[Bar],
-        tf_pairs: tuple[tuple[Timeframe, Timeframe], ...] = DEFAULT_TF_PAIRS,
+        tf_pairs: tuple[tuple[Timeframe, Timeframe | None], ...] | None = None,
         base_params: dict[str, Any] | None = None,
         workers: int = 1,
     ) -> list[AblationResult]:
-        """Stage 1: evaluate timeframe pairs × setup toggle presets in fast_eval memory mode."""
+        """Stage 1: evaluate timeframe pool × setup toggle presets in fast_eval memory mode."""
+        is_v21 = self.strategy_id == "pa_v2.1"
+        effective_tfs = tf_pairs if tf_pairs is not None else (DEFAULT_SINGLE_TFS if is_v21 else DEFAULT_TF_PAIRS)
+        presets = PA_V2_1_ABLATION_PRESETS if is_v21 else SETUP_ABLATION_PRESETS
+
         tasks: list[tuple[Any, ...]] = []
-        for exec_tf, ctx_tf in tf_pairs:
-            for preset_name, preset_flags in SETUP_ABLATION_PRESETS:
+        for exec_tf, ctx_tf in effective_tfs:
+            eff_ctx = None if is_v21 else ctx_tf
+            for preset_name, preset_flags in presets:
                 merged = dict(base_params or {})
                 merged.update(preset_flags)
                 tasks.append(
@@ -212,7 +325,7 @@ class EvolutionEngine:
                         self.risk_cfg,
                         self.strategy_id,
                         exec_tf,
-                        ctx_tf,
+                        eff_ctx,
                         preset_name,
                         merged,
                         bars,
@@ -236,7 +349,7 @@ class EvolutionEngine:
         self,
         folds: list[RollingWFOFold],
         exec_tf: Timeframe,
-        ctx_tf: Timeframe,
+        ctx_tf: Timeframe | None,
         params: dict[str, Any],
     ) -> tuple[Decimal, Decimal, list[TradeRecord], float]:
         """Run fast_eval across all WFO folds; return (is_exp_r, oos_exp_r, all_oos_trades, weighted_obj)."""
@@ -254,6 +367,7 @@ class EvolutionEngine:
                 ctx_tf=ctx_tf,
                 strategy_params=params,
                 fast_eval=True,
+                check_same_bar_sl=(self.strategy_id == "pa_v2.1"),
             )
             is_rep = runner.run(fold.is_bars)
             oos_rep = runner.run(fold.oos_bars)
@@ -281,7 +395,7 @@ class EvolutionEngine:
         bars: list[Bar],
         slice_mode: DataSliceMode = DataSliceMode.RECENT_ADAPTIVE,
         recent_days: int = 90,
-        tf_pairs: tuple[tuple[Timeframe, Timeframe], ...] = DEFAULT_TF_PAIRS,
+        tf_pairs: tuple[tuple[Timeframe, Timeframe | None], ...] | None = None,
         n_trials: int = 20,
         n_folds: int = 3,
         top_k: int = 2,
@@ -317,7 +431,7 @@ class EvolutionEngine:
         best_ablation = ablation_results[0]
         exec_tf = best_ablation.exec_tf
         ctx_tf = best_ablation.ctx_tf
-        tf_pair = f"{exec_tf.value}+{ctx_tf.value}"
+        tf_pair = _tf_label(exec_tf, ctx_tf)
 
         folds = build_rolling_wfo_folds(
             work_bars,
@@ -350,18 +464,35 @@ class EvolutionEngine:
 
         def _objective(trial: optuna.Trial) -> float:
             candidate_params = dict(seed_params)
-            candidate_params.update(
-                {
-                    "min_clv": f"{trial.suggest_float('min_clv', 0.55, 0.75, step=0.05):.2f}",
-                    "sl_buffer_atr": f"{trial.suggest_float('sl_buffer_atr', 0.10, 0.30, step=0.05):.2f}",
-                    "be_trigger_r": f"{trial.suggest_float('be_trigger_r', 1.0, 1.8, step=0.2):.2f}",
-                    "partial_target_r": f"{trial.suggest_float('partial_target_r', 1.2, 2.2, step=0.2):.2f}",
-                    "partial_close_pct": f"{trial.suggest_float('partial_close_pct', 0.3, 0.6, step=0.1):.2f}",
-                    "time_stop_bars": trial.suggest_int("time_stop_bars", 16, 36, step=4),
-                    "entry_mode": trial.suggest_categorical("entry_mode", ["STOP_CONFIRM", "LIMIT_RETRACE"]),
-                    "allow_h1_in_strong_trend": trial.suggest_categorical("allow_h1_in_strong_trend", [True, False]),
-                }
-            )
+            if self.strategy_id == "pa_v2.1":
+                # Disciplined 10-parameter search space with bounded prior win rates
+                candidate_params.update(
+                    {
+                        "signal_bar_clv_min": f"{trial.suggest_float('signal_bar_clv_min', 0.55, 0.75, step=0.05):.2f}",
+                        "sl_buffer_atr": f"{trial.suggest_float('sl_buffer_atr', 0.10, 0.30, step=0.05):.2f}",
+                        "scalp_target_r": f"{trial.suggest_float('scalp_target_r', 1.10, 1.80, step=0.10):.2f}",
+                        "swing_target_r": f"{trial.suggest_float('swing_target_r', 1.80, 3.00, step=0.20):.2f}",
+                        "partial_close_pct": f"{trial.suggest_float('partial_close_pct', 0.0, 0.6, step=0.2):.2f}",
+                        "be_trigger_r": f"{trial.suggest_float('be_trigger_r', 0.90, 1.70, step=0.20):.2f}",
+                        "time_stop_bars": trial.suggest_int("time_stop_bars", 12, 32, step=4),
+                        "wr_broad_pullback": f"{trial.suggest_float('wr_broad_pullback', 0.45, 0.60, step=0.05):.2f}",
+                        "wr_reversal_2nd": f"{trial.suggest_float('wr_reversal_2nd', 0.36, 0.48, step=0.04):.2f}",
+                        "enable_weak_ft_tighten": trial.suggest_categorical("enable_weak_ft_tighten", [True, False]),
+                    }
+                )
+            else:
+                candidate_params.update(
+                    {
+                        "min_clv": f"{trial.suggest_float('min_clv', 0.55, 0.75, step=0.05):.2f}",
+                        "sl_buffer_atr": f"{trial.suggest_float('sl_buffer_atr', 0.10, 0.30, step=0.05):.2f}",
+                        "be_trigger_r": f"{trial.suggest_float('be_trigger_r', 1.0, 1.8, step=0.2):.2f}",
+                        "partial_target_r": f"{trial.suggest_float('partial_target_r', 1.2, 2.2, step=0.2):.2f}",
+                        "partial_close_pct": f"{trial.suggest_float('partial_close_pct', 0.3, 0.6, step=0.1):.2f}",
+                        "time_stop_bars": trial.suggest_int("time_stop_bars", 16, 36, step=4),
+                        "entry_mode": trial.suggest_categorical("entry_mode", ["STOP_CONFIRM", "LIMIT_RETRACE"]),
+                        "allow_h1_in_strong_trend": trial.suggest_categorical("allow_h1_in_strong_trend", [True, False]),
+                    }
+                )
             is_exp, oos_exp, oos_trades, obj = self._eval_wfo(folds, exec_tf, ctx_tf, candidate_params)
             trial_records.append((obj, candidate_params, is_exp, oos_exp, oos_trades))
             return obj
@@ -390,12 +521,15 @@ class EvolutionEngine:
 
         for rank, (obj, params, is_exp, oos_exp, oos_trades) in enumerate(top_raw, start=1):
             exp_id = f"exp_{self.strategy_id}_{self.instrument.symbol}_{uuid4().hex[:8]}"
+            numeric_keys = (
+                self.PA_V2_1_NUMERIC_KEYS if self.strategy_id == "pa_v2.1" else self.CORE_NUMERIC_KEYS
+            )
             gate_report = self.gate.evaluate(
                 is_expectancy_r=is_exp,
                 oos_expectancy_r=oos_exp,
                 oos_trades=oos_trades,
                 params=params,
-                numeric_keys=self.CORE_NUMERIC_KEYS,
+                numeric_keys=numeric_keys,
                 eval_expectancy_fn=_plateau_eval,
             )
 
@@ -464,6 +598,7 @@ class EvolutionEngine:
                     strategy_params=params,
                     store=self.store,
                     fast_eval=False,
+                    check_same_bar_sl=(self.strategy_id == "pa_v2.1"),
                 )
                 run_id = f"evo_{exp_id}_top{rank}"
                 full_runner.run(

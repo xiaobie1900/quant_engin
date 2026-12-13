@@ -15,13 +15,21 @@ from quant_engine.storage.parquet_store import ParquetBarStore
 from quant_engine.storage.sqlite_store import SQLiteStore
 
 
-def _parse_tf_pairs(raw_pairs: list[str]) -> tuple[tuple[Timeframe, Timeframe], ...]:
-    parsed: list[tuple[Timeframe, Timeframe]] = []
+def _parse_tf_pairs(
+    raw_pairs: list[str] | None, strategy_id: str
+) -> tuple[tuple[Timeframe, Timeframe | None], ...]:
+    is_single_tf = strategy_id == "pa_v2.1"
+    if not raw_pairs:
+        raw_pairs = ["5m", "15m", "30m", "1h"] if is_single_tf else ["5m+1h", "15m+1h", "15m+4h"]
+    parsed: list[tuple[Timeframe, Timeframe | None]] = []
     for item in raw_pairs:
-        parts = item.split("+")
-        if len(parts) != 2:
-            raise ValueError(f"Invalid timeframe pair '{item}', expected format like '15m+1h'")
-        parsed.append((Timeframe(parts[0].strip()), Timeframe(parts[1].strip())))
+        if "+" in item:
+            parts = item.split("+")
+            if len(parts) != 2:
+                raise ValueError(f"Invalid timeframe pair '{item}', expected format like '15m+1h'")
+            parsed.append((Timeframe(parts[0].strip()), None if is_single_tf else Timeframe(parts[1].strip())))
+        else:
+            parsed.append((Timeframe(item.strip()), None if is_single_tf else Timeframe.H1))
     return tuple(parsed)
 
 
@@ -39,8 +47,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--tf-pairs",
         nargs="+",
-        default=["5m+1h", "15m+1h", "15m+4h"],
-        help="Timeframe pairs for Stage 1 ablation",
+        default=None,
+        help="Timeframe pool for Stage 1 ablation (e.g. '5m 15m 30m 1h' for pa_v2.1 or '5m+1h 15m+1h' for pa_v2)",
     )
     parser.add_argument("--n-trials", type=int, default=20, help="Optuna TPE trials in Stage 2")
     parser.add_argument("--n-folds", type=int, default=3, help="Rolling WFO folds")
@@ -58,7 +66,7 @@ def main() -> None:
     instruments = cfg.instrument_map()
     pq_store = ParquetBarStore(cfg.storage.parquet_dir)
     store = None if args.no_save_db else SQLiteStore(cfg.storage.db_path_for(EnvMode.BACKTEST))
-    tf_pairs = _parse_tf_pairs(args.tf_pairs)
+    tf_pairs = _parse_tf_pairs(args.tf_pairs, args.strategy)
     slice_mode = DataSliceMode(args.slice_mode)
     gate_cfg = PromotionGateConfig(min_oos_trades=args.min_oos_trades)
 
