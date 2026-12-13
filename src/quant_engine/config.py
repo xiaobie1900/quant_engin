@@ -206,7 +206,25 @@ class StrategyProfileConfig(BaseModel):
         }
     )
     symbol_overrides: dict[str, SymbolOverride] = Field(default_factory=dict)
+    strategy_exec_tfs: dict[str, Timeframe] = Field(default_factory=dict)
     active_snapshots: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+    def resolve_exec_tf(
+        self,
+        strategy_id: str,
+        symbol: str,
+        explicit_tf: Timeframe | None = None,
+    ) -> Timeframe:
+        """Resolve per-strategy/per-symbol execution timeframe without cross-strategy leakage."""
+        if explicit_tf is not None:
+            return explicit_tf
+        scoped_key = f"{strategy_id}:{symbol}"
+        if scoped_key in self.strategy_exec_tfs:
+            return self.strategy_exec_tfs[scoped_key]
+        sym_override = self.symbol_overrides.get(symbol)
+        if sym_override is not None and sym_override.exec_tf is not None:
+            return sym_override.exec_tf
+        return self.exec_tf
 
     def resolve_params(
         self,

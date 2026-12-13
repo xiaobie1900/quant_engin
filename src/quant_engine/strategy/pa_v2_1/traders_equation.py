@@ -177,7 +177,7 @@ class TradersEquationPlanner:
                 exit_mode=ExitMode.FIXED_LIMIT_TP,
                 take_profit_price=tp_price,
                 time_stop_bars=self._cfg.time_stop_bars,
-                enable_premise_invalidation=True,
+                enable_premise_invalidation=False,
             )
             tp_rationale = DecisionRationale(
                 code="SCALP_FIXED_LIMIT_TP",
@@ -201,7 +201,7 @@ class TradersEquationPlanner:
                 move_to_breakeven_on_trigger=True,
                 trail_mode=TrailMode.STRUCTURE_SWING,
                 time_stop_bars=self._cfg.time_stop_bars,
-                enable_premise_invalidation=True,
+                enable_premise_invalidation=False,
             )
             tp_rationale = DecisionRationale(
                 code="SWING_PARTIAL_AND_MINOR_TRAIL",

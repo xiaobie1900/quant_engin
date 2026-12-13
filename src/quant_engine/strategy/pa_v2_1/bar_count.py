@@ -21,6 +21,8 @@ class BarCountState:
     pullback_bear_legs: int
     bull_push_count: int  # Consecutive rising swing highs (for bull wedge = 3)
     bear_push_count: int  # Consecutive falling swing lows (for bear wedge = 3)
+    h2_setup_armed: bool = False  # H1 done + 2nd leg pullback ready -> signal bar high + 1 tick is H2 entry
+    l2_setup_armed: bool = False  # L1 done + 2nd leg pullback ready -> signal bar low - 1 tick is L2 entry
 
 
 class BarCounter:
@@ -98,6 +100,10 @@ class BarCounter:
         bull_pushes = self._count_rising_swings(ctx.minor_highs)
         bear_pushes = self._count_falling_swings(ctx.minor_lows)
 
+        # Classic Brooks H2/L2 signal-bar arming: 1st leg done (h_count==1) & 2nd leg pullback active
+        h2_armed = self._in_bull_pb and self.h_count == 1 and self._bull_pb_ready
+        l2_armed = self._in_bear_pb and self.l_count == 1 and self._bear_pb_ready
+
         self._prev_feat = feat
         return BarCountState(
             h_count=self.h_count,
@@ -108,6 +114,8 @@ class BarCounter:
             pullback_bear_legs=self._bear_pb_legs,
             bull_push_count=bull_pushes,
             bear_push_count=bear_pushes,
+            h2_setup_armed=h2_armed,
+            l2_setup_armed=l2_armed,
         )
 
     @staticmethod

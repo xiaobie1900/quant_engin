@@ -22,10 +22,12 @@ class WedgeReversalDetector:
             return None
         bar = ev.feat.bar
 
-        # Bearish wedge top (3 rising pushes + channel line overshoot or near top)
+        # Bearish wedge top (3 rising pushes + channel line overshoot + strong bear signal bar)
         if (
             ev.bar_count.bull_push_count >= 3
             and ev.ctx.bull_channel_overshoot
+            and ev.feat.clv <= Decimal("0.35")
+            and ev.feat.atr_ratio >= Decimal("0.35")
             and passes_brooks_discipline(ev, Side.SHORT)
         ):
             target = ev.ctx.minor_lows[-1].price if ev.ctx.minor_lows else None
@@ -47,10 +49,12 @@ class WedgeReversalDetector:
                 },
             )
 
-        # Bullish wedge bottom (3 falling pushes + channel line overshoot)
+        # Bullish wedge bottom (3 falling pushes + channel line overshoot + strong bull signal bar)
         if (
             ev.bar_count.bear_push_count >= 3
             and ev.ctx.bear_channel_overshoot
+            and ev.feat.clv >= Decimal("0.65")
+            and ev.feat.atr_ratio >= Decimal("0.35")
             and passes_brooks_discipline(ev, Side.LONG)
         ):
             target = ev.ctx.minor_highs[-1].price if ev.ctx.minor_highs else None

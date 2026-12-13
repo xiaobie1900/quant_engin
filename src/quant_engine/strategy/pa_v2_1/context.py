@@ -83,7 +83,7 @@ class ChartContext:
 
         self.bars: deque[Bar] = deque(maxlen=200)
         self.features: deque[BarFeatures] = deque(maxlen=200)
-        self._ema_history: deque[Decimal] = deque(maxlen=20)
+        self._ema_history: deque[Decimal] = deque(maxlen=30)
 
         # Brooks 20-gap-bar tracking
         self.bull_ema_gap_count: int = 0
@@ -132,12 +132,13 @@ class ChartContext:
 
     @property
     def ema_slope_atr(self) -> Decimal:
-        """EMA20 slope per bar normalized by ATR14 over last 5 bars."""
+        """EMA20 slope per bar normalized by ATR14 over configurable lookback (default 10 bars)."""
         atr = self.atr14.value
-        if atr is None or atr <= ZERO or len(self._ema_history) < 6:
+        span = max(5, self.cfg.ema_slope_lookback)
+        if atr is None or atr <= ZERO or len(self._ema_history) < (span + 1):
             return ZERO
-        diff = self._ema_history[-1] - self._ema_history[-6]
-        return (diff / Decimal("5")) / atr
+        diff = self._ema_history[-1] - self._ema_history[-(span + 1)]
+        return (diff / Decimal(span)) / atr
 
     @property
     def avg_recent_overlap(self) -> Decimal:
@@ -294,10 +295,22 @@ class ChartContext:
         net_move = abs(window[-1].bar.close - window[0].bar.open)
         contained = height > ZERO and (net_move / height) <= Decimal("0.55")
 
+        # Require genuine two-sided EMA crossings (bars closing both above and below EMA20)
+        ema_now = self.ema20.value
+        ema_crossings = 0
+        if ema_now is not None:
+            prev_above: bool | None = None
+            for f in window:
+                cur_above = f.bar.close >= ema_now
+                if prev_above is not None and cur_above != prev_above:
+                    ema_crossings += 1
+                prev_above = cur_above
+
         is_tr = (
             avg_ov >= self.cfg.tr_overlap_threshold
             and flat_ema
             and contained
+            and ema_crossings >= 2
             and Decimal("1.5") <= height_atr <= Decimal("12.0")
         )
         if is_tr:

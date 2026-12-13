@@ -36,7 +36,12 @@ class DoubleTopBottomDetector:
                     ev.cycle_state.always_in is AlwaysInDirection.AIL
                     and prev_low.price < bar.low <= prev_low.price + atr * Decimal("0.80")
                 )
-                if (exact_db or hl_db) and passes_brooks_discipline(ev, Side.LONG):
+                if (
+                    (exact_db or hl_db)
+                    and ev.feat.clv >= Decimal("0.65")
+                    and ev.feat.atr_ratio >= Decimal("0.35")
+                    and passes_brooks_discipline(ev, Side.LONG)
+                ):
                     variant = "更高低点双底回调" if (hl_db and not exact_db) else "双底测试失败反转"
                     return BrooksSetupCandidate(
                         setup_type=self.setup_type,
@@ -64,7 +69,12 @@ class DoubleTopBottomDetector:
                     ev.cycle_state.always_in is AlwaysInDirection.AIS
                     and prev_high.price - atr * Decimal("0.80") <= bar.high < prev_high.price
                 )
-                if (exact_dt or lh_dt) and passes_brooks_discipline(ev, Side.SHORT):
+                if (
+                    (exact_dt or lh_dt)
+                    and ev.feat.clv <= Decimal("0.35")
+                    and ev.feat.atr_ratio >= Decimal("0.35")
+                    and passes_brooks_discipline(ev, Side.SHORT)
+                ):
                     variant = "更低高点双顶回调" if (lh_dt and not exact_dt) else "双顶测试失败反转"
                     return BrooksSetupCandidate(
                         setup_type=self.setup_type,

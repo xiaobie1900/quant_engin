@@ -36,6 +36,7 @@ class CycleState:
     transition_reason: str
     consec_bull_trend: int
     consec_bear_trend: int
+    bars_since_breakout: int = 999
 
 
 class MarketCycleEngine:
@@ -48,6 +49,7 @@ class MarketCycleEngine:
         self.last_transition_reason: str = "初始状态"
         self._consec_bull_trend: int = 0
         self._consec_bear_trend: int = 0
+        self._bars_since_breakout: int = 999
 
     def update(self, feat: BarFeatures, ctx: ChartContext) -> CycleState:
         """Update Always-In direction and 5-state market cycle on a closed bar."""
@@ -64,21 +66,41 @@ class MarketCycleEngine:
         # 1. Check BARBWIRE first (hard no-trade safety gate)
         is_barbwire = self._detect_barbwire(ctx)
 
-        # 2. Check Breakout & Always-In flip
+        # 2. Check Breakout & Always-In flip (with structure-first protection against TR mis-wipe)
         prev_ai = self.always_in
         ai_reason = ""
         is_bull_bo = self._is_bull_breakout(feat, ctx)
         is_bear_bo = self._is_bear_breakout(feat, ctx)
 
+        bull_hl_intact = (
+            self.always_in is AlwaysInDirection.AIL
+            and len(ctx.major_lows) >= 2
+            and ctx.major_lows[-1].price > ctx.major_lows[-2].price
+            and feat.bar.close >= ctx.major_lows[-1].price
+        )
+        bear_lh_intact = (
+            self.always_in is AlwaysInDirection.AIS
+            and len(ctx.major_highs) >= 2
+            and ctx.major_highs[-1].price < ctx.major_highs[-2].price
+            and feat.bar.close <= ctx.major_highs[-1].price
+        )
+
         if is_bull_bo:
             self.always_in = AlwaysInDirection.AIL
+            self._bars_since_breakout = 0
             ai_reason = f"连续{self._consec_bull_trend}根多头强趋势K突破近期波段高点，翻转AIL"
         elif is_bear_bo:
             self.always_in = AlwaysInDirection.AIS
+            self._bars_since_breakout = 0
             ai_reason = f"连续{self._consec_bear_trend}根空头强趋势K跌破近期波段低点，翻转AIS"
-        elif is_barbwire or ctx.tr.active:
-            self.always_in = AlwaysInDirection.NEUTRAL
-            ai_reason = "进入密集重叠/交易区间，Always-In归中性"
+        else:
+            self._bars_since_breakout = min(999, self._bars_since_breakout + 1)
+            if is_barbwire:
+                self.always_in = AlwaysInDirection.NEUTRAL
+                ai_reason = "进入密集重叠铁丝网，Always-In归中性"
+            elif ctx.tr.active and not bull_hl_intact and not bear_lh_intact:
+                self.always_in = AlwaysInDirection.NEUTRAL
+                ai_reason = "大波段结构已走平且双向穿越EMA，进入交易区间，Always-In归中性"
 
         # 3. Classify 5-state market cycle
         prev_cycle = self.cycle
@@ -90,16 +112,16 @@ class MarketCycleEngine:
         elif is_bull_bo or is_bear_bo:
             new_cycle = BrooksCycle.BREAKOUT
             reason = ai_reason
-        elif ctx.tr.active:
+        elif ctx.tr.active and not bull_hl_intact and not bear_lh_intact:
             new_cycle = BrooksCycle.TRADING_RANGE
             reason = f"重叠度高且EMA走平(斜率={ctx.ema_slope_atr:+.3f}ATR)，进入交易区间"
         elif self.always_in in (AlwaysInDirection.AIL, AlwaysInDirection.AIS):
-            if self._is_tight_channel(ctx):
+            if self._is_tight_channel(ctx) and not ctx.tr.active:
                 new_cycle = BrooksCycle.TIGHT_CHANNEL
                 reason = "顺势回调浅、缺口K活跃且EMA斜率稳健，维持窄通道"
             else:
                 new_cycle = BrooksCycle.BROAD_CHANNEL
-                reason = "维持Always-In趋势但出现较深两腿回调，进入宽通道"
+                reason = "大波段HL/LH结构完好，维持Always-In趋势宽通道回调"
         else:
             # Neutral without active TR box: check if EMA slope indicates a directional channel
             if ctx.ema_slope_atr >= Decimal("0.12") and ctx.ema_value is not None and feat.bar.close > ctx.ema_value:
@@ -124,6 +146,7 @@ class MarketCycleEngine:
             transition_reason=self.last_transition_reason,
             consec_bull_trend=self._consec_bull_trend,
             consec_bear_trend=self._consec_bear_trend,
+            bars_since_breakout=self._bars_since_breakout,
         )
 
     def _detect_barbwire(self, ctx: ChartContext) -> bool:

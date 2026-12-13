@@ -34,6 +34,7 @@ class PaV21Config:
     # L1: Single-TF Context
     ema_period: int = 20
     atr_period: int = 14
+    ema_slope_lookback: int = 10
     minor_swing_lr: int = 2
     major_swing_lr: int = 5
     tr_lookback: int = 24
@@ -54,7 +55,7 @@ class PaV21Config:
     enable_first_ema_gap: bool = True
     enable_breakout_pullback: bool = True
     enable_failed_breakout: bool = True
-    enable_tr_fade: bool = True
+    enable_tr_fade: bool = False
     enable_wedge_reversal: bool = True
     enable_double_top_bottom: bool = True
     enable_mtr: bool = True
@@ -78,8 +79,9 @@ class PaV21Config:
     # L6: PA-Driven Position Advisor
     be_trigger_r: Decimal = Decimal("1.10")
     be_fee_buffer_r: Decimal = Decimal("0.08")
+    trail_buffer_atr: Decimal = Decimal("0.10")
     time_stop_bars: int = 20
-    enable_weak_ft_tighten: bool = True
+    enable_weak_ft_tighten: bool = False
     enable_strong_reversal_exit: bool = True
 
     @classmethod
@@ -94,6 +96,7 @@ class PaV21Config:
             signal_bar_clv_min=_dec(p.get("signal_bar_clv_min"), "0.60"),
             ema_period=int(p.get("ema_period", 20)),
             atr_period=int(p.get("atr_period", 14)),
+            ema_slope_lookback=int(p.get("ema_slope_lookback", 10)),
             minor_swing_lr=int(p.get("minor_swing_lr", 2)),
             major_swing_lr=int(p.get("major_swing_lr", 5)),
             tr_lookback=int(p.get("tr_lookback", 24)),
@@ -110,7 +113,7 @@ class PaV21Config:
             enable_first_ema_gap=_bool(p.get("enable_first_ema_gap"), True),
             enable_breakout_pullback=_bool(p.get("enable_breakout_pullback"), True),
             enable_failed_breakout=_bool(p.get("enable_failed_breakout"), True),
-            enable_tr_fade=_bool(p.get("enable_tr_fade"), True),
+            enable_tr_fade=_bool(p.get("enable_tr_fade"), False),
             enable_wedge_reversal=_bool(p.get("enable_wedge_reversal"), True),
             enable_double_top_bottom=_bool(p.get("enable_double_top_bottom"), True),
             enable_mtr=_bool(p.get("enable_mtr"), True),
@@ -129,7 +132,8 @@ class PaV21Config:
             wr_reversal_2nd=_dec(p.get("wr_reversal_2nd"), "0.42"),
             be_trigger_r=_dec(p.get("be_trigger_r"), "1.10"),
             be_fee_buffer_r=_dec(p.get("be_fee_buffer_r"), "0.08"),
+            trail_buffer_atr=_dec(p.get("trail_buffer_atr"), "0.10"),
             time_stop_bars=int(p.get("time_stop_bars", 20)),
-            enable_weak_ft_tighten=_bool(p.get("enable_weak_ft_tighten"), True),
+            enable_weak_ft_tighten=_bool(p.get("enable_weak_ft_tighten"), False),
             enable_strong_reversal_exit=_bool(p.get("enable_strong_reversal_exit"), True),
         )

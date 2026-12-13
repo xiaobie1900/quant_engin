@@ -32,9 +32,15 @@ class FailedBreakoutDetector:
         last2 = list(ev.ctx.bars)[-2:]
         bar = ev.feat.bar
 
-        # Failed upside breakout -> SHORT back toward TR low
+        # Failed upside breakout -> SHORT back toward TR low (require strong close CLV <= 0.35 & range >= 0.35 ATR)
         poked_high = any(b.high > ref_high for b in last2)
-        if poked_high and bar.close < ref_high and passes_brooks_discipline(ev, Side.SHORT):
+        if (
+            poked_high
+            and bar.close < ref_high
+            and ev.feat.clv <= Decimal("0.35")
+            and ev.feat.atr_ratio >= Decimal("0.35")
+            and passes_brooks_discipline(ev, Side.SHORT)
+        ):
             sweep_high = max(b.high for b in last2)
             return BrooksSetupCandidate(
                 setup_type=self.setup_type,
@@ -55,9 +61,15 @@ class FailedBreakoutDetector:
                 },
             )
 
-        # Failed downside breakout -> LONG back toward TR high
+        # Failed downside breakout -> LONG back toward TR high (require strong close CLV >= 0.65 & range >= 0.35 ATR)
         poked_low = any(b.low < ref_low for b in last2)
-        if poked_low and bar.close > ref_low and passes_brooks_discipline(ev, Side.LONG):
+        if (
+            poked_low
+            and bar.close > ref_low
+            and ev.feat.clv >= Decimal("0.65")
+            and ev.feat.atr_ratio >= Decimal("0.35")
+            and passes_brooks_discipline(ev, Side.LONG)
+        ):
             sweep_low = min(b.low for b in last2)
             return BrooksSetupCandidate(
                 setup_type=self.setup_type,

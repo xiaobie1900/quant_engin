@@ -19,6 +19,9 @@ class H1L1TightDetector:
     def detect(self, ev: BrooksEvalContext) -> BrooksSetupCandidate | None:
         if ev.cycle_state.cycle not in (BrooksCycle.TIGHT_CHANNEL, BrooksCycle.BREAKOUT):
             return None
+        # Restrict H1/L1 to early breakout phase (<= 8 bars since breakout); avoid late-stage exhaustion chasing
+        if ev.cycle_state.bars_since_breakout > 8:
+            return None
         ema = ev.ctx.ema_value
         if ema is None:
             return None
@@ -29,6 +32,7 @@ class H1L1TightDetector:
             and ev.bar_count.h_count == 1
             and ev.bar_count.h_triggered_now
             and bar.low > ema
+            and ev.ctx.bull_ema_gap_count >= 2
             and passes_brooks_discipline(ev, Side.LONG)
         ):
             return BrooksSetupCandidate(
@@ -54,6 +58,7 @@ class H1L1TightDetector:
             and ev.bar_count.l_count == 1
             and ev.bar_count.l_triggered_now
             and bar.high < ema
+            and ev.ctx.bear_ema_gap_count >= 2
             and passes_brooks_discipline(ev, Side.SHORT)
         ):
             return BrooksSetupCandidate(

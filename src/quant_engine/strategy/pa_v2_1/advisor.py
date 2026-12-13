@@ -15,7 +15,7 @@ ZERO = Decimal("0")
 
 
 class PaV21PositionAdvisor:
-    """Implements PositionAdvisor using single-TF follow-through, Always-In flips, minor swings, BE, and time stop."""
+    """Implements PositionAdvisor using single-TF Brooks trade management (no premature tightening)."""
 
     def __init__(
         self,
@@ -38,30 +38,41 @@ class PaV21PositionAdvisor:
         risk_per_unit = abs(ctx.avg_entry_price - ctx.plan.initial_stop_loss)
         if risk_per_unit <= ZERO:
             return None
+        atr = self._ctx.atr_value or ZERO
 
-        # 1. Strong opposing reversal or Always-In flip -> EXIT_NOW
+        # 1. Strong opposing reversal (2 consecutive strong trend bars past cancel/signal extreme) or Always-In flip
         if self._cfg.enable_strong_reversal_exit and ctx.bars_held >= 2:
             ai_flipped_against = (
                 (side is Side.LONG and cycle_state.always_in is AlwaysInDirection.AIS)
                 or (side is Side.SHORT and cycle_state.always_in is AlwaysInDirection.AIL)
             )
-            strong_opp_bar = (
-                (side is Side.LONG and feat.is_bear_trend_bar and bar.close < ctx.avg_entry_price)
-                or (side is Side.SHORT and feat.is_bull_trend_bar and bar.close > ctx.avg_entry_price)
-            )
             if ai_flipped_against:
                 return PositionAdvice(
                     action=AdvisorActionKind.EXIT_NOW,
                     reason_code="ADVISOR_AI_FLIP_EXIT",
-                    reason_detail=f"Always-In方向翻转为{cycle_state.always_in.value}，主动离场",
+                    reason_detail=f"单周期Always-In方向确认翻转为{cycle_state.always_in.value}，主动离场",
                     evidence={"always_in": cycle_state.always_in.value, "bars_held": str(ctx.bars_held)},
                 )
-            if strong_opp_bar and not ctx.partial_tp_filled and ctx.bars_held <= 6:
+
+            sig_extreme = ctx.plan.entry_spec.cancel_if_price_breaks or ctx.avg_entry_price
+            strong_opp_bar = (
+                (side is Side.LONG and feat.is_bear_trend_bar and bar.close < sig_extreme)
+                or (side is Side.SHORT and feat.is_bull_trend_bar and bar.close > sig_extreme)
+            )
+            if strong_opp_bar:
+                ctx.consecutive_adverse_bars += 1
+            else:
+                ctx.consecutive_adverse_bars = 0
+
+            if ctx.consecutive_adverse_bars >= 2 and not ctx.partial_tp_filled and ctx.bars_held <= 8:
                 return PositionAdvice(
                     action=AdvisorActionKind.EXIT_NOW,
                     reason_code="ADVISOR_STRONG_REVERSAL_EXIT",
-                    reason_detail="入场后出现强反向趋势K线且收盘跌破成本，前提失效离场",
-                    evidence={"clv": f"{feat.clv:.2f}", "body_ratio": f"{feat.body_ratio:.2f}"},
+                    reason_detail="入场后连续2根强反向趋势K线收破信号极值，结构前提失效离场",
+                    evidence={
+                        "adverse_bars": str(ctx.consecutive_adverse_bars),
+                        "clv": f"{feat.clv:.2f}",
+                    },
                 )
 
         # 2. Time stop: held >= time_stop_bars without reaching +0.5R MFE
@@ -73,14 +84,18 @@ class PaV21PositionAdvisor:
                 evidence={"bars_held": str(ctx.bars_held), "mfe_r": f"{ctx.mfe_r:.2f}"},
             )
 
-        # 3. Weak follow-through on bar 1~2 -> tighten stop to bar extreme
-        if self._cfg.enable_weak_ft_tighten and ctx.bars_held in (1, 2) and not ctx.breakeven_moved:
-            weak_ft = feat.is_doji or (
-                (side is Side.LONG and feat.is_bear) or (side is Side.SHORT and feat.is_bull)
+        # 3. Optional exhaustion weak-FT tighten (default OFF; requires large >1.8 ATR bar + strong opposing FT + 0.15 ATR buffer)
+        if self._cfg.enable_weak_ft_tighten and ctx.bars_held in (1, 2) and not ctx.breakeven_moved and atr > ZERO:
+            sig_extreme = ctx.plan.entry_spec.cancel_if_price_breaks
+            mid_px = ((ctx.avg_entry_price + sig_extreme) / Decimal("2")) if sig_extreme is not None else ctx.avg_entry_price
+            is_exhaustion_risk = risk_per_unit > (atr * Decimal("1.80"))
+            strong_opp_ft = (
+                (side is Side.LONG and feat.is_bear_trend_bar and bar.close < mid_px)
+                or (side is Side.SHORT and feat.is_bull_trend_bar and bar.close > mid_px)
             )
-            if weak_ft:
-                tick = instrument.tick_size
-                tight_px = (bar.low - tick) if side is Side.LONG else (bar.high + tick)
+            if is_exhaustion_risk and strong_opp_ft:
+                buf = atr * Decimal("0.15")
+                tight_px = (bar.low - buf) if side is Side.LONG else (bar.high + buf)
                 if (side is Side.LONG and tight_px > ctx.current_stop_loss and tight_px < bar.close) or (
                     side is Side.SHORT and tight_px < ctx.current_stop_loss and tight_px > bar.close
                 ):
@@ -88,8 +103,8 @@ class PaV21PositionAdvisor:
                         action=AdvisorActionKind.TIGHTEN_STOP,
                         target_price=tight_px,
                         reason_code="ADVISOR_WEAK_FT_TIGHTEN",
-                        reason_detail=f"入场后第{ctx.bars_held}根K线跟进偏弱，收紧止损至{tight_px}",
-                        evidence={"bars_held": str(ctx.bars_held), "tight_sl": str(tight_px)},
+                        reason_detail=f"大振幅衰竭风险下出现强反向跟进，保留0.15ATR缓冲收紧止损至{tight_px:.2f}",
+                        evidence={"bars_held": str(ctx.bars_held), "tight_sl": f"{tight_px:.2f}"},
                     )
 
         # 4. Breakeven move when MFE reaches be_trigger_r with favorable bar
@@ -108,28 +123,32 @@ class PaV21PositionAdvisor:
                     evidence={"mfe_r": f"{ctx.mfe_r:.2f}", "be_price": f"{be_px:.2f}"},
                 )
 
-        # 5. Minor swing trailing (only move SL after a new lag-confirmed minor HL / LH forms)
-        if ctx.state is PositionState.OPEN_TRAILING or ctx.breakeven_moved:
-            tick = instrument.tick_size
+        # 5. Minor swing trailing: ONLY after BE/partial TP, ONLY on swings formed after entry, with ATR buffer
+        if ctx.breakeven_moved or ctx.partial_tp_filled or ctx.state is PositionState.OPEN_TRAILING:
+            trail_buf = atr * self._cfg.trail_buffer_atr if atr > ZERO else instrument.tick_size
             if side is Side.LONG and self._ctx.new_minor_low is not None:
-                trail_px = self._ctx.new_minor_low.price - tick
-                if trail_px > ctx.current_stop_loss and trail_px < bar.close:
-                    return PositionAdvice(
-                        action=AdvisorActionKind.TRAIL_TO,
-                        target_price=trail_px,
-                        reason_code="ADVISOR_MINOR_SWING_TRAIL",
-                        reason_detail=f"单周期确认新小波段低点({self._ctx.new_minor_low.price:.2f})，追踪上移止损",
-                        evidence={"minor_low": f"{self._ctx.new_minor_low.price:.2f}"},
-                    )
+                sp = self._ctx.new_minor_low
+                if sp.ts_close > ctx.open_ts:
+                    trail_px = sp.price - trail_buf
+                    if trail_px > ctx.current_stop_loss and trail_px < bar.close:
+                        return PositionAdvice(
+                            action=AdvisorActionKind.TRAIL_TO,
+                            target_price=trail_px,
+                            reason_code="ADVISOR_MINOR_SWING_TRAIL",
+                            reason_detail=f"入场后确认新小波段低点({sp.price:.2f})，留{self._cfg.trail_buffer_atr}ATR缓冲上移追踪止损",
+                            evidence={"minor_low": f"{sp.price:.2f}", "trail_sl": f"{trail_px:.2f}"},
+                        )
             if side is Side.SHORT and self._ctx.new_minor_high is not None:
-                trail_px = self._ctx.new_minor_high.price + tick
-                if trail_px < ctx.current_stop_loss and trail_px > bar.close:
-                    return PositionAdvice(
-                        action=AdvisorActionKind.TRAIL_TO,
-                        target_price=trail_px,
-                        reason_code="ADVISOR_MINOR_SWING_TRAIL",
-                        reason_detail=f"单周期确认新小波段高点({self._ctx.new_minor_high.price:.2f})，追踪下移止损",
-                        evidence={"minor_high": f"{self._ctx.new_minor_high.price:.2f}"},
-                    )
+                sp = self._ctx.new_minor_high
+                if sp.ts_close > ctx.open_ts:
+                    trail_px = sp.price + trail_buf
+                    if trail_px < ctx.current_stop_loss and trail_px > bar.close:
+                        return PositionAdvice(
+                            action=AdvisorActionKind.TRAIL_TO,
+                            target_price=trail_px,
+                            reason_code="ADVISOR_MINOR_SWING_TRAIL",
+                            reason_detail=f"入场后确认新小波段高点({sp.price:.2f})，留{self._cfg.trail_buffer_atr}ATR缓冲下移追踪止损",
+                            evidence={"minor_high": f"{sp.price:.2f}", "trail_sl": f"{trail_px:.2f}"},
+                        )
 
         return None

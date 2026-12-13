@@ -129,7 +129,7 @@ def test_setup_2_h1_l1_tight_positive_and_negative() -> None:
     ev_pos = BrooksEvalContext(
         feat=feat,
         ctx=ctx,
-        cycle_state=CycleState(AlwaysInDirection.AIL, BrooksCycle.TIGHT_CHANNEL, "ok", 1, 0),
+        cycle_state=CycleState(AlwaysInDirection.AIL, BrooksCycle.TIGHT_CHANNEL, "ok", 1, 0, bars_since_breakout=3),
         bar_count=BarCountState(1, 0, True, False, 1, 0, 1, 0),
         cfg=cfg,
     )
@@ -161,7 +161,7 @@ def test_setup_3_first_ema_gap_positive_and_negative() -> None:
     ev_pos = BrooksEvalContext(
         feat=feat,
         ctx=ctx,
-        cycle_state=CycleState(AlwaysInDirection.AIL, BrooksCycle.TIGHT_CHANNEL, "ok", 1, 0),
+        cycle_state=CycleState(AlwaysInDirection.AIL, BrooksCycle.TIGHT_CHANNEL, "ok", 1, 0, bars_since_breakout=3),
         bar_count=BarCountState(1, 0, True, False, 1, 0, 1, 0),
         cfg=cfg,
     )

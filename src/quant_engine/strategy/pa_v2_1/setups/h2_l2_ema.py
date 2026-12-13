@@ -28,10 +28,12 @@ class H2L2EmaDetector:
         recent = list(ev.ctx.bars)[-3:]
         near_ema_dist = atr * Decimal("0.85")
 
-        if ev.cycle_state.always_in is AlwaysInDirection.AIL and ev.bar_count.h_count == 2 and ev.bar_count.h_triggered_now:
+        h2_ready = ev.bar_count.h2_setup_armed or (ev.bar_count.h_count == 2 and ev.bar_count.h_triggered_now)
+        if ev.cycle_state.always_in is AlwaysInDirection.AIL and h2_ready:
             touched_near_ema = any(abs(b.low - ema) <= near_ema_dist or b.low <= ema for b in recent)
             if touched_near_ema and passes_brooks_discipline(ev, Side.LONG):
                 pb_low = min(b.low for b in recent)
+                mode_tag = "H2信号K预挂单" if ev.bar_count.h2_setup_armed else "H2突破确认"
                 return BrooksSetupCandidate(
                     setup_type=self.setup_type,
                     side=Side.LONG,
@@ -39,21 +41,24 @@ class H2L2EmaDetector:
                     entry_order_type=OrderType.STOP_MARKET,
                     sl_anchor=pb_low,
                     trade_style=TradeStyle.SWING,
-                    priority=Decimal("0.92"),
+                    priority=Decimal("0.93"),
                     rationale_code="H2_EMA_PULLBACK",
-                    rationale_summary=f"顺AIL多头通道回踩EMA20附近形成H2二次回调买点（CLV={ev.feat.clv:.2f}）",
+                    rationale_summary=f"顺AIL多头通道回踩EMA20附近形成{mode_tag}买点（CLV={ev.feat.clv:.2f}）",
                     evidence={
                         "cycle": ev.cycle_state.cycle.value,
                         "always_in": ev.cycle_state.always_in.value,
                         "h_count": str(ev.bar_count.h_count),
+                        "h2_armed": str(ev.bar_count.h2_setup_armed).lower(),
                         "ema20": f"{ema:.2f}",
                     },
                 )
 
-        if ev.cycle_state.always_in is AlwaysInDirection.AIS and ev.bar_count.l_count == 2 and ev.bar_count.l_triggered_now:
+        l2_ready = ev.bar_count.l2_setup_armed or (ev.bar_count.l_count == 2 and ev.bar_count.l_triggered_now)
+        if ev.cycle_state.always_in is AlwaysInDirection.AIS and l2_ready:
             touched_near_ema = any(abs(b.high - ema) <= near_ema_dist or b.high >= ema for b in recent)
             if touched_near_ema and passes_brooks_discipline(ev, Side.SHORT):
                 pb_high = max(b.high for b in recent)
+                mode_tag = "L2信号K预挂单" if ev.bar_count.l2_setup_armed else "L2突破确认"
                 return BrooksSetupCandidate(
                     setup_type=self.setup_type,
                     side=Side.SHORT,
@@ -61,13 +66,14 @@ class H2L2EmaDetector:
                     entry_order_type=OrderType.STOP_MARKET,
                     sl_anchor=pb_high,
                     trade_style=TradeStyle.SWING,
-                    priority=Decimal("0.92"),
+                    priority=Decimal("0.93"),
                     rationale_code="L2_EMA_PULLBACK",
-                    rationale_summary=f"顺AIS空头通道回踩EMA20附近形成L2二次回调卖点（CLV={ev.feat.clv:.2f}）",
+                    rationale_summary=f"顺AIS空头通道回踩EMA20附近形成{mode_tag}卖点（CLV={ev.feat.clv:.2f}）",
                     evidence={
                         "cycle": ev.cycle_state.cycle.value,
                         "always_in": ev.cycle_state.always_in.value,
                         "l_count": str(ev.bar_count.l_count),
+                        "l2_armed": str(ev.bar_count.l2_setup_armed).lower(),
                         "ema20": f"{ema:.2f}",
                     },
                 )
