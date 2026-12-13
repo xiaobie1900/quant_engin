@@ -190,6 +190,7 @@ class BacktestRunner:
             "min_stop_loss_pct": str(self._risk_cfg.min_stop_loss_pct),
             "min_rr_ratio": str(self._risk_cfg.min_rr_ratio),
             "max_fee_to_risk_ratio": str(self._risk_cfg.max_fee_to_risk_ratio),
+            "max_leverage": str(self._risk_cfg.max_leverage),
             "strategy_params": self._strategy_params,
         }
         if self._scenarios is not None:

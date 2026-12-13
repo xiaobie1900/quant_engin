@@ -159,3 +159,114 @@ def test_dashboard_isolates_multiple_backtest_rounds_and_three_dbs(tmp_path: Pat
 
     resp_js = client.get("/static/lightweight-charts.standalone.production.js")
     assert resp_js.status_code == 200
+
+
+def test_dashboard_computes_trade_margin_roi_from_entry_fills(tmp_path: Path) -> None:
+    import json
+
+    from quant_engine.domain.enums import CloseReason, OrderPurpose, OrderStatus, OrderType, Side
+    from quant_engine.domain.models import FillEvent, RunRecord, TradeRecord
+
+    bt_db = tmp_path / "backtest.db"
+    store = SQLiteStore(bt_db)
+    store.upsert_run(
+        RunRecord(
+            run_id="bt_roi_test",
+            env_mode=EnvMode.BACKTEST,
+            name="保证金收益率测试",
+            symbol="ETHUSDT",
+            started_at=1700006400000,
+            params_json=json.dumps({"max_leverage": "5"}),
+        )
+    )
+    # 2 ENTRY fills summing to notional 2000 * 1.5 + 2000 * 0.5 = 4000 U -> margin @ 5x = 800 U
+    store.save_fill(
+        FillEvent(
+            client_order_id="ord_e1",
+            exchange_order_id="ex_e1",
+            position_id="pos_1",
+            symbol="ETHUSDT",
+            purpose=OrderPurpose.ENTRY,
+            side=Side.LONG,
+            order_type=OrderType.MARKET,
+            expected_price=Decimal("2000"),
+            fill_price=Decimal("2000"),
+            quantity=Decimal("1.5"),
+            fee=Decimal("1.2"),
+            fee_asset="USDT",
+            status=OrderStatus.FILLED,
+            ts_event=1700006400000,
+        ),
+        run_id="bt_roi_test",
+    )
+    store.save_fill(
+        FillEvent(
+            client_order_id="ord_e2",
+            exchange_order_id="ex_e2",
+            position_id="pos_1",
+            symbol="ETHUSDT",
+            purpose=OrderPurpose.ENTRY,
+            side=Side.LONG,
+            order_type=OrderType.LIMIT,
+            expected_price=Decimal("2000"),
+            fill_price=Decimal("2000"),
+            quantity=Decimal("0.5"),
+            fee=Decimal("0.4"),
+            fee_asset="USDT",
+            status=OrderStatus.FILLED,
+            ts_event=1700006700000,
+        ),
+        run_id="bt_roi_test",
+    )
+    # net_pnl = 80 U -> margin_roi_pct = 80 / 800 * 100 = 10.00%
+    store.save_trade(
+        TradeRecord(
+            position_id="pos_1",
+            symbol="ETHUSDT",
+            side=Side.LONG,
+            open_scenario="H2_L2_EMA",
+            open_ts=1700006400000,
+            close_ts=1700009000000,
+            close_reason=CloseReason.LIMIT_TP,
+            gross_pnl=Decimal("82.0"),
+            total_fee=Decimal("2.0"),
+            net_pnl=Decimal("80.0"),
+            realized_r=Decimal("2.0"),
+            mfe_r=Decimal("2.2"),
+            mae_r=Decimal("-0.3"),
+        ),
+        run_id="bt_roi_test",
+    )
+    # Trade without ENTRY fill -> margin_roi_pct should be None
+    store.save_trade(
+        TradeRecord(
+            position_id="pos_no_fill",
+            symbol="ETHUSDT",
+            side=Side.SHORT,
+            open_scenario="MTR",
+            open_ts=1700010000000,
+            close_ts=1700012000000,
+            close_reason=CloseReason.INITIAL_SL,
+            gross_pnl=Decimal("-20.0"),
+            total_fee=Decimal("1.0"),
+            net_pnl=Decimal("-21.0"),
+            realized_r=Decimal("-1.0"),
+            mfe_r=Decimal("0.1"),
+            mae_r=Decimal("-1.0"),
+        ),
+        run_id="bt_roi_test",
+    )
+    store.close()
+
+    client = TestClient(create_app({EnvMode.BACKTEST: bt_db}))
+    resp = client.get("/api/runs/bt_roi_test/detail?timeframe=5m")
+    assert resp.status_code == 200
+    trades = {t["position_id"]: t for t in resp.json()["trades"]}
+
+    assert trades["pos_1"]["entry_notional"] == "4000.00"
+    assert trades["pos_1"]["margin_used"] == "800.00"
+    assert trades["pos_1"]["leverage"] == "5"
+    assert trades["pos_1"]["margin_roi_pct"] == "10.00"
+
+    assert trades["pos_no_fill"]["margin_used"] is None
+    assert trades["pos_no_fill"]["margin_roi_pct"] is None

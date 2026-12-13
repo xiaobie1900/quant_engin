@@ -21,7 +21,7 @@ from quant_engine.dashboard.schemas import (
     SmokeTestRequest,
 )
 from quant_engine.dashboard.tasks import LiveDaemonController, WorkbenchTaskManager
-from quant_engine.domain.enums import DataSliceMode, EnvMode, Timeframe
+from quant_engine.domain.enums import DataSliceMode, EnvMode, OrderPurpose, Timeframe
 from quant_engine.storage.sqlite_store import SQLiteStore
 from quant_engine.strategy.registry import default_strategy_registry
 
@@ -37,6 +37,29 @@ def _mask_secret(value: str) -> str:
     if len(cleaned) <= 4:
         return "已配置 (****)"
     return f"已配置 (尾号 ****{cleaned[-4:]})"
+
+
+def _resolve_run_leverage(run_params: dict[str, Any], default_leverage: Decimal) -> Decimal:
+    """Resolve effective leverage for a run, falling back to current risk config."""
+    raw = run_params.get("max_leverage") or run_params.get("leverage")
+    if raw is not None and str(raw).strip():
+        try:
+            parsed = Decimal(str(raw))
+            if parsed > ZERO:
+                return parsed
+        except Exception:
+            pass
+    return default_leverage if default_leverage > ZERO else Decimal("5")
+
+
+def _build_entry_notional_map(fills: list[Any]) -> dict[str, Decimal]:
+    """Sum total ENTRY fill notional per position_id (supports partial fills and scale-ins)."""
+    totals: dict[str, Decimal] = {}
+    for f in fills:
+        if f.purpose is OrderPurpose.ENTRY:
+            notional = f.fill_price * f.quantity
+            totals[f.position_id] = totals.get(f.position_id, ZERO) + notional
+    return totals
 
 
 def create_app(
@@ -186,22 +209,20 @@ def create_app(
         fills = store.list_fills(run_id=run_id, symbol=selected_symbol or None)
         snapshots = store.list_context_snapshots(run_id=run_id, symbol=selected_symbol or None)
 
-        return {
-            "run": {
-                "run_id": run.run_id,
-                "env_mode": run.env_mode.value,
-                "name": run.name,
-                "symbol": run.symbol,
-                "started_at": run.started_at,
-                "finished_at": run.finished_at,
-                "params": json.loads(run.params_json or "{}"),
-                "summary": json.loads(run.summary_json or "{}"),
-            },
-            "available_symbols": available_symbols,
-            "symbol": selected_symbol,
-            "timeframe": tf.value,
-            "bars": chart_bars,
-            "trades": [
+        run_params = json.loads(run.params_json or "{}")
+        effective_leverage = _resolve_run_leverage(run_params, cfg.risk.max_leverage)
+        entry_notional_by_pos = _build_entry_notional_map(fills)
+
+        trade_payloads: list[dict[str, Any]] = []
+        for t in trades:
+            entry_notional = entry_notional_by_pos.get(t.position_id, ZERO)
+            margin_used = (entry_notional / effective_leverage) if entry_notional > ZERO else ZERO
+            margin_roi_pct = (
+                ((t.net_pnl / margin_used) * Decimal("100"))
+                if margin_used > ZERO
+                else None
+            )
+            trade_payloads.append(
                 {
                     "position_id": t.position_id,
                     "symbol": t.symbol,
@@ -213,6 +234,10 @@ def create_app(
                     "gross_pnl": str(t.gross_pnl),
                     "total_fee": str(t.total_fee),
                     "net_pnl": str(t.net_pnl),
+                    "entry_notional": f"{entry_notional:.2f}" if entry_notional > ZERO else None,
+                    "margin_used": f"{margin_used:.2f}" if margin_used > ZERO else None,
+                    "leverage": str(effective_leverage),
+                    "margin_roi_pct": f"{margin_roi_pct:.2f}" if margin_roi_pct is not None else None,
                     "realized_r": str(t.realized_r),
                     "mfe_r": str(t.mfe_r),
                     "mae_r": str(t.mae_r),
@@ -223,8 +248,24 @@ def create_app(
                     "exit_rationale": json.loads(t.exit_rationale_json or "{}"),
                     "fee_r_cost": str(t.fee_r_cost),
                 }
-                for t in trades
-            ],
+            )
+
+        return {
+            "run": {
+                "run_id": run.run_id,
+                "env_mode": run.env_mode.value,
+                "name": run.name,
+                "symbol": run.symbol,
+                "started_at": run.started_at,
+                "finished_at": run.finished_at,
+                "params": run_params,
+                "summary": json.loads(run.summary_json or "{}"),
+            },
+            "available_symbols": available_symbols,
+            "symbol": selected_symbol,
+            "timeframe": tf.value,
+            "bars": chart_bars,
+            "trades": trade_payloads,
             "signals": [
                 {
                     "signal_id": s.signal_id,

@@ -40,6 +40,12 @@ const TABLE_COLUMNS = {
     { key: "close_ts", label: "平仓时间", type: "number", get: (t) => t.close_ts },
     { key: "close_reason", label: "平仓原因", type: "string", get: (t) => t.close_reason },
     { key: "net_pnl", label: "净盈亏", type: "number", get: (t) => Number(t.net_pnl) },
+    {
+      key: "margin_roi_pct",
+      label: "保证金收益率",
+      type: "number",
+      get: (t) => (t.margin_roi_pct !== null && t.margin_roi_pct !== undefined ? Number(t.margin_roi_pct) : null),
+    },
     { key: "realized_r", label: "实现 R", type: "number", get: (t) => Number(t.realized_r) },
     { key: "mfe_r", label: "MFE", type: "number", get: (t) => Number(t.mfe_r) },
     { key: "mae_r", label: "MAE", type: "number", get: (t) => Number(t.mae_r) },
@@ -387,6 +393,11 @@ function renderTable() {
       .map(({ item: t, origIdx }) => {
         const pnl = Number(t.net_pnl);
         const cls = pnl >= 0 ? "pos" : "neg";
+        const hasRoi = t.margin_roi_pct !== null && t.margin_roi_pct !== undefined && !Number.isNaN(Number(t.margin_roi_pct));
+        const roiVal = hasRoi ? Number(t.margin_roi_pct) : null;
+        const roiCls = roiVal !== null ? (roiVal >= 0 ? "pos" : "neg") : "muted";
+        const roiText = roiVal !== null ? `${roiVal >= 0 ? "+" : ""}${roiVal.toFixed(2)}%` : "-";
+        const roiTitle = t.margin_used ? `占用保证金 ${t.margin_used} U (${t.leverage || "5"}x)` : "无开仓成交记录";
         const ratSummary = t.entry_rationale?.signal?.summary || "-";
         return `<tr class="clickable" data-type="trade" data-idx="${origIdx}">
           <td class="mono">${escHtml(t.position_id)}</td>
@@ -397,6 +408,7 @@ function renderTable() {
           <td class="mono">${fmtTs(t.close_ts)}</td>
           <td class="mono">${escHtml(t.close_reason)}</td>
           <td class="num ${cls}">${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)}</td>
+          <td class="num ${roiCls}" title="${escHtml(roiTitle)}">${roiText}</td>
           <td class="num ${cls}">${Number(t.realized_r) >= 0 ? "+" : ""}${Number(t.realized_r).toFixed(2)}R</td>
           <td class="num">+${Number(t.mfe_r).toFixed(2)}R</td>
           <td class="num">${Number(t.mae_r).toFixed(2)}R</td>
@@ -404,7 +416,7 @@ function renderTable() {
         </tr>`;
       })
       .join("");
-    container.innerHTML = `<table>${renderTableHeader("trades")}<tbody>${rows || '<tr><td colspan="12" class="muted">暂无匹配的平仓交易记录</td></tr>'}</tbody></table>`;
+    container.innerHTML = `<table>${renderTableHeader("trades")}<tbody>${rows || '<tr><td colspan="13" class="muted">暂无匹配的平仓交易记录</td></tr>'}</tbody></table>`;
   } else if (currentTab === "signals") {
     const rows = getFilteredSortedEntries("signals", currentDetail.signals)
       .map(({ item: s, origIdx }) => {
@@ -511,6 +523,12 @@ function renderTable() {
         const exitSummary = t.exit_rationale?.summary || t.close_reason;
         const sbScore = t.entry_rationale?.signal_bar_score || "-";
         const pnlCls = Number(t.net_pnl) >= 0 ? "pos" : "neg";
+        const hasRoi = t.margin_roi_pct !== null && t.margin_roi_pct !== undefined && !Number.isNaN(Number(t.margin_roi_pct));
+        const roiVal = hasRoi ? Number(t.margin_roi_pct) : null;
+        const roiCls = roiVal !== null ? (roiVal >= 0 ? "pos" : "neg") : "muted";
+        const roiDetail = roiVal !== null
+          ? `${roiVal >= 0 ? "+" : ""}${roiVal.toFixed(2)}%${t.margin_used ? ` (保证金 ${t.margin_used} U · ${t.leverage || "5"}x)` : ""}`
+          : "-";
 
         renderInspectorHtml(`
           <div class="rationale-card">
@@ -520,6 +538,7 @@ function renderTable() {
             </div>
             <div class="rationale-row"><span class="k">策略 / 周期</span><span class="v mono">${escHtml(t.strategy_id || "pa_v1_mvp")} · ${escHtml(t.timeframe_pair || "5m+1h")}</span></div>
             <div class="rationale-row"><span class="k">实现 R / 盈亏</span><span class="v num ${pnlCls}">${Number(t.realized_r) >= 0 ? "+" : ""}${Number(t.realized_r).toFixed(2)}R (${Number(t.net_pnl).toFixed(2)} U, 费 ${Number(t.fee_r_cost || 0).toFixed(2)}R)</span></div>
+            <div class="rationale-row"><span class="k">保证金收益率</span><span class="v num ${roiCls}">${escHtml(roiDetail)}</span></div>
             <div class="rationale-row"><span class="k">MFE / MAE</span><span class="v num">+${Number(t.mfe_r).toFixed(2)}R / ${Number(t.mae_r).toFixed(2)}R</span></div>
             <div class="rationale-row"><span class="k">信号评分</span><span class="v mono">${escHtml(sbScore)} · 状态 ${escHtml(snap ? snap.regime : "-")}</span></div>
           </div>

@@ -119,6 +119,7 @@ class LiveTradingEngine:
                             "exec_tf": exec_tf.value,
                             "ctx_tf": ctx_tf.value if ctx_tf is not None else None,
                             "timeframe_label": self._tf_label,
+                            "max_leverage": str(config.risk.max_leverage),
                             "dry_run": dry_run,
                         }
                     ),
