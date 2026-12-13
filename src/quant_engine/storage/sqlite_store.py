@@ -483,6 +483,33 @@ class SQLiteStore:
         )
         self._conn.commit()
 
+    def save_context_snapshots_bulk(
+        self, snapshots: list[ContextSnapshot], run_id: str = "default"
+    ) -> None:
+        if not snapshots:
+            return
+        rows = [
+            (
+                run_id,
+                s.snapshot_id,
+                s.symbol,
+                s.ts_event,
+                s.regime.value,
+                json.dumps(s.htf_zones, ensure_ascii=False),
+                json.dumps(s.indicators, ensure_ascii=False),
+            )
+            for s in snapshots
+        ]
+        self._conn.executemany(
+            """
+            INSERT OR REPLACE INTO context_snapshots
+            (run_id, snapshot_id, symbol, ts_event, regime, htf_zones_json, indicators_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        self._conn.commit()
+
     def save_signal(self, record: SignalRecord, run_id: str = "default") -> None:
         self._conn.execute(
             """

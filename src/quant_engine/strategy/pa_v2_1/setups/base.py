@@ -1,0 +1,125 @@
+"""L4 base contracts and unified Al Brooks hard trading disciplines."""
+
+from dataclasses import dataclass, field
+from decimal import Decimal
+from enum import StrEnum
+from typing import Protocol
+
+from quant_engine.domain.enums import OrderType, Side
+from quant_engine.strategy.pa_v2_1.anatomy import BarFeatures
+from quant_engine.strategy.pa_v2_1.bar_count import BarCountState
+from quant_engine.strategy.pa_v2_1.config import PaV21Config
+from quant_engine.strategy.pa_v2_1.context import ChartContext
+from quant_engine.strategy.pa_v2_1.cycle import AlwaysInDirection, BrooksCycle, CycleState
+
+ZERO = Decimal("0")
+ONE = Decimal("1")
+
+
+class BrooksSetupType(StrEnum):
+    """All 9 pluggable, individually toggleable Al Brooks single-TF setups."""
+
+    H2_L2_EMA = "H2_L2_EMA"
+    H1_L1_TIGHT = "H1_L1_TIGHT"
+    FIRST_EMA_GAP = "FIRST_EMA_GAP"
+    BREAKOUT_PULLBACK = "BREAKOUT_PULLBACK"
+    FAILED_BREAKOUT = "FAILED_BREAKOUT"
+    TR_FADE = "TR_FADE"
+    WEDGE_REVERSAL = "WEDGE_REVERSAL"
+    DOUBLE_TOP_BOTTOM = "DOUBLE_TOP_BOTTOM"
+    MTR = "MTR"
+
+
+class TradeStyle(StrEnum):
+    """Scalp (fixed limit TP ~1R/TR edge) vs Swing (partial limit TP + minor swing trail)."""
+
+    SCALP = "SCALP"
+    SWING = "SWING"
+
+
+@dataclass(frozen=True, slots=True)
+class BrooksEvalContext:
+    """Read-only bundle passed to all L4 setup detectors on each closed execution bar."""
+
+    feat: BarFeatures
+    ctx: ChartContext
+    cycle_state: CycleState
+    bar_count: BarCountState
+    cfg: PaV21Config
+
+
+@dataclass(frozen=True, slots=True)
+class BrooksSetupCandidate:
+    """Raw setup candidate emitted by an L4 detector for L5 Trader's Equation planning."""
+
+    setup_type: BrooksSetupType
+    side: Side
+    signal_feat: BarFeatures
+    entry_order_type: OrderType
+    sl_anchor: Decimal
+    trade_style: TradeStyle
+    priority: Decimal
+    rationale_code: str
+    rationale_summary: str
+    entry_price_hint: Decimal | None = None
+    target_hint: Decimal | None = None
+    evidence: dict[str, str] = field(default_factory=dict)
+
+
+class BrooksSetupDetector(Protocol):
+    """Interface for each pluggable L4 Brooks setup detector."""
+
+    setup_type: BrooksSetupType
+
+    def detect(self, ev: BrooksEvalContext) -> BrooksSetupCandidate | None: ...
+
+
+def is_valid_signal_bar(feat: BarFeatures, side: Side, cfg: PaV21Config) -> bool:
+    """Unified signal bar quality filter: reject climax, tiny bars, wrong direction, or poor close."""
+    if feat.range_val <= ZERO or feat.is_climax or feat.is_too_small:
+        return False
+
+    if side is Side.LONG:
+        strong_bull = feat.is_bull and feat.clv >= cfg.signal_bar_clv_min and feat.body_ratio >= Decimal("0.30")
+        pin_bull = feat.lower_wick_ratio >= Decimal("0.45") and feat.clv >= Decimal("0.55") and not feat.is_bear_trend_bar
+        return strong_bull or pin_bull
+
+    bear_clv_max = ONE - cfg.signal_bar_clv_min
+    strong_bear = feat.is_bear and feat.clv <= bear_clv_max and feat.body_ratio >= Decimal("0.30")
+    pin_bear = feat.upper_wick_ratio >= Decimal("0.45") and feat.clv <= Decimal("0.45") and not feat.is_bull_trend_bar
+    return strong_bear or pin_bear
+
+
+def passes_brooks_discipline(
+    ev: BrooksEvalContext,
+    side: Side,
+    allow_counter_trend_mtr: bool = False,
+) -> bool:
+    """Enforce universal Brooks trading disciplines across all 9 setup detectors."""
+    # 1. Hard ban on BARBWIRE
+    if ev.cycle_state.cycle is BrooksCycle.BARBWIRE:
+        return False
+
+    # 2. Signal bar quality gate
+    if not is_valid_signal_bar(ev.feat, side, ev.cfg):
+        return False
+
+    # 3. Trading range location discipline: never buy high, never sell low, never trade middle third
+    tr = ev.ctx.tr
+    if tr.active and tr.height > ZERO:
+        close = ev.feat.bar.close
+        if side is Side.LONG and close >= tr.lower_third:
+            # Allow only if price is in the lower third (not middle, not upper third)
+            return False
+        if side is Side.SHORT and close <= tr.upper_third:
+            # Allow only if price is in the upper third (not middle, not lower third)
+            return False
+
+    # 4. Never fade a strong Breakout / Tight Channel on first attempt
+    if not allow_counter_trend_mtr and ev.cycle_state.cycle in (BrooksCycle.BREAKOUT, BrooksCycle.TIGHT_CHANNEL):
+        if side is Side.LONG and ev.cycle_state.always_in is AlwaysInDirection.AIS:
+            return False
+        if side is Side.SHORT and ev.cycle_state.always_in is AlwaysInDirection.AIL:
+            return False
+
+    return True

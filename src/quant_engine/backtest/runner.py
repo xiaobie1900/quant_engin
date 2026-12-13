@@ -215,6 +215,7 @@ class BacktestRunner:
         reject_counter: Counter[str] = Counter()
         closed_trades: list[TradeRecord] = []
         extra_bars_to_store: list[Bar] = []
+        snapshots_to_store: list[Any] = []
         same_bar_ambiguity_count = 0
         total_funding_cost = ZERO
         eight_hours_ms = 8 * 60 * 60 * 1000
@@ -309,6 +310,10 @@ class BacktestRunner:
             snapshot_id = f"snap_{exec_bar.symbol}_{exec_bar.ts_close}"
             plans: list[TradePlan] = engine.on_exec_bar(exec_bar, self._instrument, snapshot_id)
 
+            # Persist per-exec-bar cycle/Always-In snapshots in bulk for single-TF strategies (dashboard ribbon)
+            if self._store is not None and engine.ctx_tf is None:
+                snapshots_to_store.append(engine.build_snapshot(snapshot_id, exec_bar.ts_close))
+
             for plan in plans:
                 total_signals += 1
                 evaluation = gate.evaluate(
@@ -380,6 +385,8 @@ class BacktestRunner:
         if self._store is not None:
             if extra_bars_to_store:
                 self._store.save_bars_bulk(extra_bars_to_store, run_id=effective_run_id)
+            if snapshots_to_store:
+                self._store.save_context_snapshots_bulk(snapshots_to_store, run_id=effective_run_id)
             ret_pct = ((account.equity - self._initial_equity) / self._initial_equity) * Decimal("100")
             self._store.upsert_run(
                 RunRecord(
