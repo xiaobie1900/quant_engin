@@ -206,8 +206,58 @@ class StrategyProfileConfig(BaseModel):
         }
     )
     symbol_overrides: dict[str, SymbolOverride] = Field(default_factory=dict)
-    strategy_exec_tfs: dict[str, Timeframe] = Field(default_factory=dict)
-    active_snapshots: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    strategy_exec_tfs: dict[str, Timeframe] = Field(
+        default_factory=lambda: {
+            "pa_v2.1:BTCUSDT": Timeframe.M15,
+            "pa_v2.1:ETHUSDT": Timeframe.M30,
+        }
+    )
+    active_snapshots: dict[str, dict[str, Any]] = Field(
+        default_factory=lambda: {
+            "pa_v2.1:BTCUSDT": {
+                "enable_h2_l2_ema": True,
+                "enable_h1_l1_tight": True,
+                "enable_first_ema_gap": True,
+                "enable_breakout_pullback": True,
+                "enable_failed_breakout": True,
+                "enable_tr_fade": False,
+                "enable_wedge_reversal": True,
+                "enable_double_top_bottom": True,
+                "enable_mtr": True,
+                "signal_bar_clv_min": "0.60",
+                "sl_buffer_atr": "0.30",
+                "scalp_target_r": "2.00",
+                "swing_target_r": "2.00",
+                "partial_close_pct": "0.50",
+                "be_trigger_r": "1.20",
+                "trail_buffer_atr": "0.15",
+                "time_stop_bars": 28,
+                "enable_strong_reversal_exit": True,
+                "enable_weak_ft_tighten": False,
+            },
+            "pa_v2.1:ETHUSDT": {
+                "enable_h2_l2_ema": True,
+                "enable_h1_l1_tight": False,
+                "enable_first_ema_gap": False,
+                "enable_breakout_pullback": False,
+                "enable_failed_breakout": True,
+                "enable_tr_fade": False,
+                "enable_wedge_reversal": True,
+                "enable_double_top_bottom": True,
+                "enable_mtr": True,
+                "signal_bar_clv_min": "0.55",
+                "sl_buffer_atr": "0.30",
+                "scalp_target_r": "1.20",
+                "swing_target_r": "2.60",
+                "partial_close_pct": "0.50",
+                "be_trigger_r": "1.80",
+                "trail_buffer_atr": "0.15",
+                "time_stop_bars": 20,
+                "enable_strong_reversal_exit": False,
+                "enable_weak_ft_tighten": False,
+            },
+        }
+    )
 
     def resolve_exec_tf(
         self,

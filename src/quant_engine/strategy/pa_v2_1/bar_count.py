@@ -26,7 +26,9 @@ class BarCountState:
 
 
 class BarCounter:
-    """Strictly tracks Brooks H1/H2/H3 and L1/L2/L3 counts and 3-push wedge impulses."""
+    """Strictly tracks Brooks H1/H2/H3 and L1/L2/L3 counts using rolling local impulse extremes."""
+
+    IMPULSE_WINDOW = 12
 
     def __init__(self) -> None:
         self.h_count: int = 0
@@ -35,8 +37,6 @@ class BarCounter:
         self._in_bear_pb: bool = False
         self._bull_pb_ready: bool = False  # Saw a down/pause bar before next H break
         self._bear_pb_ready: bool = False  # Saw an up/pause bar before next L break
-        self._impulse_high: Decimal = ZERO
-        self._impulse_low: Decimal = ZERO
         self._bull_pb_legs: int = 0
         self._bear_pb_legs: int = 0
         self._prev_feat: BarFeatures | None = None
@@ -48,23 +48,22 @@ class BarCounter:
         l_triggered = False
 
         if self._prev_feat is None:
-            self._impulse_high = bar.high
-            self._impulse_low = bar.low
             self._prev_feat = feat
-            return BarCountState(0, 0, False, False, 0, 0, 0, 0)
+            return BarCountState(0, 0, False, False, 0, 0, 0, 0, False, False)
 
         prev = self._prev_feat.bar
+        prior_bars = list(ctx.bars)[:-1]
+        window = prior_bars[-self.IMPULSE_WINDOW :] if prior_bars else [prev]
+        local_high = max(b.high for b in window)
+        local_low = min(b.low for b in window)
 
-        # --- Bull pullback H1/H2/H3 counting ---
-        if bar.high > self._impulse_high:
-            # New impulse high resets bull pullback count
-            self._impulse_high = bar.high
+        # --- Bull pullback H1/H2/H3 counting (resets on any new local 12-bar high) ---
+        if bar.high > local_high:
             self.h_count = 0
             self._in_bull_pb = False
             self._bull_pb_ready = False
             self._bull_pb_legs = 0
         else:
-            # Below impulse high -> pullback active
             if bar.low < prev.low or bar.is_bearish or bar.high <= prev.high:
                 if not self._in_bull_pb:
                     self._in_bull_pb = True
@@ -76,10 +75,8 @@ class BarCounter:
                 h_triggered = True
                 self._bull_pb_ready = False
 
-        # --- Bear pullback L1/L2/L3 counting (exact mirror) ---
-        if self._impulse_low == ZERO or bar.low < self._impulse_low:
-            # New impulse low resets bear pullback count
-            self._impulse_low = bar.low
+        # --- Bear pullback L1/L2/L3 counting (resets on any new local 12-bar low) ---
+        if bar.low < local_low:
             self.l_count = 0
             self._in_bear_pb = False
             self._bear_pb_ready = False

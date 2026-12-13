@@ -420,7 +420,7 @@ def test_l5_traders_equation_and_l6_advisor_and_e2e_sqlite(tmp_path: Path) -> No
         filled_qty=Decimal("0.1"),
         avg_entry_price=Decimal("104.0"),
         current_stop_loss=Decimal("99.0"),
-        bars_held=21,
+        bars_held=25,
         mfe_r=Decimal("0.2"),
     )
     adv_ts = engine.position_advisor.advise(pos_ctx, _mk_bar(23, 104, 105, 103.5, 104.2), _inst())

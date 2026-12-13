@@ -63,8 +63,8 @@ class PaV21Config:
     entry_ttl_bars: int = 3
 
     # L5: Trader's Equation & Risk/Reward Planning
-    sl_buffer_atr: Decimal = Decimal("0.15")
-    scalp_target_r: Decimal = Decimal("1.30")
+    sl_buffer_atr: Decimal = Decimal("0.25")
+    scalp_target_r: Decimal = Decimal("1.50")
     swing_target_r: Decimal = Decimal("2.20")
     partial_close_pct: Decimal = Decimal("0.50")
     min_ev_r: Decimal = Decimal("0.02")
@@ -77,10 +77,10 @@ class PaV21Config:
     wr_reversal_2nd: Decimal = Decimal("0.42")
 
     # L6: PA-Driven Position Advisor
-    be_trigger_r: Decimal = Decimal("1.10")
+    be_trigger_r: Decimal = Decimal("1.20")
     be_fee_buffer_r: Decimal = Decimal("0.08")
-    trail_buffer_atr: Decimal = Decimal("0.10")
-    time_stop_bars: int = 20
+    trail_buffer_atr: Decimal = Decimal("0.15")
+    time_stop_bars: int = 24
     enable_weak_ft_tighten: bool = False
     enable_strong_reversal_exit: bool = True
 
@@ -119,8 +119,8 @@ class PaV21Config:
             enable_mtr=_bool(p.get("enable_mtr"), True),
             min_bars_between_signals=int(p.get("min_bars_between_signals", 2)),
             entry_ttl_bars=int(p.get("entry_ttl_bars", 3)),
-            sl_buffer_atr=_dec(p.get("sl_buffer_atr"), "0.15"),
-            scalp_target_r=_dec(p.get("scalp_target_r"), "1.30"),
+            sl_buffer_atr=_dec(p.get("sl_buffer_atr"), "0.25"),
+            scalp_target_r=_dec(p.get("scalp_target_r"), "1.50"),
             swing_target_r=_dec(p.get("swing_target_r"), "2.20"),
             partial_close_pct=_dec(p.get("partial_close_pct"), "0.50"),
             min_ev_r=_dec(p.get("min_ev_r"), "0.02"),
@@ -130,10 +130,10 @@ class PaV21Config:
             wr_tr_fade=_dec(p.get("wr_tr_fade"), "0.56"),
             wr_failed_bo=_dec(p.get("wr_failed_bo"), "0.58"),
             wr_reversal_2nd=_dec(p.get("wr_reversal_2nd"), "0.42"),
-            be_trigger_r=_dec(p.get("be_trigger_r"), "1.10"),
+            be_trigger_r=_dec(p.get("be_trigger_r"), "1.20"),
             be_fee_buffer_r=_dec(p.get("be_fee_buffer_r"), "0.08"),
-            trail_buffer_atr=_dec(p.get("trail_buffer_atr"), "0.10"),
-            time_stop_bars=int(p.get("time_stop_bars", 20)),
+            trail_buffer_atr=_dec(p.get("trail_buffer_atr"), "0.15"),
+            time_stop_bars=int(p.get("time_stop_bars", 24)),
             enable_weak_ft_tighten=_bool(p.get("enable_weak_ft_tighten"), False),
             enable_strong_reversal_exit=_bool(p.get("enable_strong_reversal_exit"), True),
         )

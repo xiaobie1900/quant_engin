@@ -304,6 +304,27 @@ def format_db_summary_markdown(
     return "\n".join(lines)
 
 
+GLOSSARY_SECTION = """## 专业术语速查表（报告阅读说明）
+
+| 专业缩写 / 术语 | 中文全称与通俗解释 |
+| :--- | :--- |
+| **IS / OOS** | **In-Sample（样本内）/ Out-of-Sample（样本外）**：将历史数据按时间切为前 70%（用来调参研发的 IS）和后 30%（严禁偷看的考试盲测区 OOS），检验策略是否真有效而非死记硬背历史。 |
+| **Exp(R)** | **Expectancy in R（单笔期望收益，以风险单位 R 计）**：每冒 1 份止损风险（1R），平均扣除手续费与滑点后能净赚多少份 R。`> 0` 为正期望（长期盈利），`< 0` 为负期望。 |
+| **Bootstrap 95% CI** | **自助法 95% 置信区间**：把所有已平仓交易的盈亏 R 随机有放回重抽样 2000 次，算出期望收益有 95% 把握落入的区间 `[下限, 上限]`；下限越高，说明盈利越不是靠运气。 |
+| **PF** | **Profit Factor（盈亏因子）**：总盈利金额 ÷ 总亏损金额。`> 1.0` 表示整体盈利，`> 1.3` 通常代表较好的盈亏质量。 |
+| **MaxDD(R)** | **Maximum Drawdown in R（最大回撤，以 R 计）**：资金曲线从阶段最高点到后续最低点的最大连续回落幅度（单位为 R）。越小越稳健。 |
+| **MFE 捕获** | **Maximum Favorable Excursion Capture（最大浮盈捕获率）**：最终落袋的 `realized_r` 占持仓期间曾达到的最大浮盈 `mfe_r` 的比例。越接近 100% 说明利润回吐越少。 |
+| **费率/R** | **单笔双边手续费与滑点占 1R 止损风险的比例**：反映交易摩擦对盈利空间的吞噬程度，一般越低越好（通常希望 `< 10%`）。 |
+| **WFO** | **Walk-Forward Optimization（滚动前进验证）**：把全年数据按时间顺序切成 4 个不重叠的滚动盲测折（Fold 0~3），检查策略在不同季度的行情里是否持续为正，防止只适应某一段行情。 |
+| **CTRL_PARITY** | **同进程回归对照（Control Parity）**：在新分支用相同代码重新跑一遍旧版 `pa_v2 (15m+1h)`，核对是否与 `master` 逐笔完全一致，证明底层改造没有破坏旧策略。 |
+| **Always-In (AIL / AIS)** | **Al Brooks「永远在场」方向**：如果此刻必须持仓，应该做多（`AIL`，Always-In Long）还是做空（`AIS`，Always-In Short），无明确方向则为中性（`NEUTRAL`）。 |
+| **BrooksCycle（5 态周期）** | Al Brooks 市场周期状态：`BREAKOUT`（突破尖峰）→ `TIGHT_CHANNEL`（窄通道强趋势）→ `BROAD_CHANNEL`（宽通道震荡趋势）→ `TRADING_RANGE`（交易区间）↔ `BARBWIRE`（铁丝网，十字星密集禁入区）。 |
+| **Setup（交易结构）** | 9 类单周期入场形态：`MTR`（主要趋势反转二次入场）、`H2_L2_EMA`（均线二次回调）、`H1_L1_TIGHT`（窄通道首次浅回调）、`BREAKOUT_PULLBACK`（突破回踩）、`FIRST_EMA_GAP`（连续 20 根缺口 K 后首次回踩均线）、`FAILED_BREAKOUT`（区间假突破）、`TR_FADE`（区间边缘高抛低吸）、`WEDGE_REVERSAL`（楔形三推反转）、`DOUBLE_TOP_BOTTOM`（双顶/双底）。 |
+| **CloseReason（平仓原因）** | `INITIAL_SL`（初始止损）、`TRAILING_SL`（保本/波段追踪止损）、`LIMIT_TP`（限价止盈）、`PREMISE_INVALID`（入场前提失效主动离场）、`TIME_STOP`（持仓超时无进展时间止损）。 |
+| **CLV / ATR** | **CLV**（Close Location Value，收盘位置 0~1，越接近 1 说明多头收盘越强）；**ATR**（Average True Range，平均真实波幅，用来衡量近期每根 K 线的正常波动大小）。 |
+"""
+
+
 def build_full_compare_report(
     title: str,
     master_db: Path,
@@ -411,18 +432,43 @@ def build_full_compare_report(
         "",
     ]
 
-    # 6. Attribution for PA_V2.1 OOS trades
-    attr_lines = ["## PA_V2.1 OOS 深度归因（按 Setup / 平仓原因 / 市场周期）", ""]
-    attr_lines.extend(_format_attribution_table("按 Setup 归因（所有 PA_V2.1 OOS 合并）", v21_all_oos, lambda t: t.open_scenario))
-    attr_lines.extend(_format_attribution_table("按平仓原因（CloseReason）归因", v21_all_oos, lambda t: t.close_reason))
-    attr_lines.extend(_format_attribution_table("按市场周期状态（BrooksCycle）归因", v21_all_oos, _extract_cycle))
+    # 6. Attribution for Final Solidified PA_V2.1 (BTC+ETH scoped config) AND all PA_V2.1 OOS trades
+    final_solidified_meta = meta.get("final_solidified") or {}
+    final_lines: list[str] = []
+    if d_comb:
+        final_lines.append("## 优胜最终版配置独立归因（BTCUSDT + ETHUSDT 分币种固化版）")
+        final_lines.append("")
+        if final_solidified_meta:
+            final_lines.append("### 固化默认参数表（按币种作用域隔离）")
+            final_lines.append("")
+            final_lines.append("| 标的 | 固化周期 | 启用 Setup 列表 | 核心参数摘要 |")
+            final_lines.append("| :--- | :---: | :--- | :--- |")
+            for sym, info in sorted(final_solidified_meta.items()):
+                p = info.get("params") or {}
+                enabled_setups = [k.replace("enable_", "").upper() for k, v in p.items() if k.startswith("enable_") and k not in ("enable_weak_ft_tighten", "enable_strong_reversal_exit") and v]
+                core_str = ", ".join(
+                    f"{k}={p[k]}"
+                    for k in ("signal_bar_clv_min", "sl_buffer_atr", "scalp_target_r", "swing_target_r", "partial_close_pct", "be_trigger_r", "trail_buffer_atr", "time_stop_bars", "enable_strong_reversal_exit")
+                    if k in p
+                )
+                final_lines.append(f"| `{sym}` | `{info.get('exec_tf', '?')}` | `{', '.join(enabled_setups) or 'DEFAULT'}` | `{core_str}` |")
+            final_lines.append("")
+        final_lines.extend(_format_attribution_table("最终固化版 · 按 Setup（交易结构）归因（OOS）", d_comb, lambda t: t.open_scenario))
+        final_lines.extend(_format_attribution_table("最终固化版 · 按 CloseReason（平仓原因）归因（OOS）", d_comb, lambda t: t.close_reason))
+        final_lines.extend(_format_attribution_table("最终固化版 · 按 BrooksCycle（市场周期状态）归因（OOS）", d_comb, _extract_cycle))
+
+    attr_lines = ["## PA_V2.1 全周期测试矩阵 OOS 汇总归因（含未启用周期）", ""]
+    attr_lines.extend(_format_attribution_table("按 Setup（交易结构）归因（所有 PA_V2.1 OOS 合并）", v21_all_oos, lambda t: t.open_scenario))
+    attr_lines.extend(_format_attribution_table("按 CloseReason（平仓原因）归因", v21_all_oos, lambda t: t.close_reason))
+    attr_lines.extend(_format_attribution_table("按 BrooksCycle（市场周期状态）归因", v21_all_oos, _extract_cycle))
 
     md_master = format_db_summary_markdown("Master 基线（A / B 组）", master_db, snapshot_dir)
-    md_branch = format_db_summary_markdown("新分支结果（C / D 组及回归对照）", branch_db, None)
+    md_branch = format_db_summary_markdown("新分支结果（C 组默认基准 / D 组最终固化版及回归对照）", branch_db, None)
 
     parts = [
         f"# {title}",
         "",
+        GLOSSARY_SECTION,
         *verdict_lines,
         *parity_lines,
         md_master,
@@ -430,6 +476,7 @@ def build_full_compare_report(
         "",
         md_branch,
         *wfo_lines,
+        *final_lines,
         *attr_lines,
     ]
     return "\n".join(parts)

@@ -61,11 +61,11 @@
 # 1. 默认离线回测（直接读取 data/parquet/ 本地缓存，不请求网络）
 .\.venv\Scripts\python.exe scripts/run_backtest.py
 
-# 2. 使用 PA_V2.1 纯单周期在 15m 上回测（无需 --ctx-tf）
-.\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2.1 --exec-tf 15m
+# 2. 使用 PA_V2.1 纯单周期回测（省略 --exec-tf 时自动按币种加载固化最优周期与专属参数：BTCUSDT 15m / ETHUSDT 30m）
+.\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2.1
 
-# 3. 同场 A/B 对比 pa_v2 (15m+1h) 与 pa_v2.1 (15m) 并输出 close_reason 归因
-.\.venv\Scripts\python.exe scripts/run_backtest.py --compare pa_v2 pa_v2.1 --exec-tf 15m --ctx-tf 1h
+# 3. 同场 A/B 对比 pa_v2 (15m+1h) 与 pa_v2.1（分币种单周期）并输出 close_reason 归因
+.\.venv\Scripts\python.exe scripts/run_backtest.py --compare pa_v2 pa_v2.1 --ctx-tf 1h
 
 # 4. 从本地最后一根 K 线增量补齐最新数据后回测
 .\.venv\Scripts\python.exe scripts/run_backtest.py --update
@@ -81,7 +81,7 @@
 | `--symbols` | `str[]` | `BTCUSDT ETHUSDT` | 要回测的交易对列表，空格分隔 |
 | `--strategy` | `str` | `pa_v1_mvp` | 策略 ID（`pa_v1_mvp`、`pa_v2` 或 `pa_v2.1`） |
 | `--compare` | `str[]` | 空 | 同场 A/B 对比多个策略（支持混合单周期与周期对，如 `--compare pa_v2 pa_v2.1`） |
-| `--exec-tf` | `str` | `5m` | 执行周期（`5m` / `15m` / `30m` / `1h`） |
+| `--exec-tf` | `str` | 空（`pa_v2.1` 自动按币种读取 `strategy_exec_tfs`，旧策略默认 `5m`/`15m`） | 执行周期（`5m` / `15m` / `30m` / `1h`） |
 | `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；纯单周期 `pa_v2.1` 无需传参） |
 | `--days` | `int` | `90` | 冷启动或 `--refresh` 时向前回溯的天数 |
 | `--update` | `flag` | `false` | 增量拉取自缓存最后一根 K 线之后的新数据 |
@@ -148,17 +148,29 @@
 | `--dry-run` | `flag` | `false` | 仅监听行情并输出信号/风控日志，不向交易所下单或撤单 |
 | `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数 |
 | `--strategy` | `str` | `pa_v1_mvp` | 实时引擎使用的策略 ID（`pa_v1_mvp` / `pa_v2` / `pa_v2.1`） |
-| `--exec-tf` | `str` | `5m` | 执行周期（`5m` / `15m` / `30m` / `1h`） |
+| `--exec-tf` | `str` | 空（`pa_v2.1` 自动按币种读取 `strategy_exec_tfs`，旧策略默认 `5m`/`15m`） | 执行周期（`5m` / `15m` / `30m` / `1h`） |
 | `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；`pa_v2.1` 无需传参） |
 
 ---
 
 ## 2.4 跨分支基准对比报告（`scripts/compare_branches.py`）
 
-使用同一套指标计算器（含确定性 Bootstrap 95% 置信区间）对比 `master.db` 与 `branch.db`：
+使用同一套指标计算器（含确定性 Bootstrap 95% 置信区间与专业术语速查表）对比 `master.db` 与 `branch.db`：
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/compare_branches.py --master-db data/compare/master.db --branch-db data/compare/branch.db --output docs/phase2/pa_v2_1_compare_report.md
+```
+
+## 2.5 分币种闭环寻优与盲测验证（`scripts/auto_optimize_pa_v2_1.py`）
+
+严格隔离前 70% Dev-WFO（4 折滚动前进开发验证）与后 30% 密封盲测区：
+
+```powershell
+# 仅使用前 70% 数据执行原子消融 + 分币种 Optuna TPE 寻优 + PromotionGate 高原验真
+.\.venv\Scripts\python.exe scripts/auto_optimize_pa_v2_1.py --phase dev --n-trials 60
+
+# 固化配置后解锁后 30% 盲测区 + 全年 4 折 WFO，生成 branch.db 与元数据
+.\.venv\Scripts\python.exe scripts/auto_optimize_pa_v2_1.py --phase holdout
 ```
 
 ---

@@ -131,7 +131,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--symbols", nargs="+", default=["BTCUSDT", "ETHUSDT"], help="Symbols to backtest")
     parser.add_argument("--strategy", default="pa_v1_mvp", help="Strategy ID (pa_v1_mvp | pa_v2 | pa_v2.1)")
     parser.add_argument("--compare", nargs="+", default=None, help="Run A/B comparison across strategies, e.g. --compare pa_v2 pa_v2.1")
-    parser.add_argument("--exec-tf", default="5m", help="Execution timeframe (5m, 15m, 30m, 1h)")
+    parser.add_argument(
+        "--exec-tf",
+        default=None,
+        help="Execution timeframe (5m, 15m, 30m, 1h; omit to use strategy/symbol configured default)",
+    )
     parser.add_argument("--ctx-tf", default=None, help="Context timeframe (1h, 4h, 1d; optional for single-TF strategies like pa_v2.1)")
     parser.add_argument("--days", type=int, default=90, help="Lookback days for --refresh or cold start")
     parser.add_argument("--update", action="store_true", help="Incrementally fetch new bars since last cached bar")
@@ -151,7 +155,7 @@ def main() -> None:
     initial_equity = Decimal("10000")
     run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
 
-    exec_tf = Timeframe(args.exec_tf)
+    explicit_exec_tf = Timeframe(args.exec_tf) if args.exec_tf else None
     ctx_tf = Timeframe(args.ctx_tf) if args.ctx_tf else None
     strategy_list = args.compare if args.compare else [args.strategy]
 
@@ -172,7 +176,10 @@ def main() -> None:
 
             for strat_id in strategy_list:
                 is_single_tf = strat_id == "pa_v2.1"
-                strat_exec_tf = Timeframe.M5 if strat_id == "pa_v1_mvp" and args.compare else exec_tf
+                if strat_id == "pa_v1_mvp" and (args.compare or explicit_exec_tf is None):
+                    strat_exec_tf = Timeframe.M5
+                else:
+                    strat_exec_tf = cfg.strategy.resolve_exec_tf(strat_id, symbol, explicit_exec_tf)
                 strat_ctx_tf: Timeframe | None = (
                     None
                     if is_single_tf
