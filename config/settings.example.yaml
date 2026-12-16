@@ -125,7 +125,7 @@ strategy:
         max_signal_staleness_ms: 10000
         max_fee_to_risk_ratio: "0.15"
 
-      # [块 2] 策略参数基线（与 base_params 合并构成完整 PaV21Config 48 项参数）
+      # [块 2] 策略参数基线（与 base_params 合并构成完整 PaV21Config 参数）
       params:
         # L0: K 线解剖与信号 K 质量
         trend_bar_body_ratio: "0.50"
@@ -135,6 +135,8 @@ strategy:
         min_bar_atr: "0.25"
         signal_bar_clv_min: "0.60"
         # L1: 单周期上下文与波段结构
+        slow_ema_period: 0
+        slow_ema_filter_mode: "off"
         ema_slope_lookback: 10
         minor_swing_lr: 2
         major_swing_lr: 5
@@ -148,7 +150,7 @@ strategy:
         barbwire_lookback: 5
         barbwire_doji_count: 3
         barbwire_overlap_min: "0.62"
-        # L4: 九大 Brooks Setup 开关
+        # L4: 十一大 Brooks Setup 开关与阈值
         enable_h2_l2_ema: true
         enable_h1_l1_tight: true
         enable_first_ema_gap: true
@@ -158,9 +160,28 @@ strategy:
         enable_wedge_reversal: true
         enable_double_top_bottom: true
         enable_mtr: true
-        # L5: 交易者方程与先验胜率
+        enable_bo_follow_through: false
+        enable_tr_breakout: false
+        h2_near_ema_atr: "0.85"
+        h1_max_bars_since_bo: 8
+        bo_pb_min_break_atr: "0.20"
+        fbo_min_range_atr: "0.35"
+        tr_discipline_mode: "strict"
+        tr_bo_min_bars_in_range: 12
+        tr_bo_min_close_beyond_atr: "0.20"
+        # L5: 交易者方程、止损几何、对向封顶、入场/出场模式与先验胜率
+        min_sl_atr: "0"
+        max_sl_atr: "0"
+        opposing_cap_mode: "nearest"
+        opposing_min_touches: 1
+        use_measured_move_target: false
+        entry_order_mode: "stop"
+        limit_entry_retrace: "0.38"
+        swing_exit_mode: "partial_trail"
         scalp_target_r: "1.50"
         swing_target_r: "2.20"
+        partial_r_min: "1.20"
+        partial_r_frac: "0.65"
         min_ev_r: "0.02"
         wr_tight_trend: "0.58"
         wr_broad_pullback: "0.52"
@@ -168,10 +189,18 @@ strategy:
         wr_tr_fade: "0.56"
         wr_failed_bo: "0.58"
         wr_reversal_2nd: "0.42"
+        wr_bo_follow: "0.50"
+        wr_tr_breakout: "0.48"
         # L6: PA 驱动持仓顾问
+        trail_mode: "minor_swing"
         trail_buffer_atr: "0.15"
+        trail_atr_mult: "2.50"
+        time_stop_min_mfe_r: "0.5"
         enable_weak_ft_tighten: false
         enable_strong_reversal_exit: true
+        enable_ai_flip_exit: true
+        reversal_exit_adverse_bars: 2
+        reversal_exit_max_bars_held: 8
 
       # [块 3] 三档策略预设（经 4 折 WFO 寻优，--strategy-level 切换）
       profiles:

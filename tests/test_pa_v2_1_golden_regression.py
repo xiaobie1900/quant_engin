@@ -46,10 +46,14 @@ def test_golden_regression_trade_by_trade(case_name: str) -> None:
     inst = cfg.instrument_map()[sym]
     risk = RiskConfig.model_validate(case["risk"])
 
-    # For ETH and pa_v2, also assert live YAML config has not drifted from the golden baseline
+    # For ETH and pa_v2, also assert live YAML config remains semantically identical to the golden baseline
     if case_name == "eth_30m_current":
+        from quant_engine.strategy.pa_v2_1.config import PaV21Config
+
         live_eth_params = cfg.strategy.resolve_params("pa_v2.1", "ETHUSDT", inst.asset_class)
-        assert live_eth_params == case["params"], "ETHUSDT pa_v2.1 config must remain untouched!"
+        assert PaV21Config.from_dict(live_eth_params) == PaV21Config.from_dict(
+            case["params"]
+        ), "ETHUSDT pa_v2.1 config must remain untouched!"
     elif case_name == "pa_v2_btc_15m1h":
         live_v2_params = cfg.strategy.resolve_params("pa_v2", "BTCUSDT", inst.asset_class)
         assert live_v2_params == case["params"], "pa_v2 config must remain untouched!"

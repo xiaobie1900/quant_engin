@@ -36,7 +36,7 @@ BTC_INST = InstrumentSpec(
 
 
 def _all_features_params() -> dict[str, Any]:
-    """Enable all PA_V2.1 setups (and future optional features when present) to guard every code path."""
+    """Enable all 11 PA_V2.1 setups and all new optional features to guard every code path against lookahead."""
     return {
         "enable_h2_l2_ema": True,
         "enable_h1_l1_tight": True,
@@ -47,7 +47,21 @@ def _all_features_params() -> dict[str, Any]:
         "enable_wedge_reversal": True,
         "enable_double_top_bottom": True,
         "enable_mtr": True,
+        "enable_bo_follow_through": True,
+        "enable_tr_breakout": True,
+        "tr_bo_min_bars_in_range": 4,
+        "min_sl_atr": "0.80",
+        "max_sl_atr": "4.50",
+        "opposing_cap_mode": "skip_with_trend",
+        "opposing_min_touches": 2,
+        "use_measured_move_target": True,
+        "tr_discipline_mode": "relaxed",
+        "slow_ema_period": 50,
+        "slow_ema_filter_mode": "trend_only",
+        "trail_mode": "atr",
+        "trail_atr_mult": "2.00",
         "enable_strong_reversal_exit": True,
+        "enable_ai_flip_exit": True,
         "enable_weak_ft_tighten": True,
         "min_bars_between_signals": 0,
         "min_ev_r": "-0.10",

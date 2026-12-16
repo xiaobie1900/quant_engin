@@ -14,6 +14,7 @@ from quant_engine.strategy.pa_v2_1.context import ChartContext
 from quant_engine.strategy.pa_v2_1.cycle import AlwaysInDirection, BrooksCycle, CycleState, MarketCycleEngine
 from quant_engine.strategy.pa_v2_1.levels import SingleTfOpposingLevelProvider
 from quant_engine.strategy.pa_v2_1.setups import (
+    BoFollowThroughDetector,
     BreakoutPullbackDetector,
     BrooksEvalContext,
     BrooksSetupDetector,
@@ -23,6 +24,7 @@ from quant_engine.strategy.pa_v2_1.setups import (
     H1L1TightDetector,
     H2L2EmaDetector,
     MtrDetector,
+    TrBreakoutDetector,
     TrFadeDetector,
     WedgeReversalDetector,
 )
@@ -85,6 +87,10 @@ class PaV21Engine:
             self._detectors.append(DoubleTopBottomDetector())
         if self.cfg.enable_mtr:
             self._detectors.append(MtrDetector())
+        if self.cfg.enable_bo_follow_through:
+            self._detectors.append(BoFollowThroughDetector())
+        if self.cfg.enable_tr_breakout:
+            self._detectors.append(TrBreakoutDetector())
 
         # L5 & L6
         self.planner = TradersEquationPlanner(self.cfg)
