@@ -65,7 +65,12 @@ class BinanceMainnetWSFeed:
     ) -> None:
         """Connect to Binance WS, enforce heartbeat watchdog, and auto-reconnect on drops."""
         url = self.build_stream_url()
-        proxy_arg: str | bool | None = self._proxy.ws_proxy if self._proxy.enabled else True
+        if self._proxy.enabled:
+            proxy_arg: str | bool | None = self._proxy.ws_proxy or self._proxy.httpx_proxy_url
+        else:
+            # Resolve OS registry proxy explicitly so standalone NO_PROXY does not bypass it
+            _, detected_proxy = self._proxy.effective_proxy_info()
+            proxy_arg = detected_proxy or True
         backoff = 1.0
         first_connect = True
         zero_frame_timeouts = 0
