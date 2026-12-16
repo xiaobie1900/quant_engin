@@ -1,0 +1,392 @@
+# Quant Engine 专业术语速查表与策略参数手册
+
+> 本文档统一维护本量化引擎（`quant_engine`）中的**专业术语速查表**与**全策略参数详解**。  
+> 源码基准：`src/quant_engine/config.py`、`src/quant_engine/risk/portfolio_gate.py`、`src/quant_engine/strategy/`。
+
+---
+
+## 目录
+
+- [第一部分：专业术语速查表](#第一部分专业术语速查表)
+  - [1.1 Al Brooks 价格行为（Price Action）核心术语](#11-al-brooks-价格行为price-action核心术语)
+  - [1.2 策略 Setup 与场景速查](#12-策略-setup-与场景速查)
+  - [1.3 订单执行、仓位管理与风控术语](#13-订单执行仓位管理与风控术语)
+  - [1.4 回测评估与进化系统术语](#14-回测评估与进化系统术语)
+- [第二部分：策略参数详解（按策略分组）](#第二部分策略参数详解按策略分组)
+  - [2.1 参数继承与覆盖优先级](#21-参数继承与覆盖优先级)
+  - [2.2 公共风控参数（`RiskConfig` / `PortfolioRiskGate`）](#22-公共风控参数riskconfig--portfolioriskgate)
+  - [2.3 策略一：`pa_v2.1`（纯单周期 Al Brooks 引擎，主力策略）](#23-策略一pa_v21纯单周期-al-brooks-引擎主力策略)
+    - [2.3.1 L0：K 线解剖与信号 K 质量](#231-l0k-线解剖与信号-k-质量)
+    - [2.3.2 L1：单周期上下文与波段结构](#232-l1单周期上下文与波段结构)
+    - [2.3.3 L2：Always-In 与 5 态市场周期](#233-l2always-in-与-5-态市场周期)
+    - [2.3.4 L4：九大 Setup 开关与入场节流](#234-l4九大-setup-开关与入场节流)
+    - [2.3.5 L5：交易者方程与止损/目标规划](#235-l5交易者方程与止损目标规划)
+    - [2.3.6 L6：PA 驱动持仓顾问（PositionAdvisor）](#236-l6pa-驱动持仓顾问positionadvisor)
+    - [2.3.7 三档预设参数对比](#237-三档预设参数对比)
+  - [2.4 策略二：`pa_v2`（多周期 5 层价格行为引擎）](#24-策略二pa_v2多周期-5-层价格行为引擎)
+    - [2.4.1 Setup 开关参数](#241-setup-开关参数)
+    - [2.4.2 信号 K 质量评分参数](#242-信号-k-质量评分参数)
+    - [2.4.3 入场与止损参数](#243-入场与止损参数)
+    - [2.4.4 止盈、保本、追踪与退出控制参数](#244-止盈保本追踪与退出控制参数)
+  - [2.5 策略三：`pa_v1_mvp`（MVP 5m+1H 基线策略）](#25-策略三pa_v1_mvp-mvp-5m1h-基线策略)
+
+---
+
+# 第一部分：专业术语速查表
+
+## 1.1 Al Brooks 价格行为（Price Action）核心术语
+
+### K 线解剖与微观行为
+
+| 术语 / 缩写 | 中文名 | 含义与计算方式 |
+| :--- | :--- | :--- |
+| **Trend Bar** | 趋势 K 线 | 实体占整根 K 线比例高（如 ≥50%）、收盘贴近极值（高 CLV）的强动能 K 线，代表单边力量主导。 |
+| **Doji** | 十字星 | 实体极小（默认 `body_ratio <= 0.20`）的 K 线，代表多空犹豫、双向交易。 |
+| **CLV** | 收盘位置值（Close Location Value） | `(Close - Low) / (High - Low)`，范围 `[0, 1]`。越接近 `1` 表示收在最高点附近（多头强）；越接近 `0` 表示收在最低点附近（空头强）。 |
+| **Body Ratio** | 实体占比 | `abs(Close - Open) / (High - Low)`，衡量 K 线实体饱满程度。 |
+| **Wick Ratio** | 影线占比 | 上影线或下影线长度占整根 K 线振幅的比例，长下影线代表下方买盘拒绝（Pin Bar 特征）。 |
+| **Climax Bar** | 高潮 K 线 / 衰竭 K | 振幅异常巨大的 K 线（如 `> 2.4 × ATR`），常出现在趋势末端，追单极易被套，默认不作为信号 K。 |
+| **Signal Bar** | 信号 K 线 | 触发交易计划的 K 线。突破单通常挂在信号 K 高点 + 1 tick（多）或低点 - 1 tick（空）。 |
+| **Entry Bar** | 入场 K 线 | 实际成交触发入场单的那根 K 线。 |
+| **Follow-Through (FT)** | 跟进 K 线 | 突破或入场之后紧随的 1~2 根 K 线。强跟进确认趋势延续；弱跟进（反向大实体）提示陷阱或衰竭。 |
+| **EMA Gap Bar** | 均线缺口 K 线 | 整根 K 线完全位于 EMA20 一侧且不触碰均线（多头：`Low > EMA20`；空头：`High < EMA20`）。连续多根缺口 K（如 `缺口K=12`）表示极强单边动能。 |
+
+### Always-In 方向与市场周期（Market Cycle）
+
+| 术语 / 枚举值 | 中文名 | 含义 |
+| :--- | :--- | :--- |
+| **AIL** | 永远做多（Always-In Long） | 若此刻必须持仓，市场结构明确指向做多。由连续强多头趋势 K 突破波段高点触发。 |
+| **AIS** | 永远做空（Always-In Short） | 市场结构明确指向做空。由连续强空头趋势 K 跌破波段低点触发。 |
+| **NEUTRAL** | 中性 | 处于交易区间或铁丝网中，无明确单边方向。 |
+| **BREAKOUT** | 突破期 | 强趋势 K 线刚突破关键波段极值，动能最强、回调极浅。 |
+| **TIGHT_CHANNEL** | 窄通道 | 强趋势延续，回调幅度很小（如不超过 `1.3 × ATR`），几乎不碰 EMA20，只顺势做多/空。 |
+| **BROAD_CHANNEL** | 宽通道 | 趋势仍在但回调较深、常回踩 EMA20，双向交易增多，适合 H2/L2 等二次回调入场。 |
+| **TRADING_RANGE (TR)** | 交易区间 / 震荡箱体 | K 线重叠度高、EMA20 走平，价格在上下边界来回拉锯。纪律：**低 1/3 做多、高 1/3 做空、中间 1/3 禁入**。 |
+| **BARBWIRE** | 铁丝网（禁入区） | 连续多根十字星密集高度重叠，多空毫无方向、双向扫损，属于**硬性禁开仓状态**。 |
+
+### 波段结构与数 K（Bar Counting）
+
+| 术语 / 缩写 | 中文名 | 含义 |
+| :--- | :--- | :--- |
+| **Minor Swing** | 小波段极值 | 左右各 `minor_swing_lr`（默认 2）根 K 线确认的局部高低点，用于追踪止损和微结构识别。 |
+| **Major Swing** | 大波段极值 | 左右各 `major_swing_lr`（默认 5）根 K 线确认的主要高低点，用于界定趋势结构与 MTR。 |
+| **HH / HL / LH / LL** | 高高/高低/低高/低低 | Higher High / Higher Low（多头结构）与 Lower High / Lower Low（空头结构）。 |
+| **CHoCH** | 结构特征改变（Change of Character） | 趋势中首次打破前一大波段防守点（如多头跌破前 HL），标志趋势可能转入震荡或反转。 |
+| **H1 / H2** | 首次/二次高点买点 | 多头回调中，第 1 次 / 第 2 次出现某根 K 线高点突破前一根 K 线高点（High 1 / High 2），代表空头回调尝试 1 次 / 2 次失败。 |
+| **L1 / L2** | 首次/二次低点卖点 | 空头反弹中，第 1 次 / 第 2 次出现某根 K 线低点跌破前一根 K 线低点（Low 1 / Low 2），代表多头反弹尝试 1 次 / 2 次失败。 |
+| **KeyZone / S&R Flip** | 关键位 / 支撑阻力互换 | 历史波段、日内高低点、周线高低点形成的价格带；支撑跌破后转为阻力（或反之）称为 Flip。 |
+
+### 交易者方程（Trader's Equation）与交易风格
+
+| 术语 / 公式 | 中文名 | 含义 |
+| :--- | :--- | :--- |
+| **1R** | 单位风险 | 入场价到初始止损价的绝对距离 `|entry_price - initial_stop_loss|`，所有盈亏与费损均归一化为 R 的倍数。 |
+| **Trader's Equation** | 交易者方程 | 净数学期望公式：$$\text{EV}_R = P \times R - (1 - P) \times 1 - \text{Fee}_R$$ 要求 $\text{EV}_R > \text{min\_ev\_r}$ 才生成交易计划。 |
+| **P (`prior_p`)** | 先验胜率 | 按「形态 × 市场周期」查表得到的理论胜率（如强趋势回调 58%，二次反转 42%）。 |
+| **R (`reward_r`)** | 计划盈亏比 | `|tp_price - entry_price| / stop_dist`，受默认目标倍数与前方反向关键位共同约束。 |
+| **Fee_R (`fee_r`)** | 费损（R 计价） | 往返手续费与滑点占 1R 止损距离的比例：`(entry_cost + exit_cost) / sl_pct`。止损越窄，费损占比越高。 |
+| **SCALP** | 剥头皮风格 | 目标较近（如 1.5R~2.0R），采用 `FIXED_LIMIT_TP` 全仓 Maker 限价止盈，追求高胜率快进快出。 |
+| **SWING** | 波段风格 | 目标较远（如 2.2R~2.6R），采用 `PARTIAL_THEN_TRAIL`（先限价分批止盈，余仓按小波段结构追踪止损）。 |
+
+---
+
+## 1.2 策略 Setup 与场景速查
+
+### `pa_v2.1` 九大 Brooks Setup
+
+| Setup 枚举值 | 中文名 | 默认风格 | 典型适用周期 | 核心逻辑简述 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`H2_L2_EMA`** | 均线二次回调 | SWING | 宽通道 / 窄通道 | 顺势回调至 EMA20 附近后的第 2 次尝试重启（H2/L2），最经典的顺势买/卖点。 |
+| **`H1_L1_TIGHT`** | 窄通道首次浅回调 | SCALP | 突破初期 / 窄通道 | 强趋势且不碰 EMA20（缺口 K ≥ 2）的首次浅回调 H1/L1，仅限突破后早期（≤8 根 K）。 |
+| **`FIRST_EMA_GAP`** | 首次均线缺口回踩 | SWING | 窄通道 / 宽通道 | 连续 ≥20 根 K 线不碰 EMA20 后，首次回踩均线并给出顺势信号 K，博弈趋势二次测试极值。 |
+| **`BREAKOUT_PULLBACK`** | 突破回踩 | SWING | 突破 / 窄通道 | 突破关键波段后小幅回踩突破口不破，顺势接力。 |
+| **`FAILED_BREAKOUT`** | 假突破反做 | SCALP | 交易区间 / 宽通道 | 刺破区间或波段边界后迅速收回区间内，反向做回归。 |
+| **`TR_FADE`** | 区间边缘高抛低吸 | SCALP | 交易区间 | 在明确 TR 的下 1/3 做多、上 1/3 做空，目标指向区间另一侧。 |
+| **`WEDGE_REVERSAL`** | 楔形三推反转 | SWING | 宽通道 / 趋势末端 | 出现三推（3 pushes）动能递减结构后的逆势反转入场。 |
+| **`DOUBLE_TOP_BOTTOM`** | 双顶/双底反转 | SWING | 宽通道 / 交易区间 | 两次测试同一大波段极值失败后的二次入场反转。 |
+| **`MTR`** | 主要趋势反转（Major Trend Reversal） | SWING | 趋势转折 | 先跌破趋势线/EMA，再反抽测试前高形成 LH（或前低形成 HL）后的大级别反转。 |
+
+### `pa_v2` 四大 Setup 与 `pa_v1_mvp` 三大场景
+
+| 策略 | Setup / 场景名 | 核心逻辑简述 |
+| :--- | :--- | :--- |
+| `pa_v2` | **`H2_L2_PULLBACK`** | 顺 1H 结构趋势，执行周期回踩 EMA20 的 H2/L2（强趋势允许 H1）。 |
+| `pa_v2` | **`BO_RETEST_FLIP`** | 突破 1H KeyZone 后回踩确认支撑阻力互换（Flip）。 |
+| `pa_v2` | **`FAILED_BO_SWEEP`** | 假突破扫流动性（Sweep）后收回 KeyZone 内部反做。 |
+| `pa_v2` | **`MTR_REVERSAL`** | 1H 出现 CHoCH 后在次高/次低点顺新方向反转入场。 |
+| `pa_v1_mvp` | **`BREAKOUT_AIL`** | 1H 强突破状态 + 5m 连续 2 根同向 K 线市价追入。 |
+| `pa_v1_mvp` | **`TREND_PULLBACK`** | 1H 趋势状态 + 5m 回踩 EMA20 出现吞没反转 K，挂突破单。 |
+| `pa_v1_mvp` | **`RANGE_SWEEP`** | 1H 震荡状态 + 5m 假突破 1H KeyZone 后收回，挂突破单固定止盈。 |
+
+---
+
+## 1.3 订单执行、仓位管理与风控术语
+
+### 订单类型与状态机
+
+| 术语 / 枚举值 | 中文名 | 含义 |
+| :--- | :--- | :--- |
+| **`STOP_MARKET`** | 突破止损单（触发市价） | 价格突破信号 K 极值外 1 tick 时触发市价成交（按 Taker + 滑点计费），用于确认动能启动。 |
+| **`LIMIT`** | 限价单 | 挂在指定价格等待成交（按 Maker 计费），常用于止盈或回撤挂单入场。 |
+| **`MARKET`** | 市价单 | 立即按当前盘口成交（按 Taker + 滑点计费）。 |
+| **TTL (`entry_ttl_bars`)** | 挂单有效期 | 突破/限价入场单最多等待几根 K 线，超时未成交则自动撤单。 |
+| **`cancel_if_price_breaks`** | 挂单失效价 | 入场单尚未触发前，若价格先反向跌破信号 K 另一端极值，说明形态失效，立即撤单。 |
+| **`FIXED_LIMIT_TP`** | 固定限价全仓止盈 | 达到目标位一次性 Maker 全平（`SCALP` 默认模式）。 |
+| **`PARTIAL_THEN_TRAIL`** | 分批止盈 + 追踪余仓 | 达到分批目标先平掉 `partial_close_pct` 仓位，剩余仓位保本并按结构追踪（`SWING` 默认模式）。 |
+| **`TARGET_THEN_TRAIL`** | 达标转追踪 | 浮盈达到 `trail_trigger_r` 后开启追踪止损（`pa_v1_mvp` 使用）。 |
+| **`BAR_EXTREME`** | K 线极值追踪 | 按最近 N 根 K 线的最低/最高价移动止损。 |
+| **`STRUCTURE_SWING`** | 波段结构追踪 | 仅在入场后确认新的小波段低/高点（Minor Swing）时，留 ATR 缓冲上/下移止损，避免过早被洗出。 |
+| **BE (`Move to Breakeven`)** | 移至保本位 | 浮盈达标后，将止损移至「入场价 + 手续费缓冲（`be_fee_buffer_r`）」，锁定不亏本。 |
+| **CloseReason** | 平仓原因 | `INITIAL_SL`（初始止损）、`LIMIT_TP`（限价止盈）、`TRAILING_SL`（追踪止损）、`PREMISE_INVALID`（前提失效/强反转离场）、`TIME_STOP`（时间止损）、`RISK_KILL`（风控强平）、`MANUAL`（手动）。 |
+
+### 风控拒绝原因码速查（`PortfolioRiskGate`）
+
+当信号状态显示 `REJECTED` 时，对应 [portfolio_gate.py](../src/quant_engine/risk/portfolio_gate.py) 的 6 道硬风控关卡：
+
+| 拒绝原因码 | 所属关卡 | 触发条件与含义 |
+| :--- | :--- | :--- |
+| **`DUPLICATE_SIGNAL`** | 1. 去重 | `signal_id` 已处理过，防重复下单。 |
+| **`STALE_WEBHOOK_SIGNAL`** | 1. 时效 | Webhook 信号延迟超过 `max_signal_staleness_ms`。 |
+| **`UNKNOWN_SYMBOL`** | 1. 合约 | 交易对未在 `symbols` 合约规格表中注册。 |
+| **`DAILY_HALT`** | 2. 日熔断 | 账户已触发当日熔断或净值 ≤ 0。 |
+| **`DAILY_LOSS_LIMIT`** | 2. 日熔断 | 当日已实现亏损达到 `-equity × daily_loss_limit_pct`。 |
+| **`MAX_CONSECUTIVE_LOSSES`** | 2. 日熔断 | 连续亏损笔数达到 `max_consecutive_losses`。 |
+| **`INVALID_SL_DISTANCE`** | 3. 止损检查 | 入场价或止损距离 ≤ 0。 |
+| **`SL_TOO_TIGHT`** | 3. 止损过窄 | 止损百分比 `stop_dist / entry_price < min_stop_loss_pct`（防噪音扫损与高费损）。 |
+| **`FEE_TO_RISK_TOO_HIGH`** | 3b. 费损比 | 预估往返手续费+滑点占 1R 比例超过 `max_fee_to_risk_ratio`。 |
+| **`BLOCKED_BY_HTF_ZONE`** | 4. 盈亏空间 | 前方反向关键位已经在入场价之内（剩余空间 ≤ 0）。 |
+| **`INSUFFICIENT_RR_SPACE`** | 4. 盈亏空间 | 到达最近反向关键位或止盈目标的空间不足 `min_rr_ratio`。 |
+| **`BELOW_MIN_NOTIONAL`** | 5. 仓位计算 | 按风险算出的下单数量舍入后为 0 或名义价值低于交易所 `min_notional`。 |
+| **`MAX_POSITIONS_PER_SYMBOL`** | 6. 并发限制 | 该品种当前持仓/挂单数已达 `max_positions_per_symbol`。 |
+| **`HEDGE_NOT_ALLOWED`** | 6. 对冲限制 | `allow_hedge=false` 且该品种已有反向持仓。 |
+| **`PORTFOLIO_RISK_CAP`** | 6. 组合风险 | 所有持仓潜在止损总和 + 新单风险超过 `max_portfolio_risk_pct`。 |
+| **`CORRELATED_RISK_CAP`** | 6. 相关性风险 | 同相关性组（如 BTC+ETH）同方向风险总和超过 `max_correlated_risk_pct`。 |
+
+### 费用与滑点术语
+
+| 术语 | 默认值 | 含义 |
+| :--- | :--- | :--- |
+| **Maker Fee (`maker_fee_rate`)** | `0.0002` (0.02%) | 限价挂单提供流动性时支付的手续费率。 |
+| **Taker Fee (`taker_fee_rate`)** | `0.0005` (0.05%) | 市价/突破止损单吃单成交时支付的手续费率。 |
+| **Slippage (`slippage_bps`)** | `2` (0.02%) | 吃单滑点，单位为基点（1 bp = 0.01% = 0.0001）。 |
+| **Funding Rate (`funding_rate_8h`)** | `0` | 永续合约每 8 小时结算一次的资金费率。 |
+
+---
+
+## 1.4 回测评估与进化系统术语
+
+| 术语 / 缩写 | 中文名 | 含义 |
+| :--- | :--- | :--- |
+| **Expectancy R** | 单笔 R 期望 | 所有已平仓交易的平均净盈亏 R 值，衡量策略核心盈利能力。 |
+| **MFE / MAE** | 最大有利/不利偏移 | Maximum Favorable / Adverse Excursion（以 R 计），分别表示持仓期间曾达到的最大浮盈和最大浮亏。 |
+| **MFE Capture** | 浮盈捕获率 | 最终平仓盈利 R 占持仓期间最大浮盈 MFE 的比例，用于诊断是否过早止盈或回吐过多。 |
+| **Max Drawdown R** | 最大回撤（R 计） | 累计 R 曲线从最高点到随后最低点的最大回落幅度。 |
+| **Calmar Ratio** | 卡玛比率 | 收益与最大回撤的比值，越高代表单位回撤换取的收益越优。 |
+| **IS / OOS** | 样本内 / 样本外 | In-Sample（训练集，如前 70% 数据用于调参）与 Out-of-Sample（测试集，后 30% 数据用于检验过拟合）。 |
+| **WFO** | 滚动前向优化 | Walk-Forward Optimization，将数据切分为多折滚动做 IS 优化 + OOS 验证，检验参数跨周期稳健性。 |
+| **Drift Severity** | 策略漂移告警等级 | 监控实盘/近期表现相对基准是否退化：`GREEN`（正常）、`YELLOW`（预警）、`RED`（严重漂移）。 |
+
+---
+
+# 第二部分：策略参数详解（按策略分组）
+
+## 2.1 参数继承与覆盖优先级
+
+在 `StrategyProfileConfig.resolve_params()`（[config.py](../src/quant_engine/config.py#L386-L435)）中，策略参数按以下优先级逐层合并（**后者覆盖前者**）：
+
+1. **Layer 0：策略全局默认（`global_defaults` / 策略 Config 默认值）**
+2. **Layer 1：资产类别配置（`asset_class_profiles`）** — 按 `CRYPTO_PERP` / `US_EQUITY` / `PRECIOUS_METAL` / `ENERGY_FUTURES` 覆盖
+3. **Layer 2：品种覆盖（`symbol_overrides`）** — 针对单个交易对（如 `BTCUSDT`）的定制参数
+4. **Layer 3：策略预设档位或激活快照** — 若显式指定 `strategy_level`（`conservative` / `moderate` / `aggressive`），则加载对应档位；否则加载 `active_snapshots["<strategy_id>:<symbol>"]`
+5. **外部显式传入的 `active_snapshot` / CLI 参数** — 最高优先级
+
+---
+
+## 2.2 公共风控参数（`RiskConfig` / `PortfolioRiskGate`）
+
+所有策略生成的 `TradePlan` 均需经过 `PortfolioRiskGate` 统一风控审批（定义于 [config.py](../src/quant_engine/config.py#L109-L208)）。
+
+| 参数名 | 类型 | 默认值 (Moderate) | 保守 / 激进预设 | 含义与调参影响 |
+| :--- | :--- | :--- | :--- | :--- |
+| `risk_per_trade_pct` | Decimal | `0.01` (1.0%) | `0.005` / `0.02` | 单笔交易允许承担的最大净值风险比例（1R 对应的账户资金占比）。 |
+| `max_portfolio_risk_pct` | Decimal | `0.025` (2.5%) | `0.012` / `0.060` | 账户所有在途持仓/挂单的潜在止损风险总上限。 |
+| `max_correlated_risk_pct` | Decimal | `0.018` (1.8%) | `0.008` / `0.040` | 同相关性组（如 `CRYPTO_MAJOR` 下的 BTC+ETH）同方向的风险上限。保守档 0.8% 可禁止同向双开。 |
+| `max_positions_per_symbol` | int | `1` | `1` / `1` | 单一交易对最多同时存在的持仓/挂单数量。 |
+| `allow_hedge` | bool | `false` | `false` / `false` | 是否允许同一交易对同时持有多空双向仓位。 |
+| `min_stop_loss_pct` | Decimal | `0.0025` (0.25%) | `0.0035` / `0.0025` | 最小止损距离百分比（`stop_dist / entry_price`）。低于此值直接触发 `SL_TOO_TIGHT` 拒绝。 |
+| `max_fee_to_risk_ratio` | Decimal | `0.15` (15%) | `0.14` / `0.15` | 预估往返摩擦成本占 1R 的最大比例；设为 `0` 或 `>=1` 可关闭。超过则触发 `FEE_TO_RISK_TOO_HIGH`。 |
+| `min_rr_ratio` | Decimal | `1.5` | `1.5` / `1.5` | 到达最近反向关键位或止盈目标所需的最小盈亏比空间，不足触发 `INSUFFICIENT_RR_SPACE`。 |
+| `daily_loss_limit_pct` | Decimal | `0.03` (3.0%) | `0.015` / `0.04` | 当日已实现亏损熔断线，触及后当日禁止新开仓。 |
+| `max_consecutive_losses` | int | `5` | `3` / `6` | 连续亏损次数熔断线，防止策略与当前行情持续失配。 |
+| `max_leverage` | Decimal | `5` | `3` / `8` | 单笔下单的名义杠杆上限，防止极窄止损算出过大仓位。 |
+| `max_signal_staleness_ms` | int | `10000` (10s) | `10000` / `10000` | 仅针对 `TV_WEBHOOK` 信号源的最大允许延迟毫秒数。 |
+
+---
+
+## 2.3 策略一：`pa_v2.1`（纯单周期 Al Brooks 引擎，主力策略）
+
+- **策略 ID**：`pa_v2.1`（架构：L0 解剖 → L1 上下文 → L2 周期 → L3 数 K → L4 九大 Setup → L5 交易者方程 → L6 持仓顾问）
+- **配置类**：`PaV21Config`（[src/quant_engine/strategy/pa_v2_1/config.py](../src/quant_engine/strategy/pa_v2_1/config.py)）
+- **推荐执行周期**：单周期独立运行（默认 `BTCUSDT: 15m`、`ETHUSDT: 30m`，无需 HTF 上下文）。
+
+### 2.3.1 L0：K 线解剖与信号 K 质量
+
+| 参数名 | 类型 | 默认值 | 含义与调参影响 |
+| :--- | :--- | :--- | :--- |
+| `trend_bar_body_ratio` | Decimal | `0.50` | 判定为趋势 K（Trend Bar）的最小实体占比。调高则趋势 K 更稀缺、质量更纯。 |
+| `trend_bar_clv_min` | Decimal | `0.66` | 多头趋势 K 的最小 CLV（空头对称要求 `<= 1 - trend_bar_clv_min`）。越大要求收盘越贴近极值。 |
+| `doji_body_ratio` | Decimal | `0.20` | 判定为十字星（Doji）的最大实体占比，直接影响铁丝网（BARBWIRE）识别灵敏度。 |
+| `climax_bar_atr` | Decimal | `2.40` | 高潮 K 线的 ATR 倍数阈值。单根振幅超过此值视为衰竭风险，拒绝作为信号 K。 |
+| `min_bar_atr` | Decimal | `0.25` | 极小 K 线的 ATR 倍数下限。振幅过小的 K 线缺乏动能且易导致止损过窄，直接过滤。 |
+| `signal_bar_clv_min` | Decimal | `0.60` | 信号 K 线的最小 CLV 门槛（`is_valid_signal_bar`）。调高可过滤弱信号 K，降低交易频次、提高胜率。 |
+
+### 2.3.2 L1：单周期上下文与波段结构
+
+| 参数名 | 类型 | 默认值 | 含义与调参影响 |
+| :--- | :--- | :--- | :--- |
+| `ema_period` | int | `20` | 核心均线周期，Al Brooks 体系标准为 EMA20。 |
+| `atr_period` | int | `14` | 波动率 ATR 计算周期，用于止损缓冲、追踪缓冲及 K 线大小归一化。 |
+| `ema_slope_lookback` | int | `10` | 计算 EMA 斜率所回看的 K 线根数。 |
+| `minor_swing_lr` | int | `2` | 小波段极值（Minor Swing）的左右确认 K 线数（各 2 根），用于结构追踪止损和微结构识别。 |
+| `major_swing_lr` | int | `5` | 大波段极值（Major Swing）的左右确认 K 线数（各 5 根），用于识别趋势主结构、双顶底和 MTR。 |
+| `tr_lookback` | int | `24` | 交易区间（Trading Range）检测的滚动窗口长度。 |
+| `tr_overlap_threshold` | Decimal | `0.50` | 判定进入交易区间所需的 K 线平均重叠度下限。 |
+| `tr_ema_slope_max_atr` | Decimal | `0.08` | 判定交易区间时允许的 EMA 最大斜率（以 ATR 计），斜率绝对值小于此值说明均线走平。 |
+| `ema_gap_streak_min` | int | `20` | 触发 `FIRST_EMA_GAP` 形态前，要求连续不碰 EMA20 的最少缺口 K 线根数。 |
+
+### 2.3.3 L2：Always-In 与 5 态市场周期
+
+| 参数名 | 类型 | 默认值 | 含义与调参影响 |
+| :--- | :--- | :--- | :--- |
+| `ai_consec_trend_bars` | int | `2` | 触发 Always-In 方向翻转（AIL/AIS）与 `BREAKOUT` 所需连续强趋势 K 数量。 |
+| `tight_channel_max_pb_atr` | Decimal | `1.30` | 窄通道（`TIGHT_CHANNEL`）允许的最大回调深度（以 ATR 计）；超过则降级为宽通道。 |
+| `barbwire_lookback` | int | `5` | 铁丝网（`BARBWIRE`）检测窗口长度（最近 N 根 K 线）。 |
+| `barbwire_doji_count` | int | `3` | 窗口内达到该数量的十字星且高重叠时，触发铁丝网禁入区。 |
+| `barbwire_overlap_min` | Decimal | `0.62` | 判定铁丝网所需的最低 K 线重叠度。 |
+
+### 2.3.4 L4：九大 Setup 开关与入场节流
+
+| 参数名 | 类型 | 默认值 | 含义与调参影响 |
+| :--- | :--- | :--- | :--- |
+| `enable_h2_l2_ema` | bool | `true` | 是否启用 **H2/L2 均线二次回调**（核心顺势波段形态）。 |
+| `enable_h1_l1_tight` | bool | `true` | 是否启用 **H1/L1 窄通道首次浅回调**（高胜率剥头皮形态）。 |
+| `enable_first_ema_gap` | bool | `true` | 是否启用 **首次均线缺口回踩**（强单边后首踩 EMA20）。 |
+| `enable_breakout_pullback` | bool | `true` | 是否启用 **突破回踩**（预设档中通常关闭以减少假突破追高）。 |
+| `enable_failed_breakout` | bool | `true` | 是否启用 **假突破反做**（区间/波段假破收回）。 |
+| `enable_tr_fade` | bool | `false` | 是否启用 **交易区间高抛低吸**（默认关闭，激进档开启）。 |
+| `enable_wedge_reversal` | bool | `true` | 是否启用 **楔形三推反转**（末端逆势波段形态）。 |
+| `enable_double_top_bottom` | bool | `true` | 是否启用 **双顶/双底反转**（激进档与部分快照开启）。 |
+| `enable_mtr` | bool | `true` | 是否启用 **主要趋势反转（MTR）**。 |
+| `min_bars_between_signals` | int | `2` | 两次发出信号之间的最小冷却 K 线数，防止连续信号扎堆。 |
+| `entry_ttl_bars` | int | `3` | 突破单/限价单入场挂单的最大存活 K 线数，超时未触发则撤单。 |
+
+### 2.3.5 L5：交易者方程与止损/目标规划
+
+| 参数名 | 类型 | 默认值 | 含义与调参影响 |
+| :--- | :--- | :--- | :--- |
+| `sl_buffer_atr` | Decimal | `0.25` | 初始结构止损在信号 K / 结构极值之外额外加放的 ATR 缓冲倍数。调大可防插针扫损，但会拉宽 1R、降低盈亏比或仓位。 |
+| `scalp_target_r` | Decimal | `1.50` | 剥头皮（`SCALP`）风格的默认全仓限价止盈倍数（R）。 |
+| `swing_target_r` | Decimal | `2.20` | 波段（`SWING`）风格的默认参考目标倍数（R）。 |
+| `partial_close_pct` | Decimal | `0.50` | 波段模式触及分批止盈位时，先限价平掉的仓位比例（如 `0.50` = 平一半，余仓追踪）。 |
+| `min_ev_r` | Decimal | `0.02` | 交易者方程净期望 `EV_R` 的最低放行门槛。调高会过滤掉费损偏高或空间偏小的边缘信号。 |
+| `wr_tight_trend` | Decimal | `0.58` | 先验胜率：`H1_L1_TIGHT`、`FIRST_EMA_GAP`、以及窄通道下的 `H2_L2_EMA`。 |
+| `wr_broad_pullback` | Decimal | `0.52` | 先验胜率：宽通道下的 `H2_L2_EMA`。 |
+| `wr_breakout_pb` | Decimal | `0.55` | 先验胜率：`BREAKOUT_PULLBACK`。 |
+| `wr_tr_fade` | Decimal | `0.56` | 先验胜率：`TR_FADE`。 |
+| `wr_failed_bo` | Decimal | `0.58` | 先验胜率：`FAILED_BREAKOUT`。 |
+| `wr_reversal_2nd` | Decimal | `0.42` | 先验胜率：逆势反转类（`MTR`、`WEDGE_REVERSAL`、`DOUBLE_TOP_BOTTOM`），需更高盈亏比才能通过方程。 |
+
+### 2.3.6 L6：PA 驱动持仓顾问（PositionAdvisor）
+
+| 参数名 | 类型 | 默认值 | 含义与调参影响 |
+| :--- | :--- | :--- | :--- |
+| `be_trigger_r` | Decimal | `1.20` | 浮盈（MFE）达到该 R 值且出现顺势 K 线时，将止损移至保本含费位。调低锁盈更快但易被回撤扫保本。 |
+| `be_fee_buffer_r` | Decimal | `0.08` | 移至保本位时，在入场价有利方向多加的 R 缓冲，用于覆盖双边手续费与滑点。 |
+| `trail_buffer_atr` | Decimal | `0.15` | 余仓按新小波段极值（Minor Swing）追踪止损时，在波段极值外预留的 ATR 缓冲。 |
+| `time_stop_bars` | int | `24` | 时间止损阈值：持仓达到该 K 线数且最大浮盈仍 `< 0.5R` 时，主动平仓释放资金。 |
+| `enable_weak_ft_tighten` | bool | `false` | 衰竭弱跟进收紧开关：入场后 1~2 根 K 线内，若单笔风险 `> 1.8×ATR` 且出现强反向跟进 K，则主动收紧止损。 |
+| `enable_strong_reversal_exit` | bool | `true` | 强反转提前离场开关：持仓 ≥2 根 K 后，若 Always-In 方向确认反向翻转，或连续 2 根强反向趋势 K 收破信号极值，则主动离场。 |
+
+### 2.3.7 三档预设参数对比
+
+经 4 折 WFO + 联合组合寻优校准的三档官方策略预设（通过 `--strategy-level` 或界面选择）：
+
+| 关键差异参数 | 保守 (`conservative`) | 中等 (`moderate`) | 激进 (`aggressive`) |
+| :--- | :--- | :--- | :--- |
+| 启用 Setup 数量 | 6（关 BO_PB / TR_FADE / DT_DB） | 6（同保守） | 8（开 TR_FADE / DT_DB） |
+| `trend_bar_body_ratio` | `0.60` | `0.60` | `0.48` |
+| `trend_bar_clv_min` / `signal_bar_clv_min` | `0.64` / `0.62` | `0.60` / `0.58` | `0.60` / `0.52` |
+| `min_ev_r` | `0.05` | `0.02` | `0.00` |
+| `sl_buffer_atr` | `0.15` | `0.15` | `0.20` |
+| `scalp_target_r` / `swing_target_r` | `1.60` / `2.20` | `1.80` / `2.40` | `2.00` / `2.60` |
+| `partial_close_pct` | `0.70` | `0.60` | `0.50` |
+| `be_trigger_r` / `be_fee_buffer_r` | `1.40` / `0.10` | `1.60` / `0.10` | `1.60` / `0.08` |
+| `trail_buffer_atr` | `0.15` | `0.12` | `0.15` |
+| `time_stop_bars` | `16` | `20` | `28` |
+| `entry_ttl_bars` / `min_bars_between_signals` | `2` / `3` | `2` / `2` | `3` / `1` |
+| `enable_weak_ft_tighten` / `enable_strong_reversal_exit` | `true` / `false` | `true` / `false` | `false` / `false` |
+
+---
+
+## 2.4 策略二：`pa_v2`（多周期 5 层价格行为引擎）
+
+- **策略 ID**：`pa_v2`（默认执行周期 `15m` + 上下文周期 `1h`）
+- **配置类**：`PaV2Config`（[src/quant_engine/strategy/pa_v2/engine.py](../src/quant_engine/strategy/pa_v2/engine.py#L73-L135)）
+
+### 2.4.1 Setup 开关参数
+
+| 参数名 | 类型 | 默认值 | 含义 |
+| :--- | :--- | :--- | :--- |
+| `enable_h2_l2` | bool | `true` | 是否启用 `H2_L2_PULLBACK`（顺 1H 趋势的二次回调）。 |
+| `enable_bo_retest` | bool | `true` | 是否启用 `BO_RETEST_FLIP`（1H 关键位突破回踩互换）。 |
+| `enable_failed_bo_sweep` | bool | `true` | 是否启用 `FAILED_BO_SWEEP`（假突破扫流动性回归）。 |
+| `enable_mtr_reversal` | bool | `false` | 是否启用 `MTR_REVERSAL`（1H CHoCH 后的主要趋势反转，默认关闭）。 |
+| `allow_h1_in_strong_trend` | bool | `true` | 在 `STRONG_TREND` 状态下是否放宽 H2/L2，允许首次回调 H1/L1 入场。 |
+
+### 2.4.2 信号 K 质量评分参数
+
+| 参数名 | 类型 | 默认值 | 含义 |
+| :--- | :--- | :--- | :--- |
+| `min_clv` | Decimal | `0.60` | 信号 K 线收盘位置（CLV）最低要求。 |
+| `min_body_ratio` | Decimal | `0.50` | 趋势实体型信号 K 的最低实体占比。 |
+| `min_wick_ratio` | Decimal | `0.45` | 反转针形（Pin Bar）信号 K 的最低影线占比。 |
+| `min_bar_atr` | Decimal | `0.35` | 信号 K 振幅下限（ATR 倍数），过滤过小噪音 K。 |
+| `max_bar_atr` | Decimal | `2.40` | 信号 K 振幅上限（ATR 倍数），过滤高潮衰竭 K。 |
+
+### 2.4.3 入场与止损参数
+
+| 参数名 | 类型 | 默认值 | 含义 |
+| :--- | :--- | :--- | :--- |
+| `sl_buffer_atr` | Decimal | `0.15` | 初始结构止损在结构极值外附加的 ATR 缓冲倍数。 |
+| `entry_mode` | str | `"STOP_CONFIRM"` | 入场方式：`STOP_CONFIRM`（信号 K 极值外挂突破单）或 `LIMIT_RETRACE`（回撤挂限价单）。 |
+| `entry_ttl_bars` | int | `3` | 入场挂单最长等待 K 线数，超时撤单。 |
+
+### 2.4.4 止盈、保本、追踪与退出控制参数
+
+| 参数名 | 类型 | 默认值 | 含义 |
+| :--- | :--- | :--- | :--- |
+| `be_trigger_r` | Decimal | `1.2` | 浮盈达到该 R 值时触发移至保本位。 |
+| `be_fee_buffer_r` | Decimal | `0.08` | 移保本位时附加的手续费覆盖缓冲（R）。 |
+| `partial_close_pct` | Decimal | `0.5` | 分批止盈平仓比例。 |
+| `partial_target_r` | Decimal | `1.5` | 分批止盈目标倍数（R）。 |
+| `fixed_tp_r` | Decimal | `1.8` | 固定全仓止盈模式（如假突破回归）的默认止盈倍数（R）。 |
+| `use_limit_partial_tp` | bool | `true` | 分批止盈是否使用 Maker 限价单挂单执行。 |
+| `trail_mode` | TrailMode | `STRUCTURE_SWING` | 追踪止损算法：`STRUCTURE_SWING`（波段结构）或 `BAR_EXTREME`（近期 K 线极值）。 |
+| `trail_lookback_bars` | int | `4` | `BAR_EXTREME` 追踪模式下回看的 K 线根数。 |
+| `time_stop_bars` | int | `24` | 持仓超时止损 K 线数。 |
+| `premise_invalid_bars` | int | `2` | 触发前提失效离场所需连续反向 K 线数。 |
+| `enable_premise_invalidation` | bool | `true` | 是否开启「结构前提失效」主动离场逻辑。 |
+| `min_bars_between_signals` | int | `2` | 相邻信号之间的最小冷却 K 线数。 |
+
+---
+
+## 2.5 策略三：`pa_v1_mvp`（MVP 5m+1H 基线策略）
+
+- **策略 ID**：`pa_v1_mvp`（零回归保留的早期基线策略，定义于 [registry.py](../src/quant_engine/strategy/registry.py#L66-L145)）
+- **可配置参数**：该策略无独立参数配置类，仅通过框架层 `exec_tf`（默认 `5m`）与 `ctx_tf`（默认 `1h`）控制周期，具体交易规则为内置固定阈值：
+
+| 场景插件 | 入场方式 | 初始止损规则 | 止盈与管理规则 |
+| :--- | :--- | :--- | :--- |
+| **`BREAKOUT_AIL`** | `MARKET`（连续 2 根同向 5m K，TTL=1） | `min(近3根极值 ± 0.3×ATR5, 收盘 ± 1.5×ATR5)` | `TARGET_THEN_TRAIL`：参考目标 `2.0R`，`1.0R` 触发追踪，分批 `50%` |
+| **`TREND_PULLBACK`** | `STOP_MARKET`（回踩 EMA20 ± `0.3×ATR5` 吞没反转 K 极值外 1 tick，TTL=3） | `min(近4根极值 ± 0.2×ATR5, 入场 ± 1.2×ATR5)` | `TARGET_THEN_TRAIL`：参考目标 `2.0R`，`1.0R` 触发追踪，分批 `50%` |
+| **`RANGE_SWEEP`** | `STOP_MARKET`（假突破 1H KeyZone 后收回，信号 K 极值外 1 tick，TTL=3） | `min(信号K极值 ± 1 tick, 入场 ± 1.2×ATR5)` | `FIXED_LIMIT_TP`：全仓固定 `1.8R` 限价止盈 |
