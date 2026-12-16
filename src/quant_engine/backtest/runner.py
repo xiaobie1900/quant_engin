@@ -123,6 +123,7 @@ class BacktestRunner:
         strategy_params: dict[str, Any] | None = None,
         fast_eval: bool = False,
         check_same_bar_sl: bool = False,
+        conservative_same_bar: bool = False,
         risk_level: str | None = None,
         strategy_level: str | None = None,
     ) -> None:
@@ -138,6 +139,7 @@ class BacktestRunner:
         self._strategy_params = dict(strategy_params or {})
         self._fast_eval = fast_eval
         self._check_same_bar_sl = check_same_bar_sl
+        self._conservative_same_bar = conservative_same_bar
         self._risk_level = risk_level
         self._strategy_level = strategy_level
 
@@ -283,8 +285,10 @@ class BacktestRunner:
                 _process_fill(fill, bar.close)
 
             # 1b. Optional conservative same-bar entry+SL ambiguity check (adverse SL-first)
-            if self._check_same_bar_sl and bar_fills:
-                follow_fills = executor.on_bar(bar)
+            if (self._check_same_bar_sl or self._conservative_same_bar) and bar_fills:
+                # conservative_same_bar forbids optimistic LIMIT TP fills on the entry fill bar,
+                # while still evaluating newly placed protective STOP_MARKET SL orders.
+                follow_fills = executor.on_bar(bar, allow_limit=not self._conservative_same_bar)
                 if follow_fills:
                     same_bar_ambiguity_count += len(follow_fills)
                     for ff in follow_fills:

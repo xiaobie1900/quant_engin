@@ -81,8 +81,15 @@ class PaperExecutor:
     def cancel_order(self, client_order_id: str) -> None:
         self._open_orders.pop(client_order_id, None)
 
-    def on_bar(self, bar: Bar) -> list[FillEvent]:
-        """Evaluate resting orders against a closed 5m bar (conservative SL-first ordering)."""
+    def on_bar(self, bar: Bar, *, allow_limit: bool = True) -> list[FillEvent]:
+        """Evaluate resting orders against a closed 5m bar (conservative SL-first ordering).
+
+        Args:
+            bar: Newly closed base-timeframe bar.
+            allow_limit: When False, skip resting LIMIT orders (used for conservative same-bar
+                second-pass checks so newly placed TP orders cannot fill optimistically on the
+                entry bar while protective STOP_MARKET SL orders can still trigger).
+        """
         fills: list[FillEvent] = []
         # Process STOP_MARKET orders before LIMIT TP to avoid optimistic intra-bar bias
         ordered = sorted(
@@ -100,7 +107,7 @@ class PaperExecutor:
                     triggered_price = max(bar.open, order.stop_price)
                 elif order.side is Side.SHORT and bar.low <= order.stop_price:
                     triggered_price = min(bar.open, order.stop_price)
-            elif order.order_type is OrderType.LIMIT and order.price is not None:
+            elif allow_limit and order.order_type is OrderType.LIMIT and order.price is not None:
                 is_taker = False
                 if order.side is Side.LONG and bar.low <= order.price:
                     triggered_price = min(bar.open, order.price)
