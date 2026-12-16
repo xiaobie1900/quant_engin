@@ -173,6 +173,54 @@ def test_three_layer_parameter_inheritance() -> None:
     assert app_cfg.instrument_map()["BTCUSDT"].asset_class is AssetClass.CRYPTO_PERP
 
 
+def test_shared_base_params_1xn_and_yaml_full_pa_v2_1_coverage(tmp_path: Path) -> None:
+    """Verify 1xN base_params inheritance across strategies and full PaV21Config coverage in settings.example.yaml."""
+    from quant_engine.strategy.pa_v2_1.config import PaV21Config
+
+    # 1. settings.example.yaml covers 100% of PaV21Config fields via base_params + global_defaults
+    yaml_cfg = AppConfig.from_yaml("config/settings.example.yaml")
+    expected_keys = set(PaV21Config().to_dict().keys())
+    yaml_merged_v21 = set(yaml_cfg.strategy.base_params.keys()) | set(
+        yaml_cfg.strategy.global_defaults.get("pa_v2.1", {}).keys()
+    )
+    assert expected_keys.issubset(yaml_merged_v21)
+
+    # 2. Modifying shared base_params propagates 1xN to multiple strategies unless overridden
+    custom_yaml = tmp_path / "custom.yaml"
+    custom_yaml.write_text(
+        """
+strategy:
+  base_params:
+    ema_period: 21
+    entry_ttl_bars: 4
+    be_trigger_r: "1.35"
+  global_defaults:
+    pa_v2.1:
+      wr_tight_trend: "0.61"
+    pa_v2:
+      entry_ttl_bars: 5
+""",
+        encoding="utf-8",
+    )
+    loaded = AppConfig.from_yaml(custom_yaml)
+    v21_params = loaded.strategy.resolve_params("pa_v2.1", "UNKNOWN_SYM")
+    v2_params = loaded.strategy.resolve_params("pa_v2", "UNKNOWN_SYM")
+
+    # Shared base_params apply to both strategies (1 x N)
+    assert v21_params["ema_period"] == 21
+    assert v2_params["ema_period"] == 21
+    assert v21_params["be_trigger_r"] == "1.35"
+    assert v2_params["be_trigger_r"] == "1.35"
+    # Strategy-specific global_defaults override base_params cleanly
+    assert v21_params["entry_ttl_bars"] == 4
+    assert v2_params["entry_ttl_bars"] == 5
+    assert v21_params["wr_tight_trend"] == "0.61"
+    # Strategy profiles also inherit base_params & global_defaults
+    profiles = loaded.strategy.all_strategy_profiles("pa_v2.1")
+    assert profiles["moderate"]["ema_period"] == 21
+    assert profiles["moderate"]["wr_tight_trend"] == "0.61"
+
+
 def test_sqlite_lossless_phase2_migration_and_rationale_storage(tmp_path: Path) -> None:
     db_path = tmp_path / "pre_phase2.db"
     # Simulate an existing Phase 1 database without Phase 2 columns

@@ -240,15 +240,76 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 class StrategyProfileConfig(BaseModel):
-    """3-layer strategy parameter inheritance: Global -> AssetClass -> Symbol -> ActiveSnapshot."""
+    """Multi-layer strategy parameter inheritance (1xN shared base -> per-strategy -> asset -> symbol -> level/snapshot)."""
 
     default_strategy_id: str = "pa_v1_mvp"
     exec_tf: Timeframe = Timeframe.M5
     ctx_tf: Timeframe = Timeframe.H1
+    # Layer -1 (1 x N): 跨策略共享的底层通用参数，所有策略自动继承，可被下层覆写
+    base_params: dict[str, Any] = Field(
+        default_factory=lambda: {
+            "ema_period": 20,
+            "atr_period": 14,
+            "sl_buffer_atr": "0.25",
+            "entry_ttl_bars": 3,
+            "min_bars_between_signals": 2,
+            "be_trigger_r": "1.20",
+            "be_fee_buffer_r": "0.08",
+            "partial_close_pct": "0.50",
+            "time_stop_bars": 24,
+        }
+    )
+    # Layer 0: 各策略专属默认参数（与 base_params 合并后构成完整策略参数基线）
     global_defaults: dict[str, dict[str, Any]] = Field(
         default_factory=lambda: {
             "pa_v1_mvp": {},
-            "pa_v2.1": {},
+            "pa_v2.1": {
+                # L0: K 线解剖与信号 K 质量
+                "trend_bar_body_ratio": "0.50",
+                "trend_bar_clv_min": "0.66",
+                "doji_body_ratio": "0.20",
+                "climax_bar_atr": "2.40",
+                "min_bar_atr": "0.25",
+                "signal_bar_clv_min": "0.60",
+                # L1: 单周期上下文与结构
+                "ema_slope_lookback": 10,
+                "minor_swing_lr": 2,
+                "major_swing_lr": 5,
+                "tr_lookback": 24,
+                "tr_overlap_threshold": "0.50",
+                "tr_ema_slope_max_atr": "0.08",
+                "ema_gap_streak_min": 20,
+                # L2: Always-In 与 5 态市场周期
+                "ai_consec_trend_bars": 2,
+                "tight_channel_max_pb_atr": "1.30",
+                "barbwire_lookback": 5,
+                "barbwire_doji_count": 3,
+                "barbwire_overlap_min": "0.62",
+                # L4: 九大 Brooks Setup 开关
+                "enable_h2_l2_ema": True,
+                "enable_h1_l1_tight": True,
+                "enable_first_ema_gap": True,
+                "enable_breakout_pullback": True,
+                "enable_failed_breakout": True,
+                "enable_tr_fade": False,
+                "enable_wedge_reversal": True,
+                "enable_double_top_bottom": True,
+                "enable_mtr": True,
+                # L5: 交易者方程与目标规划
+                "scalp_target_r": "1.50",
+                "swing_target_r": "2.20",
+                "min_ev_r": "0.02",
+                "wr_tight_trend": "0.58",
+                "wr_broad_pullback": "0.52",
+                "wr_breakout_pb": "0.55",
+                "wr_tr_fade": "0.56",
+                "wr_failed_bo": "0.58",
+                "wr_reversal_2nd": "0.42",
+                # L6: PA 驱动持仓顾问
+                "trail_buffer_atr": "0.15",
+                "enable_weak_ft_tighten": False,
+                "enable_strong_reversal_exit": True,
+            },
             "pa_v2": {
                 "enable_h2_l2": True,
                 "enable_bo_retest": True,
@@ -266,10 +327,13 @@ class StrategyProfileConfig(BaseModel):
                 "be_fee_buffer_r": "0.08",
                 "partial_close_pct": "0.5",
                 "partial_target_r": "1.5",
+                "fixed_tp_r": "1.8",
                 "use_limit_partial_tp": True,
                 "trail_mode": "STRUCTURE_SWING",
+                "trail_lookback_bars": 4,
                 "time_stop_bars": 24,
                 "premise_invalid_bars": 2,
+                "enable_premise_invalidation": True,
             },
         }
     )
@@ -391,9 +455,14 @@ class StrategyProfileConfig(BaseModel):
         active_snapshot: dict[str, Any] | None = None,
         strategy_level: str | None = None,
     ) -> dict[str, Any]:
-        """Resolve effective parameters via Layer 0 -> Layer 1 -> Layer 2 -> Layer 3 (or StrategyLevel) merge."""
-        # Layer 0: Strategy Global Defaults
-        resolved: dict[str, Any] = dict(self.global_defaults.get(strategy_id, {}))
+        """Resolve effective parameters via Base(1xN) -> Global -> AssetClass -> Symbol -> Level/Snapshot merge."""
+        # Layer -1: Cross-strategy shared base_params (1 x N)
+        resolved: dict[str, Any] = dict(self.base_params)
+
+        # Layer 0: Strategy-specific global defaults
+        strat_defaults = self.global_defaults.get(strategy_id, {})
+        if strat_defaults:
+            resolved = _deep_merge(resolved, strat_defaults)
 
         # Layer 1: AssetClassProfile
         ac_profile = self.asset_class_profiles.get(asset_class.value)
@@ -436,14 +505,19 @@ class StrategyProfileConfig(BaseModel):
 
     def all_strategy_profiles(self, strategy_id: str = "pa_v2.1") -> dict[str, dict[str, Any]]:
         """Return ordered Conservative / Moderate / Aggressive strategy parameter profiles with full PaV21 fields."""
+        base_layer = _deep_merge(self.base_params, self.global_defaults.get(strategy_id, {}))
         if strategy_id != "pa_v2.1":
-            return dict(self.strategy_profiles.get(strategy_id, {}))
+            return {
+                k: _deep_merge(base_layer, v)
+                for k, v in self.strategy_profiles.get(strategy_id, {}).items()
+            }
         defaults = default_pa_v2_1_profiles()
         configured = self.strategy_profiles.get(strategy_id, {})
         ordered: dict[str, dict[str, Any]] = {}
         for key in PA_V21_PROFILE_ORDER:
             raw = configured.get(key, defaults[key])
-            ordered[key] = PaV21Config.from_dict(raw).to_dict()
+            merged = _deep_merge(base_layer, raw)
+            ordered[key] = PaV21Config.from_dict(merged).to_dict()
         return ordered
 
 
