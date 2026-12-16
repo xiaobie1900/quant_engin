@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import sys
 
 from quant_engine.adapters.binance_demo import BinanceDemoExecutor
 from quant_engine.adapters.notifier import build_notifier
@@ -39,6 +40,10 @@ def parse_args() -> argparse.Namespace:
 
 
 async def _run() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     args = parse_args()
     cfg = AppConfig.from_yaml(args.config)
     env_mode = EnvMode.DEMO if cfg.binance.use_demo else EnvMode.MAINNET

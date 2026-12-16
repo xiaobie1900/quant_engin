@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -1077,6 +1078,10 @@ class LiveDaemonController:
             self._exit_code = None
             self._active_req = req
             self._started_at = _now_ms()
+            child_env = os.environ.copy()
+            # Force UTF-8 stdout/stderr in Windows child Python process to match encoding="utf-8" reader
+            child_env["PYTHONUTF8"] = "1"
+            child_env["PYTHONIOENCODING"] = "utf-8"
             self._proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -1086,6 +1091,7 @@ class LiveDaemonController:
                 errors="replace",
                 bufsize=1,
                 cwd=str(self._project_root),
+                env=child_env,
             )
             proc = self._proc
 

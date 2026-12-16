@@ -285,7 +285,7 @@ def test_live_daemon_start_status_and_stop(tmp_path: Path) -> None:
             sys.executable,
             "-u",
             "-c",
-            "import time; print('[LIVE] run_id=demo_test_999 started', flush=True); time.sleep(30)",
+            "import time; print('[LIVE] 启动实时引擎 run_id=demo_test_999 started', flush=True); time.sleep(30)",
         ],
     )
 
@@ -316,6 +316,8 @@ def test_live_daemon_start_status_and_stop(tmp_path: Path) -> None:
                 break
             time.sleep(0.05)
         assert parsed_run_id == "demo_test_999"
+        log_msgs = [item["message"] for item in st["recent_logs"]]
+        assert any("启动实时引擎" in m and "\ufffd" not in m for m in log_msgs)
 
         # Starting again while running returns 409
         dup = client.post("/api/live/start", json={"dry_run": True})
