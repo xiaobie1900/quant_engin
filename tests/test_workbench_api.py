@@ -721,5 +721,23 @@ def test_pa_v2_1_strategy_profiles_and_backtest_job_levels(tmp_path: Path) -> No
         assert {"conservative", "aggressive"}.issubset(slevels)
 
 
+def test_detect_system_proxy_ignores_standalone_no_proxy(monkeypatch) -> None:
+    import urllib.request
+
+    from quant_engine.adapters.network import HttpClientFactory
+    from quant_engine.config import ProxyConfig, detect_system_proxy
+
+    monkeypatch.setattr(urllib.request, "getproxies_environment", lambda: {"no": "localhost,127.0.0.1"})
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_registry",
+        lambda: {"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"},
+        raising=False,
+    )
+    assert detect_system_proxy() == "http://127.0.0.1:7897"
+    factory = HttpClientFactory(ProxyConfig(enabled=False))
+    assert factory._resolved_proxy() == "http://127.0.0.1:7897"
+
+
 
 

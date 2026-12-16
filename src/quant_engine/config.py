@@ -1,10 +1,10 @@
 """Strongly-typed application configuration with ProxyConfig and YAML/.env loading."""
 
+import urllib.request
 from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from urllib.request import getproxies
 
 import yaml
 from pydantic import BaseModel, Field
@@ -23,12 +23,24 @@ _YAML_OVERRIDES: ContextVar[dict[str, Any] | None] = ContextVar("_YAML_OVERRIDES
 
 
 def detect_system_proxy() -> str | None:
-    """Detect active OS or environment HTTP/HTTPS/SOCKS proxy URL."""
-    proxies = getproxies()
-    for key in ("https", "http", "all"):
-        val = (proxies.get(key) or "").strip()
-        if val:
-            return val
+    """Detect active environment or OS registry HTTP/HTTPS/SOCKS proxy URL.
+
+    Checks environment variables first, then explicitly falls back to OS registry
+    proxies so that a standalone NO_PROXY env var cannot short-circuit Windows
+    system proxy detection (a known quirk of urllib.request.getproxies()).
+    """
+    for getter_name in ("getproxies_environment", "getproxies_registry", "getproxies"):
+        getter = getattr(urllib.request, getter_name, None)
+        if getter is None:
+            continue
+        try:
+            proxies = getter()
+        except Exception:
+            continue
+        for key in ("https", "http", "all"):
+            val = (proxies.get(key) or "").strip()
+            if val:
+                return val
     return None
 
 
