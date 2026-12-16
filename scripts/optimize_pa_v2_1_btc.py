@@ -576,21 +576,21 @@ def run_staged_opt(
             print(f"\n================ [P3-B STAGED OPT: {tf}] ================", flush=True)
 
             # --- Stage B1: Entry / Setup Selection ---
-            # Clean neutral SL/Exit baseline while searching entry edge
+            # Clean wide-SL fixed-TP baseline (informed by P3-A ablation) while searching entry edge
             b1_fixed_exit = {
                 "sl_buffer_atr": "0.20",
-                "min_sl_atr": "1.00",
-                "max_sl_atr": "4.00",
+                "min_sl_atr": "2.80",
+                "max_sl_atr": "0.00",
                 "swing_exit_mode": "fixed_tp",
-                "scalp_target_r": "1.80",
-                "swing_target_r": "2.40",
+                "scalp_target_r": "2.00",
+                "swing_target_r": "2.20",
                 "partial_close_pct": "0.50",
-                "be_trigger_r": "1.40",
+                "be_trigger_r": "9.90",
                 "be_fee_buffer_r": "0.08",
-                "trail_mode": "atr",
-                "trail_atr_mult": "2.20",
+                "trail_mode": "minor_swing",
+                "trail_atr_mult": "2.40",
                 "trail_buffer_atr": "0.15",
-                "time_stop_bars": 28,
+                "time_stop_bars": 72,
                 "time_stop_min_mfe_r": "0.50",
                 "enable_strong_reversal_exit": False,
                 "enable_ai_flip_exit": False,
@@ -598,7 +598,7 @@ def run_staged_opt(
             }
             study_b1 = optuna.create_study(
                 direction="maximize",
-                sampler=optuna.samplers.TPESampler(seed=100 + tf_idx, n_startup_trials=40),
+                sampler=optuna.samplers.TPESampler(seed=100 + tf_idx, n_startup_trials=50),
             )
 
             def _build_b1(trial: optuna.Trial) -> dict[str, Any]:
@@ -608,15 +608,17 @@ def run_staged_opt(
                     p[flag] = trial.suggest_categorical(flag, [True, False])
                 # Ensure at least 2 setups enabled
                 if sum(1 for f in ALL_11_SETUP_FLAGS if p[f]) < 2:
-                    p["enable_h2_l2_ema"] = True
-                    p["enable_bo_follow_through"] = True
+                    p["enable_first_ema_gap"] = True
+                    p["enable_breakout_pullback"] = True
+                    p["enable_tr_breakout"] = True
 
                 entry_mode = trial.suggest_categorical("entry_order_mode", ["stop", "market_close", "limit_pullback"])
                 p["entry_order_mode"] = entry_mode
-                p["limit_entry_retrace"] = f"{trial.suggest_float('limit_entry_retrace', 0.20, 0.65, step=0.05):.2f}"
-                p["signal_bar_clv_min"] = f"{trial.suggest_float('signal_bar_clv_min', 0.50, 0.70, step=0.05):.2f}"
-                p["trend_bar_body_ratio"] = f"{trial.suggest_float('trend_bar_body_ratio', 0.40, 0.65, step=0.05):.2f}"
-                p["min_bar_atr"] = f"{trial.suggest_float('min_bar_atr', 0.15, 0.40, step=0.05):.2f}"
+                p["limit_entry_retrace"] = f"{trial.suggest_float('limit_entry_retrace', 0.15, 0.65, step=0.05):.2f}"
+                p["min_sl_atr"] = f"{trial.suggest_float('min_sl_atr', 1.80, 4.20, step=0.20):.2f}"
+                p["signal_bar_clv_min"] = f"{trial.suggest_float('signal_bar_clv_min', 0.50, 0.72, step=0.02):.2f}"
+                p["trend_bar_body_ratio"] = f"{trial.suggest_float('trend_bar_body_ratio', 0.38, 0.66, step=0.04):.2f}"
+                p["min_bar_atr"] = f"{trial.suggest_float('min_bar_atr', 0.15, 0.45, step=0.05):.2f}"
                 p["climax_bar_atr"] = f"{trial.suggest_float('climax_bar_atr', 2.00, 3.60, step=0.20):.2f}"
                 p["h2_near_ema_atr"] = f"{trial.suggest_float('h2_near_ema_atr', 0.50, 1.30, step=0.10):.2f}"
                 p["tr_discipline_mode"] = trial.suggest_categorical("tr_discipline_mode", ["strict", "relaxed"])
@@ -628,15 +630,15 @@ def run_staged_opt(
                 p["slow_ema_filter_mode"] = (
                     trial.suggest_categorical("slow_ema_filter_mode", ["all", "trend_only"]) if slow_ema > 0 else "off"
                 )
-                p["min_ev_r"] = f"{trial.suggest_float('min_ev_r', -0.05, 0.15, step=0.05):.2f}"
-                p["entry_ttl_bars"] = trial.suggest_int("entry_ttl_bars", 1, 5)
+                p["min_ev_r"] = f"{trial.suggest_float('min_ev_r', -0.15, 0.15, step=0.05):.2f}"
+                p["entry_ttl_bars"] = trial.suggest_int("entry_ttl_bars", 1, 6)
                 p["min_bars_between_signals"] = trial.suggest_int("min_bars_between_signals", 0, 4)
                 p["ai_consec_trend_bars"] = trial.suggest_int("ai_consec_trend_bars", 1, 3)
                 p["tr_bo_min_bars_in_range"] = trial.suggest_int("tr_bo_min_bars_in_range", 6, 18, step=3)
                 p["tr_bo_min_close_beyond_atr"] = f"{trial.suggest_float('tr_bo_min_close_beyond_atr', 0.10, 0.40, step=0.10):.2f}"
 
                 risk_ov = {
-                    "max_fee_to_risk_ratio": f"{trial.suggest_float('max_fee_to_risk_ratio', 0.15, 0.45, step=0.05):.2f}",
+                    "max_fee_to_risk_ratio": f"{trial.suggest_float('max_fee_to_risk_ratio', 0.15, 0.40, step=0.05):.2f}",
                     "min_stop_loss_pct": f"{trial.suggest_float('min_stop_loss_pct', 0.0015, 0.0040, step=0.0005):.4f}",
                     "min_rr_ratio": f"{trial.suggest_float('min_rr_ratio', 1.00, 2.00, step=0.20):.2f}",
                     "daily_loss_limit_pct": "0.05",
@@ -683,21 +685,21 @@ def run_staged_opt(
 
                 def _build_b2(trial: optuna.Trial, _bp=base_p, _br=base_r) -> dict[str, Any]:
                     p = dict(_bp)
-                    p["sl_buffer_atr"] = f"{trial.suggest_float('sl_buffer_atr', 0.05, 0.45, step=0.05):.2f}"
-                    p["min_sl_atr"] = f"{trial.suggest_float('min_sl_atr', 0.0, 2.20, step=0.20):.2f}"
-                    p["max_sl_atr"] = f"{trial.suggest_categorical('max_sl_atr', [0.0, 2.5, 3.5, 5.0]):.2f}"
+                    p["sl_buffer_atr"] = f"{trial.suggest_float('sl_buffer_atr', 0.05, 0.50, step=0.05):.2f}"
+                    p["min_sl_atr"] = f"{trial.suggest_float('min_sl_atr', 1.60, 4.60, step=0.20):.2f}"
+                    p["max_sl_atr"] = f"{trial.suggest_categorical('max_sl_atr', [0.0, 4.5, 6.0, 8.0]):.2f}"
                     p["swing_exit_mode"] = trial.suggest_categorical("swing_exit_mode", ["fixed_tp", "partial_trail"])
-                    p["scalp_target_r"] = f"{trial.suggest_float('scalp_target_r', 1.00, 2.80, step=0.20):.2f}"
-                    p["swing_target_r"] = f"{trial.suggest_float('swing_target_r', 1.40, 4.00, step=0.20):.2f}"
+                    p["scalp_target_r"] = f"{trial.suggest_float('scalp_target_r', 1.00, 3.60, step=0.20):.2f}"
+                    p["swing_target_r"] = f"{trial.suggest_float('swing_target_r', 1.20, 4.60, step=0.20):.2f}"
                     p["partial_close_pct"] = f"{trial.suggest_float('partial_close_pct', 0.0, 0.70, step=0.10):.2f}"
                     p["partial_r_min"] = f"{trial.suggest_float('partial_r_min', 0.80, 1.80, step=0.20):.2f}"
                     p["partial_r_frac"] = f"{trial.suggest_float('partial_r_frac', 0.40, 0.80, step=0.10):.2f}"
-                    p["be_trigger_r"] = f"{trial.suggest_float('be_trigger_r', 0.80, 2.60, step=0.20):.2f}"
+                    p["be_trigger_r"] = f"{trial.suggest_categorical('be_trigger_r', [1.20, 1.60, 2.00, 2.50, 9.90]):.2f}"
                     p["be_fee_buffer_r"] = f"{trial.suggest_float('be_fee_buffer_r', 0.04, 0.16, step=0.02):.2f}"
                     p["trail_mode"] = trial.suggest_categorical("trail_mode", ["minor_swing", "atr", "ema"])
-                    p["trail_buffer_atr"] = f"{trial.suggest_float('trail_buffer_atr', 0.05, 0.45, step=0.05):.2f}"
-                    p["trail_atr_mult"] = f"{trial.suggest_float('trail_atr_mult', 1.20, 4.00, step=0.20):.2f}"
-                    p["time_stop_bars"] = trial.suggest_int("time_stop_bars", 12, 60, step=4)
+                    p["trail_buffer_atr"] = f"{trial.suggest_float('trail_buffer_atr', 0.05, 0.50, step=0.05):.2f}"
+                    p["trail_atr_mult"] = f"{trial.suggest_float('trail_atr_mult', 1.40, 4.40, step=0.20):.2f}"
+                    p["time_stop_bars"] = trial.suggest_categorical("time_stop_bars", [24, 36, 48, 72, 96, 144, 999])
                     p["time_stop_min_mfe_r"] = f"{trial.suggest_float('time_stop_min_mfe_r', 0.20, 0.80, step=0.10):.2f}"
                     strong_rev = trial.suggest_categorical("enable_strong_reversal_exit", [True, False])
                     p["enable_strong_reversal_exit"] = strong_rev
@@ -742,16 +744,16 @@ def run_staged_opt(
                 "limit_entry_retrace": (0.15, 0.70, 0.05, False),
                 "h2_near_ema_atr": (0.40, 1.40, 0.10, False),
                 "min_ev_r": (-0.10, 0.15, 0.02, False),
-                "sl_buffer_atr": (0.05, 0.50, 0.05, False),
-                "min_sl_atr": (0.0, 2.40, 0.10, False),
-                "scalp_target_r": (1.00, 3.00, 0.10, False),
-                "swing_target_r": (1.20, 4.20, 0.10, False),
+                "sl_buffer_atr": (0.05, 0.55, 0.05, False),
+                "min_sl_atr": (1.40, 5.00, 0.10, False),
+                "scalp_target_r": (1.00, 4.00, 0.10, False),
+                "swing_target_r": (1.20, 5.00, 0.10, False),
                 "partial_close_pct": (0.0, 0.75, 0.05, False),
                 "partial_r_min": (0.80, 2.00, 0.10, False),
-                "be_trigger_r": (0.70, 2.80, 0.10, False),
-                "trail_buffer_atr": (0.05, 0.50, 0.05, False),
-                "trail_atr_mult": (1.00, 4.20, 0.10, False),
-                "time_stop_bars": (10, 64, 2, True),
+                "be_trigger_r": (0.80, 3.00, 0.10, False),
+                "trail_buffer_atr": (0.05, 0.55, 0.05, False),
+                "trail_atr_mult": (1.20, 4.60, 0.10, False),
+                "time_stop_bars": (16, 168, 4, True),
                 "time_stop_min_mfe_r": (0.15, 0.85, 0.05, False),
                 "entry_ttl_bars": (1, 6, 1, True),
                 "min_bars_between_signals": (0, 4, 1, True),
@@ -760,7 +762,13 @@ def run_staged_opt(
                 "min_rr_ratio": (1.00, 2.20, 0.10, False),
             }
             ranked_keys = sorted(
-                [k for k in numeric_bounds if k in best_b2["params"] or k in best_b2["risk_overrides"]],
+                [
+                    k
+                    for k in numeric_bounds
+                    if (k in best_b2["params"] or k in best_b2["risk_overrides"])
+                    and not (k == "be_trigger_r" and float(best_b2["params"].get(k, 0)) >= 9.0)
+                    and not (k == "time_stop_bars" and int(best_b2["params"].get(k, 0)) >= 500)
+                ],
                 key=lambda k: imp_scores.get(k, 0.0),
                 reverse=True,
             )[:10]
@@ -899,6 +907,10 @@ def run_robustness(config_path: str, parquet_dir: str, out_dir: Path, jobs: int)
                 if key == "limit_entry_retrace" and base_p.get("entry_order_mode") != "limit_pullback":
                     continue
                 if key == "trail_atr_mult" and base_p.get("trail_mode") != "atr":
+                    continue
+                if key == "be_trigger_r" and float(base_p[key]) >= 9.0:
+                    continue
+                if key == "time_stop_bars" and int(base_p[key]) >= 500:
                     continue
                 val = base_p[key]
                 fval = float(val)
