@@ -207,34 +207,28 @@ def create_app(
         )
         return payload
 
-    @app.get("/api/runs/{run_id}/detail")
-    def get_run_detail(
-        run_id: str,
-        symbol: str | None = Query(default=None),
-        timeframe: str = Query(default="5m"),
+    def _build_detail_response(
+        store: SQLiteStore,
+        run_meta: dict[str, Any],
+        run_id_filter: str | None,
+        symbol: str | None,
+        timeframe: str,
     ) -> dict[str, Any]:
-        store: SQLiteStore | None = None
-        run = None
-        for candidate in stores.values():
-            found = candidate.get_run(run_id)
-            if found is not None:
-                store = candidate
-                run = found
-                break
-        if run is None or store is None:
-            raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
-
-        available_symbols = store.list_run_symbols(run_id)
-        signals_all = store.list_signals(run_id)
-        orders_all = store.list_orders(run_id)
+        available_symbols = store.list_run_symbols(run_id_filter)
+        signals_all = store.list_signals(run_id_filter)
+        orders_all = store.list_orders(run_id_filter)
         if not available_symbols:
             sym_set = {s.symbol for s in signals_all} | {o.symbol for o in orders_all}
             available_symbols = sorted(sym_set)
+        if not available_symbols and run_meta.get("symbol"):
+            available_symbols = [
+                s.strip() for s in str(run_meta["symbol"]).split(",") if s.strip() and s.strip() != "ALL"
+            ]
 
-        selected_symbol = symbol or (available_symbols[0] if available_symbols else run.symbol)
+        selected_symbol = symbol or (available_symbols[0] if available_symbols else "")
         tf = Timeframe(timeframe)
 
-        bars = store.list_bars(run_id, selected_symbol, tf) if selected_symbol else []
+        bars = store.list_bars(run_id_filter, selected_symbol, tf) if selected_symbol else []
         bars_by_sec: dict[int, dict[str, Any]] = {}
         for b in bars:
             sec = b.ts_open // 1000
@@ -248,13 +242,13 @@ def create_app(
             }
         chart_bars = [bars_by_sec[t] for t in sorted(bars_by_sec)]
 
-        trades = store.list_trades(run_id=run_id, symbol=selected_symbol or None)
-        signals = store.list_signals(run_id=run_id, symbol=selected_symbol or None)
-        orders = store.list_orders(run_id=run_id, symbol=selected_symbol or None)
-        fills = store.list_fills(run_id=run_id, symbol=selected_symbol or None)
-        snapshots = store.list_context_snapshots(run_id=run_id, symbol=selected_symbol or None)
+        trades = store.list_trades(run_id=run_id_filter, symbol=selected_symbol or None)
+        signals = store.list_signals(run_id_filter, symbol=selected_symbol or None)
+        orders = store.list_orders(run_id_filter, symbol=selected_symbol or None)
+        fills = store.list_fills(run_id_filter, symbol=selected_symbol or None)
+        snapshots = store.list_context_snapshots(run_id_filter, symbol=selected_symbol or None)
 
-        run_params = json.loads(run.params_json or "{}")
+        run_params = run_meta.get("params") or {}
         effective_leverage = _resolve_run_leverage(run_params, cfg.risk.max_leverage)
         entry_notional_by_pos = _build_entry_notional_map(fills)
         fill_vwap_by_coid = _build_fill_vwap_by_order(fills)
@@ -298,16 +292,7 @@ def create_app(
             )
 
         return {
-            "run": {
-                "run_id": run.run_id,
-                "env_mode": run.env_mode.value,
-                "name": run.name,
-                "symbol": run.symbol,
-                "started_at": run.started_at,
-                "finished_at": run.finished_at,
-                "params": run_params,
-                "summary": json.loads(run.summary_json or "{}"),
-            },
+            "run": run_meta,
             "available_symbols": available_symbols,
             "symbol": selected_symbol,
             "timeframe": tf.value,
@@ -386,6 +371,78 @@ def create_app(
                 for sn in snapshots
             ],
         }
+
+    @app.get("/api/env/{env_mode}/detail")
+    def get_env_continuous_detail(
+        env_mode: str,
+        symbol: str | None = Query(default=None),
+        timeframe: str = Query(default="5m"),
+    ) -> dict[str, Any]:
+        """Return one unified continuous timeline for DEMO or MAINNET (no per-restart run grouping)."""
+        try:
+            mode = EnvMode(env_mode.upper())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid env_mode: {env_mode}") from exc
+        if mode is EnvMode.BACKTEST:
+            raise HTTPException(status_code=400, detail="Use /api/runs/{run_id}/detail for BACKTEST runs")
+        store = stores.get(mode)
+        if store is None:
+            raise HTTPException(status_code=404, detail=f"Store not configured for {mode.value}")
+
+        runs = store.list_runs()
+        latest_run = runs[0] if runs else None
+        run_meta = {
+            "run_id": f"{mode.value.lower()}_continuous",
+            "env_mode": mode.value,
+            "name": "模拟盘连续实录" if mode is EnvMode.DEMO else "实盘连续实录",
+            "symbol": latest_run.symbol if latest_run else "",
+            "started_at": runs[-1].started_at if runs else 0,
+            "finished_at": latest_run.finished_at if latest_run else None,
+            "params": json.loads(latest_run.params_json or "{}") if latest_run else {},
+            "summary": json.loads(latest_run.summary_json or "{}") if latest_run else {},
+        }
+        return _build_detail_response(
+            store=store,
+            run_meta=run_meta,
+            run_id_filter=None,
+            symbol=symbol,
+            timeframe=timeframe,
+        )
+
+    @app.get("/api/runs/{run_id}/detail")
+    def get_run_detail(
+        run_id: str,
+        symbol: str | None = Query(default=None),
+        timeframe: str = Query(default="5m"),
+    ) -> dict[str, Any]:
+        store: SQLiteStore | None = None
+        run = None
+        for candidate in stores.values():
+            found = candidate.get_run(run_id)
+            if found is not None:
+                store = candidate
+                run = found
+                break
+        if run is None or store is None:
+            raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+
+        run_meta = {
+            "run_id": run.run_id,
+            "env_mode": run.env_mode.value,
+            "name": run.name,
+            "symbol": run.symbol,
+            "started_at": run.started_at,
+            "finished_at": run.finished_at,
+            "params": json.loads(run.params_json or "{}"),
+            "summary": json.loads(run.summary_json or "{}"),
+        }
+        return _build_detail_response(
+            store=store,
+            run_meta=run_meta,
+            run_id_filter=run_id,
+            symbol=symbol,
+            timeframe=timeframe,
+        )
 
     @app.get("/api/experiments")
     def list_experiments(

@@ -427,3 +427,76 @@ def test_dashboard_sorts_runs_by_execution_time_and_pairs_is_oos(tmp_path: Path)
         "bt_old_exec_new_bars",
         "bt_legacy_no_created_at",
     ]
+
+
+def test_dashboard_continuous_env_detail_merges_demo_restarts(tmp_path: Path) -> None:
+    from quant_engine.domain.enums import OrderPurpose, OrderType, Side
+    from quant_engine.domain.models import OrderSpec, RunRecord
+
+    demo_db = tmp_path / "demo.db"
+    store = SQLiteStore(demo_db)
+    bars = _make_bars(10)
+    # Simulate two separate demo restarts with overlapping bars and distinct orders
+    store.upsert_run(
+        RunRecord(
+            run_id="demo_part_1",
+            env_mode=EnvMode.DEMO,
+            name="模拟盘1",
+            symbol="BTCUSDT",
+            started_at=bars[0].ts_open,
+            created_at=1700001000000,
+        )
+    )
+    store.save_bars_bulk(bars[:6], run_id="demo_part_1")
+    store.save_order(
+        OrderSpec(
+            client_order_id="ord_demo_1",
+            position_id="pos_d1",
+            symbol="BTCUSDT",
+            side=Side.LONG,
+            purpose=OrderPurpose.ENTRY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("0.1"),
+            price=Decimal("50000"),
+            ts_event=bars[2].ts_open,
+        ),
+        run_id="demo_part_1",
+    )
+
+    store.upsert_run(
+        RunRecord(
+            run_id="demo_part_2",
+            env_mode=EnvMode.DEMO,
+            name="模拟盘2",
+            symbol="BTCUSDT",
+            started_at=bars[4].ts_open,
+            created_at=1700002000000,
+        )
+    )
+    store.save_bars_bulk(bars[4:], run_id="demo_part_2")
+    store.save_order(
+        OrderSpec(
+            client_order_id="ord_demo_2",
+            position_id="pos_d2",
+            symbol="BTCUSDT",
+            side=Side.SHORT,
+            purpose=OrderPurpose.ENTRY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("0.2"),
+            price=Decimal("50500"),
+            ts_event=bars[8].ts_open,
+        ),
+        run_id="demo_part_2",
+    )
+    store.close()
+
+    client = TestClient(create_app({EnvMode.DEMO: demo_db}))
+    resp = client.get("/api/env/DEMO/detail?timeframe=5m&symbol=BTCUSDT")
+    assert resp.status_code == 200
+    detail = resp.json()
+    assert detail["run"]["run_id"] == "demo_continuous"
+    assert len(detail["bars"]) == 10  # Deduplicated across restarts
+    assert {o["client_order_id"] for o in detail["orders"]} == {"ord_demo_1", "ord_demo_2"}
+
+    # BACKTEST is rejected on /api/env/{mode}/detail
+    assert client.get("/api/env/BACKTEST/detail").status_code == 400

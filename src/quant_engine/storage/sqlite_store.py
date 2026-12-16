@@ -412,11 +412,16 @@ class SQLiteStore:
             for row in rows
         ]
 
-    def list_run_symbols(self, run_id: str) -> list[str]:
-        rows = self._conn.execute(
-            "SELECT DISTINCT symbol FROM bars_snapshot WHERE run_id = ? ORDER BY symbol ASC",
-            (run_id,),
-        ).fetchall()
+    def list_run_symbols(self, run_id: str | None = None) -> list[str]:
+        if run_id is not None:
+            rows = self._conn.execute(
+                "SELECT DISTINCT symbol FROM bars_snapshot WHERE run_id = ? ORDER BY symbol ASC",
+                (run_id,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT DISTINCT symbol FROM bars_snapshot ORDER BY symbol ASC"
+            ).fetchall()
         return [str(r["symbol"]) for r in rows]
 
     def save_bar(self, bar: Bar, run_id: str = "default") -> None:
@@ -784,15 +789,25 @@ class SQLiteStore:
         self._conn.commit()
         return True
 
-    def list_bars(self, run_id: str, symbol: str, timeframe: Timeframe) -> list[Bar]:
-        rows = self._conn.execute(
-            """
-            SELECT * FROM bars_snapshot
-            WHERE run_id = ? AND symbol = ? AND timeframe = ?
-            ORDER BY ts_open ASC
-            """,
-            (run_id, symbol, timeframe.value),
-        ).fetchall()
+    def list_bars(self, run_id: str | None, symbol: str, timeframe: Timeframe) -> list[Bar]:
+        if run_id is not None:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM bars_snapshot
+                WHERE run_id = ? AND symbol = ? AND timeframe = ?
+                ORDER BY ts_open ASC
+                """,
+                (run_id, symbol, timeframe.value),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM bars_snapshot
+                WHERE symbol = ? AND timeframe = ?
+                ORDER BY ts_open ASC
+                """,
+                (symbol, timeframe.value),
+            ).fetchall()
         return [
             Bar(
                 symbol=row["symbol"],
@@ -809,17 +824,22 @@ class SQLiteStore:
             for row in rows
         ]
 
-    def list_context_snapshots(self, run_id: str, symbol: str | None = None) -> list[ContextSnapshot]:
+    def list_context_snapshots(
+        self, run_id: str | None, symbol: str | None = None
+    ) -> list[ContextSnapshot]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
         if symbol:
-            rows = self._conn.execute(
-                "SELECT * FROM context_snapshots WHERE run_id = ? AND symbol = ? ORDER BY ts_event ASC",
-                (run_id, symbol),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM context_snapshots WHERE run_id = ? ORDER BY ts_event ASC",
-                (run_id,),
-            ).fetchall()
+            clauses.append("symbol = ?")
+            params.append(symbol)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn.execute(
+            f"SELECT * FROM context_snapshots {where_sql} ORDER BY ts_event ASC",
+            params,
+        ).fetchall()
         return [
             ContextSnapshot(
                 snapshot_id=row["snapshot_id"],
@@ -832,17 +852,20 @@ class SQLiteStore:
             for row in rows
         ]
 
-    def list_signals(self, run_id: str, symbol: str | None = None) -> list[SignalRecord]:
+    def list_signals(self, run_id: str | None, symbol: str | None = None) -> list[SignalRecord]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
         if symbol:
-            rows = self._conn.execute(
-                "SELECT * FROM signals WHERE run_id = ? AND symbol = ? ORDER BY ts_event ASC",
-                (run_id, symbol),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM signals WHERE run_id = ? ORDER BY ts_event ASC",
-                (run_id,),
-            ).fetchall()
+            clauses.append("symbol = ?")
+            params.append(symbol)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn.execute(
+            f"SELECT * FROM signals {where_sql} ORDER BY ts_event ASC",
+            params,
+        ).fetchall()
         return [
             SignalRecord(
                 signal_id=row["signal_id"],
@@ -863,17 +886,20 @@ class SQLiteStore:
             for row in rows
         ]
 
-    def list_orders(self, run_id: str, symbol: str | None = None) -> list[OrderSpec]:
+    def list_orders(self, run_id: str | None, symbol: str | None = None) -> list[OrderSpec]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
         if symbol:
-            rows = self._conn.execute(
-                "SELECT * FROM orders WHERE run_id = ? AND symbol = ? ORDER BY ts_event ASC",
-                (run_id, symbol),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM orders WHERE run_id = ? ORDER BY ts_event ASC",
-                (run_id,),
-            ).fetchall()
+            clauses.append("symbol = ?")
+            params.append(symbol)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn.execute(
+            f"SELECT * FROM orders {where_sql} ORDER BY ts_event ASC",
+            params,
+        ).fetchall()
         return [
             OrderSpec(
                 client_order_id=row["client_order_id"],
@@ -893,17 +919,20 @@ class SQLiteStore:
             for row in rows
         ]
 
-    def list_fills(self, run_id: str, symbol: str | None = None) -> list[FillEvent]:
+    def list_fills(self, run_id: str | None, symbol: str | None = None) -> list[FillEvent]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
         if symbol:
-            rows = self._conn.execute(
-                "SELECT * FROM fills WHERE run_id = ? AND symbol = ? ORDER BY ts_event ASC",
-                (run_id, symbol),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM fills WHERE run_id = ? ORDER BY ts_event ASC",
-                (run_id,),
-            ).fetchall()
+            clauses.append("symbol = ?")
+            params.append(symbol)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn.execute(
+            f"SELECT * FROM fills {where_sql} ORDER BY ts_event ASC",
+            params,
+        ).fetchall()
         return [
             FillEvent(
                 client_order_id=row["client_order_id"],

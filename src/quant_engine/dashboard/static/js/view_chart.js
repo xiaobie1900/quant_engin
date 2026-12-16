@@ -647,14 +647,35 @@ function renderTable() {
   });
 }
 
+function isContinuousEnv() {
+  return currentEnv === "DEMO" || currentEnv === "MAINNET";
+}
+
+function syncRunSelectorVisibility() {
+  const continuous = isContinuousEnv();
+  const runSel = document.getElementById("run-select");
+  const sortSel = document.getElementById("run-sort-select");
+  const badge = document.getElementById("env-continuous-badge");
+  if (runSel) runSel.style.display = continuous ? "none" : "";
+  if (sortSel) sortSel.style.display = continuous ? "none" : "";
+  if (badge) {
+    badge.style.display = continuous ? "" : "none";
+    badge.textContent = currentEnv === "MAINNET" ? "实盘 · 连续实录" : "模拟盘 · 连续实录";
+  }
+}
+
 async function loadRunDetail(runId, symbol = null) {
-  if (!runId) return;
+  const continuous = isContinuousEnv();
+  if (!continuous && !runId) return;
   const params = new URLSearchParams({ timeframe: currentTf });
   if (symbol) params.set("symbol", symbol);
+  const endpoint = continuous
+    ? `/api/env/${encodeURIComponent(currentEnv)}/detail?${params}`
+    : `/api/runs/${encodeURIComponent(runId)}/detail?${params}`;
   try {
-    currentDetail = await apiGet(`/api/runs/${encodeURIComponent(runId)}/detail?${params}`);
+    currentDetail = await apiGet(endpoint);
   } catch (err) {
-    console.error("Failed to load run detail:", err);
+    console.error("Failed to load detail:", err);
     return;
   }
 
@@ -700,6 +721,25 @@ async function loadExperiments() {
 
 export async function refreshChartView(preferredRunId = null, preferredSymbol = null) {
   await loadExperiments();
+  if (preferredRunId && preferredRunId.startsWith("demo_") && currentEnv !== "DEMO") {
+    currentEnv = "DEMO";
+    document.querySelectorAll("#chart-env-seg button").forEach((b) => {
+      b.classList.toggle("active", b.dataset.env === "DEMO");
+    });
+  } else if (preferredRunId && preferredRunId.startsWith("mainnet_") && currentEnv !== "MAINNET") {
+    currentEnv = "MAINNET";
+    document.querySelectorAll("#chart-env-seg button").forEach((b) => {
+      b.classList.toggle("active", b.dataset.env === "MAINNET");
+    });
+  }
+
+  syncRunSelectorVisibility();
+  if (isContinuousEnv()) {
+    currentRunId = `${currentEnv.toLowerCase()}_continuous`;
+    await loadRunDetail(null, preferredSymbol || document.getElementById("symbol-select")?.value || null);
+    return;
+  }
+
   const qs = currentEnv ? `?env_mode=${encodeURIComponent(currentEnv)}` : "";
   currentRuns = await apiGet(`/api/runs${qs}`);
   renderRunSelector(preferredRunId, preferredSymbol);

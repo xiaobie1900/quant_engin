@@ -83,10 +83,10 @@ class LiveTradingEngine:
             else (f"{exec_tf.value}+{ctx_tf.value}" if ctx_tf is not None else exec_tf.value)
         )
         self._env_mode = EnvMode.DEMO if config.binance.use_demo else EnvMode.MAINNET
-        ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        self.run_id = run_id or f"{self._env_mode.value.lower()}_{ts_tag}"
-        mode_label = "模拟盘(DRY-RUN)" if dry_run else ("模拟盘" if self._env_mode is EnvMode.DEMO else "实盘")
-        self._run_name = run_name or f"{mode_label} [{strategy_id} {self._tf_label}] {ts_tag}"
+        # Demo / Mainnet share one continuous canonical run_id per environment so restarts never fragment the timeline
+        self.run_id = run_id or f"{self._env_mode.value.lower()}_continuous"
+        mode_label = "模拟盘(DRY-RUN)" if dry_run else ("模拟盘连续实录" if self._env_mode is EnvMode.DEMO else "实盘连续实录")
+        self._run_name = run_name or f"{mode_label} [{strategy_id} {self._tf_label}]"
 
         self._resamplers = {
             sym: MultiTimeframeResampler(
