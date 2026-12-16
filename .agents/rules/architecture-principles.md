@@ -1,3 +1,8 @@
+---
+trigger: always_on
+description: Quant Engine 核心架构原则、模块边界、事件主链路及全部已实现策略与子策略总览
+---
+
 # Quant Engine 架构指南与设计原则
 
 > 本文档面向新会话与协作者，集中说明 `quant_engine` 的**设计理念、核心架构约束、当前系统分层与数据流、以及全部已实现策略与子策略（Scenario/Setup）**，便于快速建立全局上下文并安全开展开发、重构与策略迭代。

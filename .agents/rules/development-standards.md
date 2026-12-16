@@ -1,3 +1,8 @@
+---
+trigger: always_on
+description: Quant Engine 日常开发规范、文档同步规则、代码注释规范、相对路径约定与中文 Git 提交规范
+---
+
 # 项目开发规范
 
 > 本文件汇总 `quant_engine` 日常开发、文档同步、代码风格、路径约定与 Git 提交的统一规范，所有会话与协作者均须遵守。
