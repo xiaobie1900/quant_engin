@@ -92,12 +92,12 @@
 
 ## 1.2 策略 Setup 与场景速查
 
-### `pa_v2.1` 九大 Brooks Setup
+### `pa_v2.1` 十一大 Brooks Setup
 
 | Setup 枚举值 | 中文名 | 默认风格 | 典型适用周期 | 核心逻辑简述 |
 | :--- | :--- | :--- | :--- | :--- |
 | **`H2_L2_EMA`** | 均线二次回调 | SWING | 宽通道 / 窄通道 | 顺势回调至 EMA20 附近后的第 2 次尝试重启（H2/L2），最经典的顺势买/卖点。 |
-| **`H1_L1_TIGHT`** | 窄通道首次浅回调 | SCALP | 突破初期 / 窄通道 | 强趋势且不碰 EMA20（缺口 K ≥ 2）的首次浅回调 H1/L1，仅限突破后早期（≤8 根 K）。 |
+| **`H1_L1_TIGHT`** | 窄通道首次浅回调 | SCALP | 突破初期 / 窄通道 | 强趋势且不碰 EMA20（缺口 K ≥ 2）的首次浅回调 H1/L1，仅限突破后早期（≤`h1_max_bars_since_bo` 根 K）。 |
 | **`FIRST_EMA_GAP`** | 首次均线缺口回踩 | SWING | 窄通道 / 宽通道 | 连续 ≥20 根 K 线不碰 EMA20 后，首次回踩均线并给出顺势信号 K，博弈趋势二次测试极值。 |
 | **`BREAKOUT_PULLBACK`** | 突破回踩 | SWING | 突破 / 窄通道 | 突破关键波段后小幅回踩突破口不破，顺势接力。 |
 | **`FAILED_BREAKOUT`** | 假突破反做 | SCALP | 交易区间 / 宽通道 | 刺破区间或波段边界后迅速收回区间内，反向做回归。 |
@@ -105,6 +105,8 @@
 | **`WEDGE_REVERSAL`** | 楔形三推反转 | SWING | 宽通道 / 趋势末端 | 出现三推（3 pushes）动能递减结构后的逆势反转入场。 |
 | **`DOUBLE_TOP_BOTTOM`** | 双顶/双底反转 | SWING | 宽通道 / 交易区间 | 两次测试同一大波段极值失败后的二次入场反转。 |
 | **`MTR`** | 主要趋势反转（Major Trend Reversal） | SWING | 趋势转折 | 先跌破趋势线/EMA，再反抽测试前高形成 LH（或前低形成 HL）后的大级别反转。 |
+| **`BO_FOLLOW_THROUGH`** | 突破跟进（Breakout Follow-Through） | SWING | 突破启动期 | 突破后 0~1 根 K 内出现强同向趋势 K（非高潮）收破小波段极值，顺势捕捉趋势启动段。 |
+| **`TR_BREAKOUT`** | 成熟区间突破（Trading Range Breakout） | SWING | 区间突破 | 严格基于前一根 K 线的区间快照 `prev_tr`（零前视），强趋势 K 收破成熟 TR 边界 ≥ `tr_bo_min_close_beyond_atr`×ATR 时顺势突破。 |
 
 ### `pa_v2` 四大 Setup 与 `pa_v1_mvp` 三大场景
 
@@ -153,6 +155,7 @@
 | **`MAX_CONSECUTIVE_LOSSES`** | 2. 日熔断 | 连续亏损笔数达到 `max_consecutive_losses`。 |
 | **`INVALID_SL_DISTANCE`** | 3. 止损检查 | 入场价或止损距离 ≤ 0。 |
 | **`SL_TOO_TIGHT`** | 3. 止损过窄 | 止损百分比 `stop_dist / entry_price < min_stop_loss_pct`（防噪音扫损与高费损）。 |
+| **`SL_TOO_WIDE`** | L5 止损过宽 | `pa_v2.1` L5 计划器拒绝码：止损距离超过 `max_sl_atr × ATR`（当 `max_sl_atr > 0` 时启用）。 |
 | **`FEE_TO_RISK_TOO_HIGH`** | 3b. 费损比 | 预估往返手续费+滑点占 1R 比例超过 `max_fee_to_risk_ratio`。 |
 | **`BLOCKED_BY_HTF_ZONE`** | 4. 盈亏空间 | 前方反向关键位已经在入场价之内（剩余空间 ≤ 0）。 |
 | **`INSUFFICIENT_RR_SPACE`** | 4. 盈亏空间 | 到达最近反向关键位或止盈目标的空间不足 `min_rr_ratio`。 |
@@ -228,9 +231,9 @@
 
 ## 2.3 策略一：`pa_v2.1`（纯单周期 Al Brooks 引擎，主力策略）
 
-- **策略 ID**：`pa_v2.1`（架构：L0 解剖 → L1 上下文 → L2 周期 → L3 数 K → L4 九大 Setup → L5 交易者方程 → L6 持仓顾问）
+- **策略 ID**：`pa_v2.1`（架构：L0 解剖 → L1 上下文 → L2 周期 → L3 数 K → L4 十一大 Setup → L5 交易者方程 → L6 持仓顾问）
 - **配置类**：`PaV21Config`（[src/quant_engine/strategy/pa_v2_1/config.py](../src/quant_engine/strategy/pa_v2_1/config.py)）
-- **推荐执行周期**：单周期独立运行（默认 `BTCUSDT: 15m`、`ETHUSDT: 30m`，无需 HTF 上下文）。
+- **推荐执行周期**：单周期独立运行（默认 `BTCUSDT: 1h`、`ETHUSDT: 30m`，无需 HTF 上下文）。
 
 ### 2.3.1 L0：K 线解剖与信号 K 质量
 
@@ -248,6 +251,8 @@
 | 参数名 | 类型 | 默认值 | 含义与调参影响 |
 | :--- | :--- | :--- | :--- |
 | `ema_period` | int | `20` | 核心均线周期，Al Brooks 体系标准为 EMA20。 |
+| `slow_ema_period` | int | `0` | 可选同周期慢均线周期（`0` = 关闭；`>0` 时在单周期上构建慢 EMA 用于趋势过滤，零前视）。 |
+| `slow_ema_filter_mode` | str | `"off"` | 慢均线过滤模式：`off`（关闭）、`all`（全部 Setup 需顺慢均线）、`trend_only`（仅顺势 Setup 过滤）。 |
 | `atr_period` | int | `14` | 波动率 ATR 计算周期，用于止损缓冲、追踪缓冲及 K 线大小归一化。 |
 | `ema_slope_lookback` | int | `10` | 计算 EMA 斜率所回看的 K 线根数。 |
 | `minor_swing_lr` | int | `2` | 小波段极值（Minor Swing）的左右确认 K 线数（各 2 根），用于结构追踪止损和微结构识别。 |
@@ -267,48 +272,75 @@
 | `barbwire_doji_count` | int | `3` | 窗口内达到该数量的十字星且高重叠时，触发铁丝网禁入区。 |
 | `barbwire_overlap_min` | Decimal | `0.62` | 判定铁丝网所需的最低 K 线重叠度。 |
 
-### 2.3.4 L4：九大 Setup 开关与入场节流
+### 2.3.4 L4：十一大 Setup 开关与阈值参数
 
 | 参数名 | 类型 | 默认值 | 含义与调参影响 |
 | :--- | :--- | :--- | :--- |
 | `enable_h2_l2_ema` | bool | `true` | 是否启用 **H2/L2 均线二次回调**（核心顺势波段形态）。 |
 | `enable_h1_l1_tight` | bool | `true` | 是否启用 **H1/L1 窄通道首次浅回调**（高胜率剥头皮形态）。 |
 | `enable_first_ema_gap` | bool | `true` | 是否启用 **首次均线缺口回踩**（强单边后首踩 EMA20）。 |
-| `enable_breakout_pullback` | bool | `true` | 是否启用 **突破回踩**（预设档中通常关闭以减少假突破追高）。 |
+| `enable_breakout_pullback` | bool | `true` | 是否启用 **突破回踩**。 |
 | `enable_failed_breakout` | bool | `true` | 是否启用 **假突破反做**（区间/波段假破收回）。 |
-| `enable_tr_fade` | bool | `false` | 是否启用 **交易区间高抛低吸**（默认关闭，激进档开启）。 |
+| `enable_tr_fade` | bool | `false` | 是否启用 **交易区间高抛低吸**（默认关闭，BTC 1h 快照与激进档开启）。 |
 | `enable_wedge_reversal` | bool | `true` | 是否启用 **楔形三推反转**（末端逆势波段形态）。 |
-| `enable_double_top_bottom` | bool | `true` | 是否启用 **双顶/双底反转**（激进档与部分快照开启）。 |
+| `enable_double_top_bottom` | bool | `true` | 是否启用 **双顶/双底反转**。 |
 | `enable_mtr` | bool | `true` | 是否启用 **主要趋势反转（MTR）**。 |
+| `enable_bo_follow_through` | bool | `false` | 是否启用 **突破跟进（`BO_FOLLOW_THROUGH`）**（默认关闭，零回归）。 |
+| `enable_tr_breakout` | bool | `false` | 是否启用 **成熟区间突破（`TR_BREAKOUT`）**（默认关闭，BTC 1h 快照开启）。 |
 | `min_bars_between_signals` | int | `2` | 两次发出信号之间的最小冷却 K 线数，防止连续信号扎堆。 |
 | `entry_ttl_bars` | int | `3` | 突破单/限价单入场挂单的最大存活 K 线数，超时未触发则撤单。 |
+| `h2_near_ema_atr` | Decimal | `0.85` | `H2_L2_EMA` 判定“回踩接近 EMA20”的最大 ATR 距离容差。 |
+| `h1_max_bars_since_bo` | int | `8` | `H1_L1_TIGHT` 允许在突破后最多多少根 K 线内触发。 |
+| `bo_pb_min_break_atr` | Decimal | `0.20` | `BREAKOUT_PULLBACK` 要求突破大波段极值的最小实体净超出幅度（ATR 倍数）。 |
+| `fbo_min_range_atr` | Decimal | `0.35` | `FAILED_BREAKOUT` 反转信号 K 的最小振幅门槛（ATR 倍数）。 |
+| `tr_discipline_mode` | str | `"strict"` | 交易区间位置纪律：`strict`（始终仅允许在区间外 1/3 入场）或 `relaxed`（处于活跃趋势周期且顺 AI 时不受残留 `tr.active` 拦截）。 |
+| `tr_bo_min_bars_in_range` | int | `12` | `TR_BREAKOUT` 要求前一根快照区间 `prev_tr` 至少持续的 K 线根数。 |
+| `tr_bo_min_close_beyond_atr` | Decimal | `0.20` | `TR_BREAKOUT` 要求收盘突破 `prev_tr` 上/下沿的最小净距离（ATR 倍数）。 |
 
-### 2.3.5 L5：交易者方程与止损/目标规划
+### 2.3.5 L5：交易者方程、止损几何、对向封顶与入场/出场模式
 
 | 参数名 | 类型 | 默认值 | 含义与调参影响 |
 | :--- | :--- | :--- | :--- |
-| `sl_buffer_atr` | Decimal | `0.25` | 初始结构止损在信号 K / 结构极值之外额外加放的 ATR 缓冲倍数。调大可防插针扫损，但会拉宽 1R、降低盈亏比或仓位。 |
+| `sl_buffer_atr` | Decimal | `0.25` | 初始结构止损在信号 K / 结构极值之外额外加放的 ATR 缓冲倍数。 |
+| `min_sl_atr` | Decimal | `0` | 最小止损距离下限（ATR 倍数，`0` = 关闭）。调大（如 `3.20`）可在高噪音合约品种中防扫损并大幅降低费损占比。 |
+| `max_sl_atr` | Decimal | `0` | 最大止损距离上限（ATR 倍数，`0` = 关闭）。超过则直接以 `SL_TOO_WIDE` 拒单。 |
+| `opposing_cap_mode` | str | `"nearest"` | 前方反向关键位封顶策略：`nearest`（最近位封顶，旧默认）、`skip_with_trend`（顺势趋势态忽略触碰次数不足 `opposing_min_touches` 的摆动）、`off`（不做对向封顶）。 |
+| `opposing_min_touches` | int | `1` | `opposing_cap_mode=skip_with_trend` 下，顺势方向仅承认触碰次数 ≥ 该值的关键位。 |
+| `use_measured_move_target` | bool | `false` | 突破类 Setup 是否使用突破腿/区间高度的测量目标（Measured Move）作为 `target_hint`。 |
+| `entry_order_mode` | str | `"stop"` | 非限价 Setup 的入场执行方式：`stop`（信号 K 极值外 1 tick 挂 `STOP_MARKET`）、`market_close`（信号 K 收盘市价入场）、`limit_pullback`（信号 K 回撤位挂 Maker `LIMIT`）。 |
+| `limit_entry_retrace` | Decimal | `0.38` | `entry_order_mode=limit_pullback` 时的信号 K 回撤比例（0.05~0.85）。 |
+| `swing_exit_mode` | str | `"partial_trail"` | 波段 Setup 出场模式：`partial_trail`（分批限价止盈+余仓追踪）或 `fixed_tp`（全仓固定 Maker 限价止盈）。 |
 | `scalp_target_r` | Decimal | `1.50` | 剥头皮（`SCALP`）风格的默认全仓限价止盈倍数（R）。 |
 | `swing_target_r` | Decimal | `2.20` | 波段（`SWING`）风格的默认参考目标倍数（R）。 |
-| `partial_close_pct` | Decimal | `0.50` | 波段模式触及分批止盈位时，先限价平掉的仓位比例（如 `0.50` = 平一半，余仓追踪）。 |
-| `min_ev_r` | Decimal | `0.02` | 交易者方程净期望 `EV_R` 的最低放行门槛。调高会过滤掉费损偏高或空间偏小的边缘信号。 |
+| `partial_close_pct` | Decimal | `0.50` | 波段 `partial_trail` 模式触及分批止盈位时，先限价平掉的仓位比例。 |
+| `partial_r_min` | Decimal | `1.20` | 分批止盈位的最小 R 下限。 |
+| `partial_r_frac` | Decimal | `0.65` | 分批止盈位相对总目标 `reward_r` 的比例系数。 |
+| `min_ev_r` | Decimal | `0.02` | 交易者方程净期望 `EV_R` 的最低放行门槛。 |
 | `wr_tight_trend` | Decimal | `0.58` | 先验胜率：`H1_L1_TIGHT`、`FIRST_EMA_GAP`、以及窄通道下的 `H2_L2_EMA`。 |
 | `wr_broad_pullback` | Decimal | `0.52` | 先验胜率：宽通道下的 `H2_L2_EMA`。 |
 | `wr_breakout_pb` | Decimal | `0.55` | 先验胜率：`BREAKOUT_PULLBACK`。 |
 | `wr_tr_fade` | Decimal | `0.56` | 先验胜率：`TR_FADE`。 |
 | `wr_failed_bo` | Decimal | `0.58` | 先验胜率：`FAILED_BREAKOUT`。 |
-| `wr_reversal_2nd` | Decimal | `0.42` | 先验胜率：逆势反转类（`MTR`、`WEDGE_REVERSAL`、`DOUBLE_TOP_BOTTOM`），需更高盈亏比才能通过方程。 |
+| `wr_reversal_2nd` | Decimal | `0.42` | 先验胜率：逆势反转类（`MTR`、`WEDGE_REVERSAL`、`DOUBLE_TOP_BOTTOM`）。 |
+| `wr_bo_follow` | Decimal | `0.50` | 先验胜率：`BO_FOLLOW_THROUGH`。 |
+| `wr_tr_breakout` | Decimal | `0.48` | 先验胜率：`TR_BREAKOUT`。 |
 
 ### 2.3.6 L6：PA 驱动持仓顾问（PositionAdvisor）
 
 | 参数名 | 类型 | 默认值 | 含义与调参影响 |
 | :--- | :--- | :--- | :--- |
-| `be_trigger_r` | Decimal | `1.20` | 浮盈（MFE）达到该 R 值且出现顺势 K 线时，将止损移至保本含费位。调低锁盈更快但易被回撤扫保本。 |
+| `be_trigger_r` | Decimal | `1.20` | 浮盈（MFE）达到该 R 值且出现顺势 K 线时，将止损移至保本含费位（设为 `9.90` 等大值可禁用过早保本）。 |
 | `be_fee_buffer_r` | Decimal | `0.08` | 移至保本位时，在入场价有利方向多加的 R 缓冲，用于覆盖双边手续费与滑点。 |
-| `trail_buffer_atr` | Decimal | `0.15` | 余仓按新小波段极值（Minor Swing）追踪止损时，在波段极值外预留的 ATR 缓冲。 |
-| `time_stop_bars` | int | `24` | 时间止损阈值：持仓达到该 K 线数且最大浮盈仍 `< 0.5R` 时，主动平仓释放资金。 |
+| `trail_mode` | str | `"minor_swing"` | 追踪止损算法：`minor_swing`（入场后新小波段极值）、`atr`（基于持仓后已收盘极值的吊灯 ATR 追踪）、`ema`（沿 EMA20 追踪）。 |
+| `trail_buffer_atr` | Decimal | `0.15` | `minor_swing` / `ema` 追踪模式下预留的 ATR 缓冲倍数。 |
+| `trail_atr_mult` | Decimal | `2.50` | `trail_mode=atr` 吊灯追踪模式下的 ATR 距离倍数。 |
+| `time_stop_bars` | int | `24` | 时间止损阈值：持仓达到该 K 线数且最大浮盈仍 `< time_stop_min_mfe_r` 时，主动平仓。 |
+| `time_stop_min_mfe_r` | Decimal | `0.5` | 触发时间止损的最大浮盈门槛（R）。 |
 | `enable_weak_ft_tighten` | bool | `false` | 衰竭弱跟进收紧开关：入场后 1~2 根 K 线内，若单笔风险 `> 1.8×ATR` 且出现强反向跟进 K，则主动收紧止损。 |
-| `enable_strong_reversal_exit` | bool | `true` | 强反转提前离场开关：持仓 ≥2 根 K 后，若 Always-In 方向确认反向翻转，或连续 2 根强反向趋势 K 收破信号极值，则主动离场。 |
+| `enable_strong_reversal_exit` | bool | `true` | 强反转提前离场总开关。 |
+| `enable_ai_flip_exit` | bool | `true` | Always-In 反向翻转离场子开关（仅在 `enable_strong_reversal_exit=true` 时生效）。 |
+| `reversal_exit_adverse_bars` | int | `2` | 触发强反向趋势 K 提前离场所需的连续不利趋势 K 根数。 |
+| `reversal_exit_max_bars_held` | int | `8` | 强反向趋势 K 提前离场仅在持仓 ≤ 该根 K 线内生效。 |
 
 ### 2.3.7 三档预设参数对比
 

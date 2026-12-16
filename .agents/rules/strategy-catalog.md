@@ -51,27 +51,29 @@ description: Quant Engine 全部已实现策略引擎（pa_v1_mvp / pa_v2 / pa_v
 
 - **核心设计理念**：严格遵循 Al Brooks 原典，**强制纯单周期锁定**（`ctx_tf=None`，零 HTF K 线与零 HTF 阻力磁铁，避免跨周期噪音与过拟合）。同一根 K 线经由 **L0 → L6 七层流水线** 幂等分析：
   - **L0 `BarAnatomy`**（`anatomy.py`）：单次遍历提取不可变 `BarFeatures`（CLV、实体/影线比、ATR 比、前 K 重叠度、趋势 K / 十字星 / 内包 `ii` / `ioi` / 高潮 K / EMA 缺口 K）。
-  - **L1 `ChartContext`**（`context.py` + `levels.py`）：维护单周期 EMA20（含斜率与连续缺口计数）、ATR14、无前视 Minor（lr=2）/ Major（lr=5）摆动点、交易区间 `TradingRangeState`（上/下 1/3 分位）、趋势线破坏与通道线过冲状态；`SingleTfOpposingLevelProvider` 为风控提供纯单周期对向摆动/区间边界。
+  - **L1 `ChartContext`**（`context.py` + `levels.py`）：维护单周期 EMA20（含斜率与连续缺口计数）、可选同周期慢均线（`slow_ema_period`）、ATR14、无前视 Minor（lr=2）/ Major（lr=5）摆动点、交易区间 `TradingRangeState`（及防前视前一根快照 `prev_tr`）、趋势线破坏与通道线过冲状态；`SingleTfOpposingLevelProvider` 为风控提供纯单周期对向摆动/区间边界，并支持 `opposing_cap_mode`（`nearest` / `skip_with_trend` / `off`）。
   - **L2 `MarketCycleEngine`**（`cycle.py`）：维护 `AlwaysInDirection`（`AIL` / `AIS` / `NEUTRAL`）与 **5 态 `BrooksCycle`**（`BREAKOUT` / `TIGHT_CHANNEL` / `BROAD_CHANNEL` / `TRADING_RANGE` / `BARBWIRE`），其中 `BARBWIRE` 为硬禁交易状态，且对 TR 误清 Always-In 做结构保护。
   - **L3 `BarCounter`**（`bar_count.py`）：严格追踪 H1/H2/H3 与 L1/L2/L3 回调计数（含 `h2_setup_armed` / `l2_setup_armed` 预挂单状态）及三推楔形计数（`bull_push_count` / `bear_push_count`）。
-  - **L4 9 个可插拔 Brooks Setup 检测器**（`setups/`）：按优先级竞争选优，统一受 `passes_brooks_discipline()` 约束（过滤高潮/过小/铁丝网/顺势纪律）。
-  - **L5 `TradersEquationPlanner`**（`traders_equation.py`）：按 `(Setup × Cycle)` 匹配先验胜率 $P$，扣除双边手续费与滑点后校验净交易者方程 $P \cdot \text{Reward}_{\text{net}} - (1-P) \cdot \text{Risk}_{\text{net}} \ge \text{min\_ev\_r}$，区分 `SCALP`（快打目标）与 `SWING`（分批止盈 + 结构跟踪）构建 `TradePlan` 与中文 `PlanRationale`。
-  - **L6 `PaV21PositionAdvisor`**（`advisor.py`）：实现 `PositionAdvisor` 端口，每根执行 K 线收盘向 OMS 提供主动管理建议——Always-In 反向翻转离场、入场早期连续 2 根强反向趋势 K 破信号极值离场、达 `time_stop_bars` 且 `MFE < 0.5R` 时间止损、可选弱延续收紧止损（默认关闭），以及基于 Minor Swing 的结构跟踪与保本移损。
+  - **L4 11 个可插拔 Brooks Setup 检测器**（`setups/`）：按优先级竞争选优，统一受 `passes_brooks_discipline()` 约束（支持 `tr_discipline_mode` 与可选同周期慢 EMA 过滤）。
+  - **L5 `TradersEquationPlanner`**（`traders_equation.py`）：按 `(Setup × Cycle)` 匹配先验胜率 $P$，支持止损 ATR 下/上限（`min_sl_atr` / `max_sl_atr`）、入场方式（`entry_order_mode`: `stop` / `market_close` / `limit_pullback`）、对向封顶策略（`opposing_cap_mode`）与波段出场模式（`swing_exit_mode`: `partial_trail` / `fixed_tp`），扣除双边手续费与滑点后校验净交易者方程 $P \cdot \text{Reward}_{\text{net}} - (1-P) \cdot \text{Risk}_{\text{net}} \ge \text{min\_ev\_r}$ 并构建 `TradePlan` 与中文 `PlanRationale`。
+  - **L6 `PaV21PositionAdvisor`**（`advisor.py`）：实现 `PositionAdvisor` 端口，每根执行 K 线收盘向 OMS 提供主动管理建议——独立可配的 Always-In 翻转离场（`enable_ai_flip_exit`）与连续强反向 K 离场（`reversal_exit_adverse_bars` / `reversal_exit_max_bars_held`）、可配 MFE 门槛的时间止损（`time_stop_bars` / `time_stop_min_mfe_r`）、可选弱延续收紧止损，以及支持 `minor_swing` / `atr`（吊灯）/ `ema` 三种追踪止损模式。
 
-- **已实现 9 个 Brooks Setup 详细说明（`src/quant_engine/strategy/pa_v2_1/setups/`）**：
+- **已实现 11 个 Brooks Setup 详细说明（`src/quant_engine/strategy/pa_v2_1/setups/`）**：
 
 | # | Setup 枚举 (`BrooksSetupType`) | 文件与配置开关 | 适用周期 (`BrooksCycle`) | 风格 & 入场方式 | 核心触发逻辑 |
 |---|---|---|---|---|---|
-| 1 | `H2_L2_EMA` | `h2_l2_ema.py` (`enable_h2_l2_ema`, 默认开) | `BROAD_CHANNEL`, `TIGHT_CHANNEL` | `SWING` · `STOP_MARKET` | 顺 Always-In 方向，回踩 EMA20 附近（`0.85 ATR` 内）形成 H2/L2 二次入场（支持信号 K 预挂单 `armed` 或突破确认）。 |
-| 2 | `H1_L1_TIGHT` | `h1_l1_tight.py` (`enable_h1_l1_tight`, 默认开) | `TIGHT_CHANNEL`, `BREAKOUT` | `SCALP` · `STOP_MARKET` | 突破后早期（`<= 8` 根 K 线）强窄通道内，不碰 EMA20 且连续缺口 K `>= 2` 时的首次浅回调 H1/L1 买/卖点，防止末期追高。 |
+| 1 | `H2_L2_EMA` | `h2_l2_ema.py` (`enable_h2_l2_ema`, 默认开) | `BROAD_CHANNEL`, `TIGHT_CHANNEL` | `SWING` · `STOP_MARKET` | 顺 Always-In 方向，回踩 EMA20 附近（`h2_near_ema_atr` 内）形成 H2/L2 二次入场（支持信号 K 预挂单 `armed` 或突破确认）。 |
+| 2 | `H1_L1_TIGHT` | `h1_l1_tight.py` (`enable_h1_l1_tight`, 默认开) | `TIGHT_CHANNEL`, `BREAKOUT` | `SCALP` · `STOP_MARKET` | 突破后早期（`<= h1_max_bars_since_bo` 根 K 线）强窄通道内，不碰 EMA20 且连续缺口 K `>= 2` 时的首次浅回调 H1/L1 买/卖点，防止末期追高。 |
 | 3 | `FIRST_EMA_GAP` | `first_ema_gap.py` (`enable_first_ema_gap`, 默认开) | 顺势缺口后回踩 | `SWING` · `STOP_MARKET` | Brooks 经典“20 缺口 K 线规则”：连续 `>= 20` 根 K 线完全位于 EMA20 一侧后，3 根内首次回踩触及 EMA20 并收盘企稳于顺势侧。 |
-| 4 | `BREAKOUT_PULLBACK` | `breakout_pullback.py` (`enable_breakout_pullback`, 默认开) | `BREAKOUT`, `TIGHT_CHANNEL`, `BROAD_CHANNEL` | `SWING` · `STOP_MARKET` | 强趋势 K 线实体突破 Major Swing（超 `>= 0.20 ATR`）后的**首次**回踩企稳（按摆动点去重，每个摆动仅触发一次，要求强收盘 CLV）。 |
-| 5 | `FAILED_BREAKOUT` | `failed_breakout.py` (`enable_failed_breakout`, 默认开) | `TRADING_RANGE` | `SCALP` · `STOP_MARKET` | 交易区间边界（剔除最近 2 根后的参考高低点）被刺破后 1~2 根内迅速收回区间内，配合强反向信号 K（CLV 极值 + 振幅 `>= 0.35 ATR`）反向回归对边。 |
+| 4 | `BREAKOUT_PULLBACK` | `breakout_pullback.py` (`enable_breakout_pullback`, 默认开) | `BREAKOUT`, `TIGHT_CHANNEL`, `BROAD_CHANNEL` | `SWING` · `STOP_MARKET` | 强趋势 K 线实体突破 Major Swing（超 `>= bo_pb_min_break_atr`）后的**首次**回踩企稳（按摆动点去重，每个摆动仅触发一次，要求强收盘 CLV）。 |
+| 5 | `FAILED_BREAKOUT` | `failed_breakout.py` (`enable_failed_breakout`, 默认开) | `TRADING_RANGE` | `SCALP` · `STOP_MARKET` | 交易区间边界（剔除最近 2 根后的参考高低点）被刺破后 1~2 根内迅速收回区间内，配合强反向信号 K（CLV 极值 + 振幅 `>= fbo_min_range_atr`）反向回归对边。 |
 | 6 | `TR_FADE` | `tr_fade.py` (`enable_tr_fade`, **默认关**) | `TRADING_RANGE` | `SCALP` · `LIMIT` (Maker) | 区间成熟（`>= 4` 根）后价格位于下 1/3 或上 1/3 区域、近 3 根有刺破边缘收回确认且止损空间足够（`sl_pct >= 0.55%`），挂信号 K 中点 Maker 限价单高抛低吸。 |
 | 7 | `WEDGE_REVERSAL` | `wedge_reversal.py` (`enable_wedge_reversal`, 默认开) | `BROAD_CHANNEL`, `TRADING_RANGE` | `SWING` · `STOP_MARKET` | 严禁逆 Breakout/Tight Channel；检测三推楔形（`push_count >= 3`）叠加通道线过冲（`channel_overshoot`）并收出强反向信号 K。 |
 | 8 | `DOUBLE_TOP_BOTTOM` | `double_top_bottom.py` (`enable_double_top_bottom`, 默认开) | `TRADING_RANGE`, `BROAD_CHANNEL` | `SWING` · `STOP_MARKET` | 间隔至少 3 根 K 线二次测试 Minor Low/High 形成双底/双顶（含顺 AIL/AIS 的 Higher-Low 双底与 Lower-High 双顶变体）并现强反转信号 K。 |
 | 9 | `MTR` | `mtr.py` (`enable_mtr`, 默认开) | 非 `BARBWIRE` | `SWING` · `STOP_MARKET` | 主要趋势反转：必须先有趋势线破坏（`trendline_broken`），回测 Major High/Low 失败（容差 `<= 0.20 ATR`）且**仅允许二次入场**（H2/L2 确认）。 |
+| 10 | `BO_FOLLOW_THROUGH` | `bo_follow_through.py` (`enable_bo_follow_through`, **默认关**) | `BREAKOUT` | `SWING` · `STOP_MARKET` | 突破启动期（`bars_since_breakout <= 1`）强同向趋势 K（非高潮）收破确认小波段极值，顺势捕捉趋势启动段（可选测量目标）。 |
+| 11 | `TR_BREAKOUT` | `tr_breakout.py` (`enable_tr_breakout`, **默认关**) | 非 `BARBWIRE` | `SWING` · `STOP_MARKET` | 严格读取上一根 K 线快照 `prev_tr`（零前视）：成熟震荡区间（`>= tr_bo_min_bars_in_range` 根）被强趋势 K 收破边界 `>= tr_bo_min_close_beyond_atr×ATR` 时顺势突破入场。 |
 
-> **当前已落地的实盘/回测激活快照**（见 `src/quant_engine/config.py` `StrategyProfileConfig.active_snapshots` & `strategy_exec_tfs`）：
-> - `pa_v2.1:BTCUSDT`：执行周期 `15m`，开启除 `TR_FADE` 外的 8 个 Setup，开启强反转离场。
+> **当前已落地的实盘/回测激活快照**（见 `config/settings.example.yaml` 与 `src/quant_engine/config.py`）：
+> - `pa_v2.1:BTCUSDT`：执行周期 `1h`，开启 `H2_L2_EMA`、`FIRST_EMA_GAP`、`BREAKOUT_PULLBACK`、`FAILED_BREAKOUT`、`TR_FADE`、`DOUBLE_TOP_BOTTOM`、`TR_BREAKOUT` 7 个 Setup；采用 `entry_order_mode=market_close`、`min_sl_atr=3.20`、`opposing_cap_mode=off`、`swing_exit_mode=fixed_tp`（2.2R/2.0R 固定 Maker 止盈，禁用过早保本与强反转离场）与保守 1.0% 单笔风控。
 > - `pa_v2.1:ETHUSDT`：执行周期 `30m`，开启 `H2_L2_EMA`、`FAILED_BREAKOUT`、`WEDGE_REVERSAL`、`DOUBLE_TOP_BOTTOM`、`MTR` 5 个 Setup。

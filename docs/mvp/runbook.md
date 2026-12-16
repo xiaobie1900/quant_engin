@@ -50,7 +50,7 @@
 - **`strategy`**：3 层参数继承与按策略隔离配置（Global → AssetClassProfile → SymbolOverride → ActiveParamSnapshot）：
   - `default_strategy_id`：默认策略 ID（`pa_v2.1` / `pa_v2` / `pa_v1_mvp`，`settings.example.yaml` 默认 `pa_v2.1`）
   - `exec_tf` / `ctx_tf`：通用执行周期与大周期背景（如 `15m` + `1h`；`pa_v2.1` 为纯单周期引擎，忽略 `ctx_tf`）
-  - `strategy_exec_tfs`：按 `strategy_id:symbol` 作用域固化的默认执行周期映射（如 `pa_v2.1:BTCUSDT: "15m"`、`pa_v2.1:ETHUSDT: "30m"`），未传 `--exec-tf` 时自动生效且不污染其他策略
+  - `strategy_exec_tfs`：按 `strategy_id:symbol` 作用域固化的默认执行周期映射（如 `pa_v2.1:BTCUSDT: "1h"`、`pa_v2.1:ETHUSDT: "30m"`），未传 `--exec-tf` 时自动生效且不污染其他策略
   - `strategy_profiles`：针对 `pa_v2.1` 底层 `PaV21Config` 经 4 折 WFO + 联合组合寻优的三档预设——`conservative`（6 核心 Setup，实体≥`0.60` / CLV≥`0.62` / `sl_buffer=0.15` / `partial=70%` / `be=1.40R` / `time_stop=16`）、`moderate`（6 核心 Setup，实体≥`0.60` / CLV≥`0.58` / `sl_buffer=0.15` / `partial=60%` / `be=1.60R` / `time_stop=20`）、`aggressive`（8 Setup 含 `TR_FADE` 与双顶底，实体≥`0.48` / CLV≥`0.52` / `sl_buffer=0.20` / `swing=2.60R` / `time_stop=28`）
   - `active_snapshots`：按 `strategy_id:symbol` 作用域固化的专属参数快照，包含 `pa_v2.1` 的 9 类 Setup 开关（`enable_h2_l2_ema`、`enable_h1_l1_tight`、`enable_first_ema_gap`、`enable_breakout_pullback`、`enable_failed_breakout`、`enable_tr_fade`、`enable_wedge_reversal`、`enable_double_top_bottom`、`enable_mtr`）、信号 K 与方程参数（`signal_bar_clv_min`、`sl_buffer_atr`、`scalp_target_r`、`swing_target_r`、`partial_close_pct`）及 L6 持仓顾问参数（`be_trigger_r`、`trail_buffer_atr`、`time_stop_bars`、`enable_strong_reversal_exit`、`enable_weak_ft_tighten`）
 - **`symbols`**：配置交易对的 `symbol`、`tick_size`、`step_size`、`min_notional`、`correlation_group`、`asset_class`。
@@ -147,6 +147,41 @@
 
 # 固化配置后解锁后 30% 盲测区 + 全年 4 折 WFO，生成 branch.db 与元数据
 .\.venv\Scripts\python.exe scripts/auto_optimize_pa_v2_1.py --phase holdout
+```
+
+## 2.6 PA_V2.1 信号漏斗诊断与 BTC 专项多阶段防过拟合寻优
+
+- **信号漏斗与错失行情离线诊断**（`scripts/diagnose_pa_v2_1.py`，仅用于离线分析，不作为策略输入）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts/diagnose_pa_v2_1.py --symbol BTCUSDT --exec-tf 15m 30m 1h --slice dev --output data/compare/diag/baseline_dev_diag.json
+```
+
+| 参数 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `--symbol` | `str` | `BTCUSDT` | 目标诊断品种 |
+| `--exec-tf` | `str[]` | `15m` | 要诊断的一个或多个单周期 |
+| `--slice` | `str` | `dev` | `dev`（仅前 75% 开发集）或 `full`（全量） |
+| `--params-json` / `--risk-json` | `str` | 空 | 可选 JSON 覆盖策略/风控参数 |
+| `--output` | `str` | `data/compare/diag/baseline_diag.json` | 诊断报告 JSON 输出路径 |
+
+- **BTC 专项多阶段寻优与封存 Holdout 验收**（`scripts/optimize_pa_v2_1_btc.py`，前 75% 5 折 Dev-WFO 与后 25% 封存盲测硬隔离，含保守同 K 线撮合与 0.01%/8h 资金费率，Holdout 最多允许评估 2 次）：
+
+```powershell
+# 1. 多周期 x 11 Setup x 特性消融（仅 75% Dev）
+.\.venv\Scripts\python.exe scripts/optimize_pa_v2_1_btc.py --phase ablation --jobs 12
+
+# 2. 分阶段 Optuna TPE 寻优（B1 入场 -> B2 止损出场 -> B3 联合微调）
+.\.venv\Scripts\python.exe scripts/optimize_pa_v2_1_btc.py --phase opt --tfs 30m 1h --n-trials 320 --jobs 12
+
+# 3. 参数高原（±10%/±20%）、费率压测、2000 次 MC 与分季度稳健性筛选
+.\.venv\Scripts\python.exe scripts/optimize_pa_v2_1_btc.py --phase robust --jobs 12
+
+# 4. MC95 ≤ 25% 权益回撤约束下的风险仓位标定
+.\.venv\Scripts\python.exe scripts/optimize_pa_v2_1_btc.py --phase risk --jobs 12
+
+# 5. 封存 25% Holdout 一次性验收（受 holdout_audit.jsonl 最多 2 次硬锁约束）
+.\.venv\Scripts\python.exe scripts/optimize_pa_v2_1_btc.py --phase holdout
 ```
 
 ---
