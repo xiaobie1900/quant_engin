@@ -33,7 +33,7 @@ class BreakoutPullbackDetector:
 
         bar = ev.feat.bar
         recent_feats = list(ev.ctx.features)[-9:-1]
-        min_bo_clear = atr * Decimal("0.20")
+        min_bo_clear = atr * ev.cfg.bo_pb_min_break_atr
 
         # Bull breakout pullback: strong breakout bar cleared major high >= 0.20 ATR, first retest holds
         if ev.cycle_state.always_in is AlwaysInDirection.AIL and ev.ctx.major_highs:

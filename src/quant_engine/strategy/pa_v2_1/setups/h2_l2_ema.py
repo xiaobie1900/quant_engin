@@ -26,7 +26,7 @@ class H2L2EmaDetector:
 
         bar = ev.feat.bar
         recent = list(ev.ctx.bars)[-3:]
-        near_ema_dist = atr * Decimal("0.85")
+        near_ema_dist = atr * ev.cfg.h2_near_ema_atr
 
         h2_ready = ev.bar_count.h2_setup_armed or (ev.bar_count.h_count == 2 and ev.bar_count.h_triggered_now)
         if ev.cycle_state.always_in is AlwaysInDirection.AIL and h2_ready:

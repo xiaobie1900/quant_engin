@@ -79,6 +79,7 @@ class ChartContext:
         self.cfg = cfg
         self.anatomy = BarAnatomy(cfg)
         self.ema20 = RollingEMA(cfg.ema_period)
+        self.slow_ema: RollingEMA | None = RollingEMA(cfg.slow_ema_period) if cfg.slow_ema_period > 0 else None
         self.atr14 = RollingATR(cfg.atr_period)
 
         self.bars: deque[Bar] = deque(maxlen=200)
@@ -113,8 +114,9 @@ class ChartContext:
         self.bull_channel_overshoot: bool = False
         self.bear_channel_overshoot: bool = False
 
-        # Trading range & S/R levels
+        # Trading range & S/R levels (prev_tr snapshots prior bar's TR strictly before current bar arrives)
         self.tr: TradingRangeState = TradingRangeState()
+        self.prev_tr: TradingRangeState = TradingRangeState()
         self.key_levels: list[KeyLevel] = []
         self._tr_bars_counter: int = 0
 
@@ -125,6 +127,10 @@ class ChartContext:
     @property
     def ema_value(self) -> Decimal | None:
         return self.ema20.value
+
+    @property
+    def slow_ema_value(self) -> Decimal | None:
+        return self.slow_ema.value if self.slow_ema is not None else None
 
     @property
     def atr_value(self) -> Decimal | None:
@@ -149,6 +155,8 @@ class ChartContext:
 
     def on_bar(self, bar: Bar) -> BarFeatures:
         """Advance L0 + L1 state by one closed execution-TF bar."""
+        # Snapshot previous bar's TR state before current bar enters (strictly anti-lookahead for TR_BREAKOUT)
+        self.prev_tr = self.tr
         self.new_minor_high = None
         self.new_minor_low = None
         self.new_major_high = None
@@ -156,6 +164,8 @@ class ChartContext:
 
         atr = self.atr14.update(bar)
         ema = self.ema20.update(bar.close)
+        if self.slow_ema is not None:
+            self.slow_ema.update(bar.close)
         if ema is not None:
             self._ema_history.append(ema)
 

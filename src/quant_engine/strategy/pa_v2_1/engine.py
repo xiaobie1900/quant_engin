@@ -59,7 +59,11 @@ class PaV21Engine:
         self.ctx = ChartContext(symbol, self.cfg)
         self.cycle_engine = MarketCycleEngine(self.cfg)
         self.bar_counter = BarCounter()
-        self._opposing_provider = SingleTfOpposingLevelProvider(self.ctx)
+        self._opposing_provider = SingleTfOpposingLevelProvider(
+            self.ctx,
+            cfg=self.cfg,
+            cycle_getter=lambda: self._last_cycle_state,
+        )
 
         # L4: 9 pluggable Brooks setup detectors
         self._detectors: list[BrooksSetupDetector] = []

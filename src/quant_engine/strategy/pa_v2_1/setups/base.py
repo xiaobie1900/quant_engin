@@ -17,7 +17,7 @@ ONE = Decimal("1")
 
 
 class BrooksSetupType(StrEnum):
-    """All 9 pluggable, individually toggleable Al Brooks single-TF setups."""
+    """All 11 pluggable, individually toggleable Al Brooks single-TF setups."""
 
     H2_L2_EMA = "H2_L2_EMA"
     H1_L1_TIGHT = "H1_L1_TIGHT"
@@ -28,6 +28,8 @@ class BrooksSetupType(StrEnum):
     WEDGE_REVERSAL = "WEDGE_REVERSAL"
     DOUBLE_TOP_BOTTOM = "DOUBLE_TOP_BOTTOM"
     MTR = "MTR"
+    BO_FOLLOW_THROUGH = "BO_FOLLOW_THROUGH"
+    TR_BREAKOUT = "TR_BREAKOUT"
 
 
 class TradeStyle(StrEnum):
@@ -105,15 +107,25 @@ def passes_brooks_discipline(
         return False
 
     # 3. Trading range location discipline: never buy high, never sell low, never trade middle third
+    #    In "relaxed" mode, with-trend setups during active trend cycles are not blocked by lingering tr.active
     tr = ev.ctx.tr
     if tr.active and tr.height > ZERO:
-        close = ev.feat.bar.close
-        if side is Side.LONG and close >= tr.lower_third:
-            # Allow only if price is in the lower third (not middle, not upper third)
-            return False
-        if side is Side.SHORT and close <= tr.upper_third:
-            # Allow only if price is in the upper third (not middle, not lower third)
-            return False
+        aligned_trend = (
+            ev.cfg.tr_discipline_mode == "relaxed"
+            and ev.cycle_state.cycle in (BrooksCycle.BREAKOUT, BrooksCycle.TIGHT_CHANNEL, BrooksCycle.BROAD_CHANNEL)
+            and (
+                (side is Side.LONG and ev.cycle_state.always_in is AlwaysInDirection.AIL)
+                or (side is Side.SHORT and ev.cycle_state.always_in is AlwaysInDirection.AIS)
+            )
+        )
+        if not aligned_trend:
+            close = ev.feat.bar.close
+            if side is Side.LONG and close >= tr.lower_third:
+                # Allow only if price is in the lower third (not middle, not upper third)
+                return False
+            if side is Side.SHORT and close <= tr.upper_third:
+                # Allow only if price is in the upper third (not middle, not lower third)
+                return False
 
     # 4. Never fade a strong Breakout / Tight Channel on first attempt
     if not allow_counter_trend_mtr and ev.cycle_state.cycle in (BrooksCycle.BREAKOUT, BrooksCycle.TIGHT_CHANNEL):
@@ -121,5 +133,15 @@ def passes_brooks_discipline(
             return False
         if side is Side.SHORT and ev.cycle_state.always_in is AlwaysInDirection.AIL:
             return False
+
+    # 5. Optional same-TF slow EMA trend alignment filter (default off; strictly causal single-TF)
+    slow_ema = ev.ctx.slow_ema_value
+    if slow_ema is not None and ev.cfg.slow_ema_filter_mode in ("all", "trend_only"):
+        apply_filter = ev.cfg.slow_ema_filter_mode == "all" or not allow_counter_trend_mtr
+        if apply_filter:
+            if side is Side.LONG and ev.feat.bar.close < slow_ema:
+                return False
+            if side is Side.SHORT and ev.feat.bar.close > slow_ema:
+                return False
 
     return True

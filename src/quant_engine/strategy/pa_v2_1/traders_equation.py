@@ -67,6 +67,10 @@ class TradersEquationPlanner:
             return self._cfg.wr_failed_bo
         if setup_type is BrooksSetupType.TR_FADE:
             return self._cfg.wr_tr_fade
+        if setup_type is BrooksSetupType.BO_FOLLOW_THROUGH:
+            return self._cfg.wr_bo_follow
+        if setup_type is BrooksSetupType.TR_BREAKOUT:
+            return self._cfg.wr_tr_breakout
         # Reversals (MTR, Wedge, Double Top/Bottom): lower prior win rate (~40-42%), require >= 2R swing reward
         return self._cfg.wr_reversal_2nd
 
@@ -89,12 +93,27 @@ class TradersEquationPlanner:
             self.rejected_reasons["NO_ATR"] += 1
             return None
 
-        # 1. Entry price & order type
+        # 1. Entry price & order type (supports stop / market_close / limit_pullback via config)
         if candidate.entry_order_type is OrderType.LIMIT and candidate.entry_price_hint is not None:
             entry_price = round_price_tick(candidate.entry_price_hint, tick)
             order_type = OrderType.LIMIT
             entry_code = "BROOKS_LIMIT_ENTRY"
             entry_summary = f"在{entry_price}挂Maker限价单入场"
+        elif self._cfg.entry_order_mode == "market_close":
+            entry_price = round_price_tick(bar.close, tick)
+            order_type = OrderType.MARKET
+            entry_code = "BROOKS_MARKET_CLOSE"
+            entry_summary = f"信号K收盘({entry_price})市价立即入场"
+        elif self._cfg.entry_order_mode == "limit_pullback":
+            retrace = max(Decimal("0.05"), min(Decimal("0.85"), self._cfg.limit_entry_retrace))
+            if side is Side.LONG:
+                raw_limit = bar.close - (bar.close - bar.low) * retrace
+            else:
+                raw_limit = bar.close + (bar.high - bar.close) * retrace
+            entry_price = round_price_tick(raw_limit, tick)
+            order_type = OrderType.LIMIT
+            entry_code = "BROOKS_LIMIT_PULLBACK"
+            entry_summary = f"在信号K回撤{int(retrace * 100)}%位({entry_price})挂Maker限价单入场"
         else:
             raw_entry = (bar.high + tick) if side is Side.LONG else (bar.low - tick)
             entry_price = round_price_tick(raw_entry, tick)
@@ -104,17 +123,23 @@ class TradersEquationPlanner:
 
         cancel_px = round_price_tick(bar.low if side is Side.LONG else bar.high, tick)
 
-        # 2. Structural stop loss + ATR buffer
+        # 2. Structural stop loss + ATR buffer + optional ATR floor/ceiling geometry
         sl_buf = atr * self._cfg.sl_buffer_atr
         if side is Side.LONG:
             raw_sl = min(bar.low, candidate.sl_anchor) - sl_buf
             sl_price = round_price_tick(raw_sl, tick)
+            if self._cfg.min_sl_atr > ZERO:
+                sl_floor = round_price_tick(entry_price - atr * self._cfg.min_sl_atr, tick)
+                sl_price = min(sl_price, sl_floor)
             if sl_price >= entry_price:
                 self.rejected_reasons["INVALID_SL"] += 1
                 return None
         else:
             raw_sl = max(bar.high, candidate.sl_anchor) + sl_buf
             sl_price = round_price_tick(raw_sl, tick)
+            if self._cfg.min_sl_atr > ZERO:
+                sl_ceil = round_price_tick(entry_price + atr * self._cfg.min_sl_atr, tick)
+                sl_price = max(sl_price, sl_ceil)
             if sl_price <= entry_price:
                 self.rejected_reasons["INVALID_SL"] += 1
                 return None
@@ -122,6 +147,9 @@ class TradersEquationPlanner:
         stop_dist = abs(entry_price - sl_price)
         if stop_dist <= ZERO:
             self.rejected_reasons["INVALID_SL"] += 1
+            return None
+        if self._cfg.max_sl_atr > ZERO and stop_dist > (atr * self._cfg.max_sl_atr):
+            self.rejected_reasons["SL_TOO_WIDE"] += 1
             return None
 
         # 3. Single-TF Target (strictly from execution-TF TR edge / major swing / measured move)
@@ -133,14 +161,15 @@ class TradersEquationPlanner:
         )
         tp_candidate = candidate.target_hint if candidate.target_hint is not None else default_tp
 
-        # Respect single-TF opposing level if it sits before target_hint (leave 1 tick front-run)
-        opposing = opposing_provider.nearest_opposing_level(side, entry_price)
-        if opposing is not None:
-            front = (opposing.low - tick) if side is Side.LONG else (opposing.high + tick)
-            if side is Side.LONG and front > entry_price:
-                tp_candidate = min(tp_candidate, front)
-            elif side is Side.SHORT and front < entry_price:
-                tp_candidate = max(tp_candidate, front)
+        # Respect single-TF opposing level according to opposing_cap_mode
+        if self._cfg.opposing_cap_mode != "off":
+            opposing = opposing_provider.nearest_opposing_level(side, entry_price)
+            if opposing is not None:
+                front = (opposing.low - tick) if side is Side.LONG else (opposing.high + tick)
+                if side is Side.LONG and front > entry_price:
+                    tp_candidate = min(tp_candidate, front)
+                elif side is Side.SHORT and front < entry_price:
+                    tp_candidate = max(tp_candidate, front)
 
         tp_price = round_price_tick(tp_candidate, tick)
         if (side is Side.LONG and tp_price <= entry_price) or (side is Side.SHORT and tp_price >= entry_price):
@@ -157,10 +186,13 @@ class TradersEquationPlanner:
             if order_type is OrderType.LIMIT
             else (fee_profile.taker_fee_rate + slip_rate)
         )
-        # Scalp uses full limit TP (maker); Swing blends maker partial + taker trailing average
+        # Fixed limit TP uses maker exit; partial+trail blends maker partial + taker trailing average
+        use_fixed_tp = (
+            candidate.trade_style is TradeStyle.SCALP or self._cfg.swing_exit_mode == "fixed_tp"
+        )
         exit_cost = (
             fee_profile.maker_fee_rate
-            if candidate.trade_style is TradeStyle.SCALP
+            if use_fixed_tp
             else (fee_profile.maker_fee_rate + fee_profile.taker_fee_rate + slip_rate) / Decimal("2")
         )
         sl_pct = stop_dist / entry_price
@@ -171,21 +203,24 @@ class TradersEquationPlanner:
             self.rejected_reasons[f"NEG_EV_{candidate.setup_type.value}"] += 1
             return None
 
-        # 5. Exit policy (Scalp = full FIXED_LIMIT_TP; Swing = PARTIAL_THEN_TRAIL + minor swing trail)
-        if candidate.trade_style is TradeStyle.SCALP:
+        # 5. Exit policy (Scalp or swing_exit_mode=fixed_tp -> FIXED_LIMIT_TP; else PARTIAL_THEN_TRAIL)
+        if use_fixed_tp:
             exit_policy = ExitPolicySpec(
                 exit_mode=ExitMode.FIXED_LIMIT_TP,
                 take_profit_price=tp_price,
+                be_trigger_r=self._cfg.be_trigger_r,
+                be_fee_buffer_r=self._cfg.be_fee_buffer_r,
                 time_stop_bars=self._cfg.time_stop_bars,
                 enable_premise_invalidation=False,
             )
+            mode_name = "剥头皮" if candidate.trade_style is TradeStyle.SCALP else "波段固定止盈"
             tp_rationale = DecisionRationale(
-                code="SCALP_FIXED_LIMIT_TP",
-                summary=f"剥头皮模式在单周期目标{tp_price}({reward_r:.2f}R)挂全仓Maker限价止盈",
+                code="SCALP_FIXED_LIMIT_TP" if candidate.trade_style is TradeStyle.SCALP else "SWING_FIXED_LIMIT_TP",
+                summary=f"{mode_name}模式在单周期目标{tp_price}({reward_r:.2f}R)挂全仓Maker限价止盈",
                 evidence={"tp_price": str(tp_price), "reward_r": f"{reward_r:.2f}"},
             )
         else:
-            partial_r = min(reward_r, max(Decimal("1.20"), reward_r * Decimal("0.65")))
+            partial_r = min(reward_r, max(self._cfg.partial_r_min, reward_r * self._cfg.partial_r_frac))
             partial_tp = round_price_tick(
                 entry_price + stop_dist * partial_r if side is Side.LONG else entry_price - stop_dist * partial_r,
                 tick,
@@ -207,7 +242,7 @@ class TradersEquationPlanner:
                 code="SWING_PARTIAL_AND_MINOR_TRAIL",
                 summary=(
                     f"波段模式在{partial_tp}({partial_r:.2f}R)挂{int(self._cfg.partial_close_pct * 100)}%限价分批止盈，"
-                    f"余仓按单周期小波段结构追踪（目标参考{tp_price}/{reward_r:.2f}R）"
+                    f"余仓按单周期结构追踪（目标参考{tp_price}/{reward_r:.2f}R）"
                 ),
                 evidence={
                     "partial_tp": str(partial_tp),
