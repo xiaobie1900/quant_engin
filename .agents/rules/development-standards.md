@@ -9,7 +9,8 @@ description: Quant Engine 日常开发规范、文档同步规则、代码注释
 
 ## 1. 架构与策略文档同步维护规范
 
-- 每当对当前项目的**系统架构、模块边界、核心数据流、配置/存储结构，或任意策略引擎与子策略（Scenario / Setup）**进行新增、修改、重构或下线时，必须同步更新 `.agents/rules/architecture-principles.md`，确保新会话始终能基于最新现状理解项目。
+- 每当对当前项目的**系统架构、模块边界、核心数据流或配置/存储结构**进行新增、修改、重构或下线时，必须同步更新 `.agents/rules/architecture-principles.md`，确保新会话始终能基于最新现状理解项目。
+- 每当对任意**策略引擎或子策略（Scenario / Setup）**进行新增、修改、重构或下线时，必须同步更新 `.agents/rules/strategy-catalog.md`（以及 `.agents/rules/architecture-principles.md` 中的策略总览表）。
 
 ## 2. Runbook 同步维护规范
 
