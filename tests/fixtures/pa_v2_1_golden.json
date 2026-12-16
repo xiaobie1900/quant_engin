@@ -1,0 +1,972 @@
+{
+  "window_start_ts": 1767225600000,
+  "window_end_ts": 1775001600000,
+  "cases": {
+    "eth_30m_current": {
+      "symbol": "ETHUSDT",
+      "strategy_id": "pa_v2.1",
+      "exec_tf": "30m",
+      "ctx_tf": null,
+      "params": {
+        "ema_period": 20,
+        "atr_period": 14,
+        "sl_buffer_atr": "0.30",
+        "entry_ttl_bars": 3,
+        "min_bars_between_signals": 2,
+        "be_trigger_r": "1.80",
+        "be_fee_buffer_r": "0.08",
+        "partial_close_pct": "0.50",
+        "time_stop_bars": 20,
+        "trend_bar_body_ratio": "0.50",
+        "trend_bar_clv_min": "0.66",
+        "doji_body_ratio": "0.20",
+        "climax_bar_atr": "2.40",
+        "min_bar_atr": "0.25",
+        "signal_bar_clv_min": "0.55",
+        "ema_slope_lookback": 10,
+        "minor_swing_lr": 2,
+        "major_swing_lr": 5,
+        "tr_lookback": 24,
+        "tr_overlap_threshold": "0.50",
+        "tr_ema_slope_max_atr": "0.08",
+        "ema_gap_streak_min": 20,
+        "ai_consec_trend_bars": 2,
+        "tight_channel_max_pb_atr": "1.30",
+        "barbwire_lookback": 5,
+        "barbwire_doji_count": 3,
+        "barbwire_overlap_min": "0.62",
+        "enable_h2_l2_ema": true,
+        "enable_h1_l1_tight": false,
+        "enable_first_ema_gap": false,
+        "enable_breakout_pullback": false,
+        "enable_failed_breakout": true,
+        "enable_tr_fade": false,
+        "enable_wedge_reversal": true,
+        "enable_double_top_bottom": true,
+        "enable_mtr": true,
+        "scalp_target_r": "1.20",
+        "swing_target_r": "2.60",
+        "min_ev_r": "0.02",
+        "wr_tight_trend": "0.58",
+        "wr_broad_pullback": "0.52",
+        "wr_breakout_pb": "0.55",
+        "wr_tr_fade": "0.56",
+        "wr_failed_bo": "0.58",
+        "wr_reversal_2nd": "0.42",
+        "trail_buffer_atr": "0.15",
+        "enable_weak_ft_tighten": false,
+        "enable_strong_reversal_exit": false
+      },
+      "risk": {
+        "risk_per_trade_pct": "0.01",
+        "max_portfolio_risk_pct": "0.025",
+        "max_correlated_risk_pct": "0.018",
+        "max_positions_per_symbol": 1,
+        "allow_hedge": false,
+        "min_stop_loss_pct": "0.0025",
+        "min_rr_ratio": "1.5",
+        "daily_loss_limit_pct": "0.03",
+        "max_consecutive_losses": 5,
+        "max_leverage": "5",
+        "max_signal_staleness_ms": 10000,
+        "max_fee_to_risk_ratio": "0.15"
+      },
+      "bar_count": 25920,
+      "total_signals": 76,
+      "approved_signals": 33,
+      "rejected_signals": 43,
+      "total_trades": 24,
+      "sum_net_pnl": "1048.4037832196670",
+      "ending_equity": "11048.4037832196670",
+      "first_20_trades": [
+        {
+          "open_ts": 1767665399999,
+          "close_ts": 1767700799999,
+          "side": "SHORT",
+          "scenario": "DOUBLE_TOP_BOTTOM",
+          "close_reason": "TIME_STOP",
+          "realized_r": "-0.6315756748905493403881425524",
+          "net_pnl": "-64.1497102801060"
+        },
+        {
+          "open_ts": 1768349099999,
+          "close_ts": 1768384799999,
+          "side": "LONG",
+          "scenario": "MTR",
+          "close_reason": "TIME_STOP",
+          "realized_r": "-0.04087202540573392832631697164",
+          "net_pnl": "-4.0789456279520"
+        },
+        {
+          "open_ts": 1768885499999,
+          "close_ts": 1768966799999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "3.263419929773488295767437061",
+          "net_pnl": "329.5440613695560"
+        },
+        {
+          "open_ts": 1768979699999,
+          "close_ts": 1769004899999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.5342545356899468778081904624",
+          "net_pnl": "55.8149503880490"
+        },
+        {
+          "open_ts": 1769019299999,
+          "close_ts": 1769069699999,
+          "side": "LONG",
+          "scenario": "WEDGE_REVERSAL",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "1.602540522361119334290280344",
+          "net_pnl": "167.5127430163640"
+        },
+        {
+          "open_ts": 1769382299999,
+          "close_ts": 1769436899999,
+          "side": "LONG",
+          "scenario": "DOUBLE_TOP_BOTTOM",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "2.077419513180455976068468363",
+          "net_pnl": "222.1127232214690"
+        },
+        {
+          "open_ts": 1770066299999,
+          "close_ts": 1770084899999,
+          "side": "LONG",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.5299814048935099722997983574",
+          "net_pnl": "57.8249700365800"
+        },
+        {
+          "open_ts": 1770303899999,
+          "close_ts": 1770341999999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "1.632674686204094111211653409",
+          "net_pnl": "176.6501730008940"
+        },
+        {
+          "open_ts": 1770347699999,
+          "close_ts": 1770357299999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.035515634213609335184847078",
+          "net_pnl": "-113.8936057719050"
+        },
+        {
+          "open_ts": 1770359699999,
+          "close_ts": 1770388799999,
+          "side": "SHORT",
+          "scenario": "FAILED_BREAKOUT",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.041322362241334170447461945",
+          "net_pnl": "-113.4808176739700"
+        },
+        {
+          "open_ts": 1770465899999,
+          "close_ts": 1770475199999,
+          "side": "LONG",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.6194793776090371757209078951",
+          "net_pnl": "67.2475121638240"
+        },
+        {
+          "open_ts": 1770573899999,
+          "close_ts": 1770593099999,
+          "side": "LONG",
+          "scenario": "H2_L2_EMA",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.5574351772918839415570285310",
+          "net_pnl": "60.9532669291710"
+        },
+        {
+          "open_ts": 1770728999999,
+          "close_ts": 1770733199999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.084861722716213431982387625",
+          "net_pnl": "-119.2945330770270"
+        },
+        {
+          "open_ts": 1770876899999,
+          "close_ts": 1770907799999,
+          "side": "LONG",
+          "scenario": "DOUBLE_TOP_BOTTOM",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.5349082954122631373537248923",
+          "net_pnl": "58.3979900690550"
+        },
+        {
+          "open_ts": 1771297499999,
+          "close_ts": 1771336499999,
+          "side": "SHORT",
+          "scenario": "FAILED_BREAKOUT",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.1839415198639807813741036981",
+          "net_pnl": "20.3389423874520"
+        },
+        {
+          "open_ts": 1771857299999,
+          "close_ts": 1771944599999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "2.332560357037696231225882937",
+          "net_pnl": "255.6733265090100"
+        },
+        {
+          "open_ts": 1771990499999,
+          "close_ts": 1772020799999,
+          "side": "SHORT",
+          "scenario": "WEDGE_REVERSAL",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.102969162696600700084568870",
+          "net_pnl": "-124.0512753193040"
+        },
+        {
+          "open_ts": 1772055299999,
+          "close_ts": 1772059499999,
+          "side": "LONG",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.8075829032778172350768757563",
+          "net_pnl": "89.4037321327620"
+        },
+        {
+          "open_ts": 1772274899999,
+          "close_ts": 1772345699999,
+          "side": "LONG",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "3.850595957261552996971072352",
+          "net_pnl": "431.8359007212600"
+        },
+        {
+          "open_ts": 1772349299999,
+          "close_ts": 1772355299999,
+          "side": "LONG",
+          "scenario": "MTR",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.118288986208169265745560331",
+          "net_pnl": "-130.6626763634730"
+        }
+      ]
+    },
+    "btc_15m_legacy": {
+      "symbol": "BTCUSDT",
+      "strategy_id": "pa_v2.1",
+      "exec_tf": "15m",
+      "ctx_tf": null,
+      "params": {
+        "ema_period": 20,
+        "atr_period": 14,
+        "sl_buffer_atr": "0.30",
+        "entry_ttl_bars": 3,
+        "min_bars_between_signals": 2,
+        "be_trigger_r": "1.20",
+        "be_fee_buffer_r": "0.08",
+        "partial_close_pct": "0.50",
+        "time_stop_bars": 28,
+        "trend_bar_body_ratio": "0.50",
+        "trend_bar_clv_min": "0.66",
+        "doji_body_ratio": "0.20",
+        "climax_bar_atr": "2.40",
+        "min_bar_atr": "0.25",
+        "signal_bar_clv_min": "0.60",
+        "ema_slope_lookback": 10,
+        "minor_swing_lr": 2,
+        "major_swing_lr": 5,
+        "tr_lookback": 24,
+        "tr_overlap_threshold": "0.50",
+        "tr_ema_slope_max_atr": "0.08",
+        "ema_gap_streak_min": 20,
+        "ai_consec_trend_bars": 2,
+        "tight_channel_max_pb_atr": "1.30",
+        "barbwire_lookback": 5,
+        "barbwire_doji_count": 3,
+        "barbwire_overlap_min": "0.62",
+        "enable_h2_l2_ema": true,
+        "enable_h1_l1_tight": true,
+        "enable_first_ema_gap": true,
+        "enable_breakout_pullback": true,
+        "enable_failed_breakout": true,
+        "enable_tr_fade": false,
+        "enable_wedge_reversal": true,
+        "enable_double_top_bottom": true,
+        "enable_mtr": true,
+        "scalp_target_r": "2.00",
+        "swing_target_r": "2.00",
+        "min_ev_r": "0.02",
+        "wr_tight_trend": "0.58",
+        "wr_broad_pullback": "0.52",
+        "wr_breakout_pb": "0.55",
+        "wr_tr_fade": "0.56",
+        "wr_failed_bo": "0.58",
+        "wr_reversal_2nd": "0.42",
+        "trail_buffer_atr": "0.15",
+        "enable_weak_ft_tighten": false,
+        "enable_strong_reversal_exit": true
+      },
+      "risk": {
+        "risk_per_trade_pct": "0.01",
+        "max_portfolio_risk_pct": "0.025",
+        "max_correlated_risk_pct": "0.018",
+        "max_positions_per_symbol": 1,
+        "allow_hedge": false,
+        "min_stop_loss_pct": "0.0025",
+        "min_rr_ratio": "1.5",
+        "daily_loss_limit_pct": "0.03",
+        "max_consecutive_losses": 5,
+        "max_leverage": "5",
+        "max_signal_staleness_ms": 10000,
+        "max_fee_to_risk_ratio": "0.15"
+      },
+      "bar_count": 25920,
+      "total_signals": 165,
+      "approved_signals": 29,
+      "rejected_signals": 136,
+      "total_trades": 23,
+      "sum_net_pnl": "-194.0573512529000",
+      "ending_equity": "9805.9426487471000",
+      "first_20_trades": [
+        {
+          "open_ts": 1768322999999,
+          "close_ts": 1768342499999,
+          "side": "LONG",
+          "scenario": "H1_L1_TIGHT",
+          "close_reason": "LIMIT_TP",
+          "realized_r": "1.816995892198025356433344955",
+          "net_pnl": "186.505086125820"
+        },
+        {
+          "open_ts": 1769883599999,
+          "close_ts": 1769886899999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.6346819464976100132567682440",
+          "net_pnl": "65.047644136640"
+        },
+        {
+          "open_ts": 1769907899999,
+          "close_ts": 1769969099999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.9383232313083581064481306168",
+          "net_pnl": "97.729859062910"
+        },
+        {
+          "open_ts": 1770149999999,
+          "close_ts": 1770150299999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.101079899946805668139863050",
+          "net_pnl": "-115.779627939160"
+        },
+        {
+          "open_ts": 1770213899999,
+          "close_ts": 1770215999999,
+          "side": "SHORT",
+          "scenario": "BREAKOUT_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.099206168491876657151957084",
+          "net_pnl": "-114.215339120100"
+        },
+        {
+          "open_ts": 1770230099999,
+          "close_ts": 1770231599999,
+          "side": "LONG",
+          "scenario": "WEDGE_REVERSAL",
+          "close_reason": "PREMISE_INVALID",
+          "realized_r": "-0.2316327821041589014062863691",
+          "net_pnl": "-23.6878711943000"
+        },
+        {
+          "open_ts": 1770235499999,
+          "close_ts": 1770236999999,
+          "side": "LONG",
+          "scenario": "MTR",
+          "close_reason": "PREMISE_INVALID",
+          "realized_r": "-0.4291852923305658176561065716",
+          "net_pnl": "-43.3665954593600"
+        },
+        {
+          "open_ts": 1770268199999,
+          "close_ts": 1770342599999,
+          "side": "SHORT",
+          "scenario": "BREAKOUT_PULLBACK",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "2.764010026702292811081920229",
+          "net_pnl": "277.749839563260"
+        },
+        {
+          "open_ts": 1770475199999,
+          "close_ts": 1770478499999,
+          "side": "SHORT",
+          "scenario": "DOUBLE_TOP_BOTTOM",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.121645163587306510137558774",
+          "net_pnl": "-117.918563361060"
+        },
+        {
+          "open_ts": 1770559199999,
+          "close_ts": 1770569399999,
+          "side": "LONG",
+          "scenario": "BREAKOUT_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.108419710865254574355614854",
+          "net_pnl": "-114.984816825120"
+        },
+        {
+          "open_ts": 1770999599999,
+          "close_ts": 1771024499999,
+          "side": "LONG",
+          "scenario": "H1_L1_TIGHT",
+          "close_reason": "TIME_STOP",
+          "realized_r": "-0.4279125040994630238479573402",
+          "net_pnl": "-43.9976465455500"
+        },
+        {
+          "open_ts": 1772082299999,
+          "close_ts": 1772092499999,
+          "side": "SHORT",
+          "scenario": "FAILED_BREAKOUT",
+          "close_reason": "LIMIT_TP",
+          "realized_r": "1.456974420513191746406303222",
+          "net_pnl": "150.849547033540"
+        },
+        {
+          "open_ts": 1772124599999,
+          "close_ts": 1772132699999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.091333046842014099001161290",
+          "net_pnl": "-113.037073951230"
+        },
+        {
+          "open_ts": 1772203799999,
+          "close_ts": 1772233499999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.5733967577096707079882564661",
+          "net_pnl": "58.664339781740"
+        },
+        {
+          "open_ts": 1772386799999,
+          "close_ts": 1772395799999,
+          "side": "LONG",
+          "scenario": "FAILED_BREAKOUT",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.149181293833979027639324132",
+          "net_pnl": "-119.200914593600"
+        },
+        {
+          "open_ts": 1772658299999,
+          "close_ts": 1772702099999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.6863429834402302435291607853",
+          "net_pnl": "69.805930470230"
+        },
+        {
+          "open_ts": 1772773499999,
+          "close_ts": 1772775899999,
+          "side": "LONG",
+          "scenario": "FAILED_BREAKOUT",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.177161731064871894234387126",
+          "net_pnl": "-122.233359995960"
+        },
+        {
+          "open_ts": 1773064199999,
+          "close_ts": 1773078299999,
+          "side": "LONG",
+          "scenario": "BREAKOUT_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.089422641780867062482474370",
+          "net_pnl": "-109.502544590470"
+        },
+        {
+          "open_ts": 1773407399999,
+          "close_ts": 1773416699999,
+          "side": "LONG",
+          "scenario": "DOUBLE_TOP_BOTTOM",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.105275583516072142487978033",
+          "net_pnl": "-110.384498310680"
+        },
+        {
+          "open_ts": 1773704999999,
+          "close_ts": 1773717299999,
+          "side": "LONG",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.6202589057121482650122441346",
+          "net_pnl": "61.335955960580"
+        }
+      ]
+    },
+    "btc_15m_defaults": {
+      "symbol": "BTCUSDT",
+      "strategy_id": "pa_v2.1",
+      "exec_tf": "15m",
+      "ctx_tf": null,
+      "params": {},
+      "risk": {
+        "risk_per_trade_pct": "0.01",
+        "max_portfolio_risk_pct": "0.025",
+        "max_correlated_risk_pct": "0.018",
+        "max_positions_per_symbol": 1,
+        "allow_hedge": false,
+        "min_stop_loss_pct": "0.0025",
+        "min_rr_ratio": "1.5",
+        "daily_loss_limit_pct": "0.03",
+        "max_consecutive_losses": 5,
+        "max_leverage": "5",
+        "max_signal_staleness_ms": 10000,
+        "max_fee_to_risk_ratio": "0.15"
+      },
+      "bar_count": 25920,
+      "total_signals": 181,
+      "approved_signals": 33,
+      "rejected_signals": 148,
+      "total_trades": 24,
+      "sum_net_pnl": "-1125.4068677330400",
+      "ending_equity": "8874.5931322669600",
+      "first_20_trades": [
+        {
+          "open_ts": 1768322999999,
+          "close_ts": 1768342199999,
+          "side": "LONG",
+          "scenario": "H1_L1_TIGHT",
+          "close_reason": "LIMIT_TP",
+          "realized_r": "1.326193340979275003006064606",
+          "net_pnl": "136.540052384970"
+        },
+        {
+          "open_ts": 1769883599999,
+          "close_ts": 1769886899999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.03616711142144920418970952772",
+          "net_pnl": "3.650790271250"
+        },
+        {
+          "open_ts": 1769907899999,
+          "close_ts": 1769969099999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.9497940403485891422437632902",
+          "net_pnl": "97.346297412970"
+        },
+        {
+          "open_ts": 1770149999999,
+          "close_ts": 1770150299999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.105073962160860717164577243",
+          "net_pnl": "-114.594189119410"
+        },
+        {
+          "open_ts": 1770213899999,
+          "close_ts": 1770215999999,
+          "side": "SHORT",
+          "scenario": "BREAKOUT_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.100966254605563427931761556",
+          "net_pnl": "-112.390062137700"
+        },
+        {
+          "open_ts": 1770230099999,
+          "close_ts": 1770231599999,
+          "side": "LONG",
+          "scenario": "WEDGE_REVERSAL",
+          "close_reason": "PREMISE_INVALID",
+          "realized_r": "-0.2393723460697340020163288762",
+          "net_pnl": "-24.2452328694600"
+        },
+        {
+          "open_ts": 1770235499999,
+          "close_ts": 1770236999999,
+          "side": "LONG",
+          "scenario": "MTR",
+          "close_reason": "PREMISE_INVALID",
+          "realized_r": "-0.4424508493920937253233239972",
+          "net_pnl": "-44.4115736632000"
+        },
+        {
+          "open_ts": 1770268199999,
+          "close_ts": 1770289199999,
+          "side": "SHORT",
+          "scenario": "BREAKOUT_PULLBACK",
+          "close_reason": "TIME_STOP",
+          "realized_r": "-0.1676404405138551362587311049",
+          "net_pnl": "-16.6716808742800"
+        },
+        {
+          "open_ts": 1770310199999,
+          "close_ts": 1770310499999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.091800887673110237258691536",
+          "net_pnl": "-109.155392405920"
+        },
+        {
+          "open_ts": 1770317399999,
+          "close_ts": 1770342599999,
+          "side": "SHORT",
+          "scenario": "BREAKOUT_PULLBACK",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.8297131721434920749177898425",
+          "net_pnl": "81.673327286230"
+        },
+        {
+          "open_ts": 1770385799999,
+          "close_ts": 1770387899999,
+          "side": "LONG",
+          "scenario": "BREAKOUT_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.108946468951737792391266837",
+          "net_pnl": "-111.177525122320"
+        },
+        {
+          "open_ts": 1770475199999,
+          "close_ts": 1770477899999,
+          "side": "SHORT",
+          "scenario": "DOUBLE_TOP_BOTTOM",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.126166389317073557677009283",
+          "net_pnl": "-111.904247898930"
+        },
+        {
+          "open_ts": 1770559199999,
+          "close_ts": 1770569399999,
+          "side": "LONG",
+          "scenario": "BREAKOUT_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.110948485480275501723741022",
+          "net_pnl": "-109.223623088640"
+        },
+        {
+          "open_ts": 1770999599999,
+          "close_ts": 1771020899999,
+          "side": "LONG",
+          "scenario": "H1_L1_TIGHT",
+          "close_reason": "TIME_STOP",
+          "realized_r": "-0.6890367342291135996727497296",
+          "net_pnl": "-66.8335055094700"
+        },
+        {
+          "open_ts": 1772124599999,
+          "close_ts": 1772132699999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.093342289076294468396848186",
+          "net_pnl": "-105.107608874970"
+        },
+        {
+          "open_ts": 1772203799999,
+          "close_ts": 1772255699999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "-0.04146684338850818879116720864",
+          "net_pnl": "-3.956987673030"
+        },
+        {
+          "open_ts": 1772386799999,
+          "close_ts": 1772395799999,
+          "side": "LONG",
+          "scenario": "FAILED_BREAKOUT",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.154307004942014596933422997",
+          "net_pnl": "-111.047873811800"
+        },
+        {
+          "open_ts": 1772658299999,
+          "close_ts": 1772706299999,
+          "side": "SHORT",
+          "scenario": "MTR",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "-0.01612530446890549227634878317",
+          "net_pnl": "-1.512574699780"
+        },
+        {
+          "open_ts": 1772773499999,
+          "close_ts": 1772775899999,
+          "side": "LONG",
+          "scenario": "FAILED_BREAKOUT",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.182547768556085642670218391",
+          "net_pnl": "-112.622936672920"
+        },
+        {
+          "open_ts": 1773064199999,
+          "close_ts": 1773078299999,
+          "side": "LONG",
+          "scenario": "BREAKOUT_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.091125416637450952128074857",
+          "net_pnl": "-100.727291850240"
+        }
+      ]
+    },
+    "pa_v2_btc_15m1h": {
+      "symbol": "BTCUSDT",
+      "strategy_id": "pa_v2",
+      "exec_tf": "15m",
+      "ctx_tf": "1h",
+      "params": {
+        "ema_period": 20,
+        "atr_period": 14,
+        "sl_buffer_atr": "0.15",
+        "entry_ttl_bars": 3,
+        "min_bars_between_signals": 2,
+        "be_trigger_r": "1.2",
+        "be_fee_buffer_r": "0.08",
+        "partial_close_pct": "0.5",
+        "time_stop_bars": 24,
+        "enable_h2_l2": true,
+        "enable_bo_retest": true,
+        "enable_failed_bo_sweep": true,
+        "enable_mtr_reversal": false,
+        "allow_h1_in_strong_trend": true,
+        "min_clv": "0.60",
+        "min_body_ratio": "0.50",
+        "min_wick_ratio": "0.45",
+        "min_bar_atr": "0.35",
+        "max_bar_atr": "2.40",
+        "entry_mode": "STOP_CONFIRM",
+        "partial_target_r": "1.5",
+        "fixed_tp_r": "1.8",
+        "use_limit_partial_tp": true,
+        "trail_mode": "STRUCTURE_SWING",
+        "trail_lookback_bars": 4,
+        "premise_invalid_bars": 2,
+        "enable_premise_invalidation": true
+      },
+      "risk": {
+        "risk_per_trade_pct": "0.01",
+        "max_portfolio_risk_pct": "0.025",
+        "max_correlated_risk_pct": "0.018",
+        "max_positions_per_symbol": 1,
+        "allow_hedge": false,
+        "min_stop_loss_pct": "0.0025",
+        "min_rr_ratio": "1.5",
+        "daily_loss_limit_pct": "0.03",
+        "max_consecutive_losses": 5,
+        "max_leverage": "5",
+        "max_signal_staleness_ms": 10000,
+        "max_fee_to_risk_ratio": "0.15"
+      },
+      "bar_count": 25920,
+      "total_signals": 1033,
+      "approved_signals": 68,
+      "rejected_signals": 965,
+      "total_trades": 54,
+      "sum_net_pnl": "-465.7118405817400",
+      "ending_equity": "9534.2881594182600",
+      "first_20_trades": [
+        {
+          "open_ts": 1767374399999,
+          "close_ts": 1767380099999,
+          "side": "LONG",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.096244993122348895478400707",
+          "net_pnl": "-110.811795345000"
+        },
+        {
+          "open_ts": 1767575099999,
+          "close_ts": 1767646499999,
+          "side": "LONG",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "1.487994448468601688069516787",
+          "net_pnl": "149.428682195570"
+        },
+        {
+          "open_ts": 1768419299999,
+          "close_ts": 1768440599999,
+          "side": "LONG",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "TIME_STOP",
+          "realized_r": "-0.9118694063140552956424945352",
+          "net_pnl": "-91.5170717886800"
+        },
+        {
+          "open_ts": 1769015699999,
+          "close_ts": 1769025299999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.037088926427208543115155527",
+          "net_pnl": "-101.777684094260"
+        },
+        {
+          "open_ts": 1769872799999,
+          "close_ts": 1769895599999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "1.760004093255074331054162209",
+          "net_pnl": "173.543863548300"
+        },
+        {
+          "open_ts": 1770009599999,
+          "close_ts": 1770014699999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.067559485417125370530548172",
+          "net_pnl": "-106.828554415280"
+        },
+        {
+          "open_ts": 1770142199999,
+          "close_ts": 1770151199999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.051961378303349316797058081",
+          "net_pnl": "-105.045211290330"
+        },
+        {
+          "open_ts": 1770261599999,
+          "close_ts": 1770332699999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "2.625135203266892925349698479",
+          "net_pnl": "256.729955803720"
+        },
+        {
+          "open_ts": 1770336299999,
+          "close_ts": 1770338399999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "0.04825021198907077816708263613",
+          "net_pnl": "4.792558267140"
+        },
+        {
+          "open_ts": 1770349799999,
+          "close_ts": 1770354899999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.063131515947300458689917604",
+          "net_pnl": "-107.764809371060"
+        },
+        {
+          "open_ts": 1770361499999,
+          "close_ts": 1770382799999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "TIME_STOP",
+          "realized_r": "-0.8700536300391548016306364347",
+          "net_pnl": "-86.8478223235200"
+        },
+        {
+          "open_ts": 1770383999999,
+          "close_ts": 1770424499999,
+          "side": "LONG",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "1.942804782354613679899933640",
+          "net_pnl": "194.258624168450"
+        },
+        {
+          "open_ts": 1770448799999,
+          "close_ts": 1770470099999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "TIME_STOP",
+          "realized_r": "-0.4690658885099887569179221873",
+          "net_pnl": "-46.4314682600000"
+        },
+        {
+          "open_ts": 1770671399999,
+          "close_ts": 1770730499999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "1.759481913116579947235713114",
+          "net_pnl": "179.312280542970"
+        },
+        {
+          "open_ts": 1770790799999,
+          "close_ts": 1770795899999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "PREMISE_INVALID",
+          "realized_r": "-0.4283309865683806562155892351",
+          "net_pnl": "-43.9725789281200"
+        },
+        {
+          "open_ts": 1770815999999,
+          "close_ts": 1770816899999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.121494747388910174651440195",
+          "net_pnl": "-116.074192261560"
+        },
+        {
+          "open_ts": 1770820499999,
+          "close_ts": 1770834899999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "TRAILING_SL",
+          "realized_r": "1.161923891485277754746416035",
+          "net_pnl": "117.422376194490"
+        },
+        {
+          "open_ts": 1770842099999,
+          "close_ts": 1770845099999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.106781352660726439625333329",
+          "net_pnl": "-114.341531428320"
+        },
+        {
+          "open_ts": 1770853199999,
+          "close_ts": 1770859799999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.084326395299824825051432265",
+          "net_pnl": "-110.175740099120"
+        },
+        {
+          "open_ts": 1770928499999,
+          "close_ts": 1770936299999,
+          "side": "SHORT",
+          "scenario": "H2_L2_PULLBACK",
+          "close_reason": "INITIAL_SL",
+          "realized_r": "-1.109350665958189909956157121",
+          "net_pnl": "-111.454050434830"
+        }
+      ]
+    }
+  }
+}
