@@ -286,27 +286,66 @@ strategy:
       # [块 4] 个股/标的专属配置（策略 × 个股 = 1 × N）
       symbols:
         BTCUSDT:
-          exec_tf: "15m"
-          risk: {}                    # 留空继承上方 pa_v2.1.risk；需要微调时直接写对应风控键
+          # 2026-12-17 3年BTCUSDT分阶段WFO+稳健性寻优结果（Dev 2.24年: 115.5笔/年, +0.236R, 5/5折正, 高原衰减1.4%, 多空对称+0.26/+0.27R;
+          # 封存Holdout 0.75年: 101.7笔/年, -0.054R, PF 0.905, Ret -4.92%; 全3年: 315笔, +0.169R, PF 1.232, +64.9%, 回撤22.6%）
+          # 注：因封存Holdout未全部通过严苛实盘收益门槛，按防过拟合规范采用保守1.0%单笔风险，建议先进入Demo影子运行观察。
+          exec_tf: "1h"
+          risk:
+            risk_per_trade_pct: "0.01"
+            max_portfolio_risk_pct: "0.030"
+            max_correlated_risk_pct: "0.020"
+            min_stop_loss_pct: "0.0025"
+            min_rr_ratio: "2.00"
+            daily_loss_limit_pct: "0.03"
+            max_consecutive_losses: 4
+            max_leverage: "8"
+            max_fee_to_risk_ratio: "0.35"
           params:
             enable_h2_l2_ema: true
-            enable_h1_l1_tight: true
+            enable_h1_l1_tight: false
             enable_first_ema_gap: true
             enable_breakout_pullback: true
             enable_failed_breakout: true
-            enable_tr_fade: false
-            enable_wedge_reversal: true
+            enable_tr_fade: true
+            enable_wedge_reversal: false
             enable_double_top_bottom: true
-            enable_mtr: true
-            signal_bar_clv_min: "0.60"
-            sl_buffer_atr: "0.30"
+            enable_mtr: false
+            enable_bo_follow_through: false
+            enable_tr_breakout: true
+            entry_order_mode: "market_close"
+            limit_entry_retrace: "0.30"
+            entry_ttl_bars: 4
+            min_bars_between_signals: 0
+            ai_consec_trend_bars: 1
+            signal_bar_clv_min: "0.56"
+            trend_bar_body_ratio: "0.58"
+            min_bar_atr: "0.30"
+            climax_bar_atr: "2.80"
+            h2_near_ema_atr: "0.50"
+            tr_discipline_mode: "relaxed"
+            tr_bo_min_bars_in_range: 6
+            tr_bo_min_close_beyond_atr: "0.20"
+            sl_buffer_atr: "0.20"
+            min_sl_atr: "3.20"
+            max_sl_atr: "0.00"
+            opposing_cap_mode: "off"
+            opposing_min_touches: 4
+            slow_ema_period: 0
+            slow_ema_filter_mode: "off"
+            swing_exit_mode: "fixed_tp"
             scalp_target_r: "2.00"
-            swing_target_r: "2.00"
+            swing_target_r: "2.20"
             partial_close_pct: "0.50"
-            be_trigger_r: "1.20"
+            min_ev_r: "0.00"
+            be_trigger_r: "9.90"
+            be_fee_buffer_r: "0.08"
+            trail_mode: "minor_swing"
             trail_buffer_atr: "0.15"
-            time_stop_bars: 28
-            enable_strong_reversal_exit: true
+            trail_atr_mult: "2.40"
+            time_stop_bars: 72
+            time_stop_min_mfe_r: "0.50"
+            enable_strong_reversal_exit: false
+            enable_ai_flip_exit: false
             enable_weak_ft_tighten: false
         ETHUSDT:
           exec_tf: "30m"

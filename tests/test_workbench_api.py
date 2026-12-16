@@ -442,7 +442,7 @@ def test_pa_v2_1_single_tf_backtest_and_evolution_normalization(tmp_path: Path) 
         meta = client.get("/api/workbench/meta").json()
         assert meta["default_strategy"] == cfg.strategy.default_strategy_id
         assert "pa_v2.1" in meta["single_tf_strategies"]
-        assert meta["strategy_exec_tfs"]["pa_v2.1:BTCUSDT"] == "15m"
+        assert meta["strategy_exec_tfs"]["pa_v2.1:BTCUSDT"] == "1h"
         assert meta["strategy_exec_tfs"]["pa_v2.1:ETHUSDT"] == "30m"
 
         resp = client.post(
@@ -467,7 +467,7 @@ def test_pa_v2_1_single_tf_backtest_and_evolution_normalization(tmp_path: Path) 
             item["symbol"]: item["strategies"][0]["timeframe_pair"]
             for item in done["result"]["symbols"]
         }
-        assert tf_by_sym == {"BTCUSDT": "15m", "ETHUSDT": "30m"}
+        assert tf_by_sym == {"BTCUSDT": "1h", "ETHUSDT": "30m"}
 
 
 def test_backtest_local_cache_recent_days_slicing(tmp_path: Path) -> None:
