@@ -169,8 +169,8 @@
 # 2. 使用 PA_V2 在 15m+1h 周期上连接模拟盘下单 + 自动对账 + SQLite 落盘
 .\.venv\Scripts\python.exe scripts/run_live_demo.py --strategy pa_v2 --exec-tf 15m --ctx-tf 1h
 
-# 3. 使用 PA_V2.1 纯单周期在 15m 上启动模拟盘实时闭环（无需 --ctx-tf）
-.\.venv\Scripts\python.exe scripts/run_live_demo.py --strategy pa_v2.1 --exec-tf 15m
+# 3. 使用 PA_V2.1 纯单周期在 15m 上启动模拟盘实时闭环（支持 --risk-level 与 --strategy-level）
+.\.venv\Scripts\python.exe scripts/run_live_demo.py --strategy pa_v2.1 --exec-tf 15m --risk-level moderate --strategy-level moderate
 ```
 
 | 参数 | 类型 | 默认值 | 说明 |
@@ -179,8 +179,10 @@
 | `--dry-run` | `flag` | `false` | 仅监听行情并输出信号/风控日志，不向交易所下单或撤单 |
 | `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数 |
 | `--strategy` | `str` | `pa_v1_mvp` | 实时引擎使用的策略 ID（`pa_v1_mvp` / `pa_v2` / `pa_v2.1`） |
-| `--exec-tf` | `str` | 空（`pa_v2.1` 自动按币种读取 `strategy_exec_tfs`，旧策略默认 `5m`/`15m`） | 执行周期（`5m` / `15m` / `30m` / `1h`） |
+| `--exec-tf` | `str` | `5m` | 执行周期（`5m` / `15m` / `30m` / `1h`） |
 | `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；`pa_v2.1` 无需传参） |
+| `--risk-level` | `str` | 空（使用配置文件 `risk` 默认值） | 账户风控档位（`conservative` / `moderate` / `aggressive`） |
+| `--strategy-level` | `str` | 空（使用 `active_snapshots` 分币种快照） | `pa_v2.1` 底层参数档位（`conservative` / `moderate` / `aggressive`） |
 
 ---
 

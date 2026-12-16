@@ -41,8 +41,13 @@ class LiveTradingEngine:
         strategy_id: str = "pa_v1_mvp",
         exec_tf: Timeframe = Timeframe.M5,
         ctx_tf: Timeframe | None = Timeframe.H1,
+        risk_level: str | None = None,
+        strategy_level: str | None = None,
     ) -> None:
         self._cfg = config
+        self._effective_risk = config.resolve_risk_config(risk_level)
+        self._risk_level = risk_level
+        self._strategy_level = strategy_level if strategy_id == "pa_v2.1" else None
         self._instruments = config.instrument_map()
         self._executor = executor
         self._scenarios = scenarios
@@ -59,6 +64,7 @@ class LiveTradingEngine:
                 strategy_id=strategy_id,
                 symbol=sym,
                 asset_class=inst.asset_class,
+                strategy_level=self._strategy_level,
             )
             extra_kwargs = {"scenarios": scenarios} if (strategy_id == "pa_v1_mvp" and scenarios is not None) else {}
             self._engines[sym] = default_strategy_registry.create(
@@ -91,7 +97,7 @@ class LiveTradingEngine:
             for sym in self._instruments
         }
 
-        self._gate = PortfolioRiskGate(config.risk, self._instruments)
+        self._gate = PortfolioRiskGate(self._effective_risk, self._instruments)
         self._oms = PositionManager(self._instruments)
         self._reconciler = ReconciliationEngine(
             executor=executor,
@@ -121,7 +127,9 @@ class LiveTradingEngine:
                             "exec_tf": exec_tf.value,
                             "ctx_tf": ctx_tf.value if ctx_tf is not None else None,
                             "timeframe_label": self._tf_label,
-                            "max_leverage": str(config.risk.max_leverage),
+                            "risk_level": self._risk_level,
+                            "strategy_level": self._strategy_level,
+                            "max_leverage": str(self._effective_risk.max_leverage),
                             "dry_run": dry_run,
                         }
                     ),

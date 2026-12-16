@@ -194,6 +194,10 @@ def build_live_cli(req: LiveDaemonStartRequest) -> str:
     ]
     if req.ctx_tf and req.strategy != "pa_v2.1":
         parts.extend(["--ctx-tf", req.ctx_tf])
+    if req.risk_level:
+        parts.extend(["--risk-level", req.risk_level])
+    if req.strategy == "pa_v2.1" and req.strategy_level:
+        parts.extend(["--strategy-level", req.strategy_level])
     parts.extend(["--warmup-bars", str(req.warmup_bars)])
     if req.dry_run:
         parts.append("--dry-run")
@@ -989,11 +993,14 @@ class LiveDaemonController:
             req.strategy,
             "--exec-tf",
             req.exec_tf,
-            "--ctx-tf",
-            req.ctx_tf,
-            "--warmup-bars",
-            str(req.warmup_bars),
         ]
+        if req.ctx_tf and req.strategy != "pa_v2.1":
+            cmd.extend(["--ctx-tf", req.ctx_tf])
+        if req.risk_level:
+            cmd.extend(["--risk-level", req.risk_level])
+        if req.strategy == "pa_v2.1" and req.strategy_level:
+            cmd.extend(["--strategy-level", req.strategy_level])
+        cmd.extend(["--warmup-bars", str(req.warmup_bars)])
         if req.dry_run:
             cmd.append("--dry-run")
         return cmd
@@ -1051,6 +1058,8 @@ class LiveDaemonController:
                 "strategy": req.strategy if req else "pa_v1_mvp",
                 "exec_tf": req.exec_tf if req else "5m",
                 "ctx_tf": req.ctx_tf if req else "1h",
+                "risk_level": req.risk_level if req else None,
+                "strategy_level": req.strategy_level if req else None,
                 "warmup_bars": req.warmup_bars if req else 300,
                 "run_id": self._run_id,
                 "exit_code": self._exit_code,

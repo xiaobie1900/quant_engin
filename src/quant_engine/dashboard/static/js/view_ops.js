@@ -148,9 +148,14 @@ function renderLiveStatus(st) {
     jumpBtn.dataset.runId = st.run_id || "";
   }
   if (metaLine) {
-    metaLine.textContent = st.running
-      ? `模式: ${st.dry_run ? "DRY-RUN" : "DEMO"} · 策略: ${st.strategy} (${st.exec_tf}+${st.ctx_tf}) · run_id: ${st.run_id || "初始化中..."}`
-      : "实时引擎未启动";
+    if (st.running) {
+      const tfLabel = st.ctx_tf ? `${st.exec_tf}+${st.ctx_tf}` : `${st.exec_tf}`;
+      const riskLabel = st.risk_level || "default";
+      const stratLvlPart = st.strategy === "pa_v2.1" ? ` · 参数: ${st.strategy_level || "snapshots"}` : "";
+      metaLine.textContent = `模式: ${st.dry_run ? "DRY-RUN" : "DEMO"} · 策略: ${st.strategy} (${tfLabel}) · 风控: ${riskLabel}${stratLvlPart} · run_id: ${st.run_id || "初始化中..."}`;
+    } else {
+      metaLine.textContent = "实时引擎未启动";
+    }
   }
 }
 
@@ -326,7 +331,7 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
             </select>
             <input type="number" id="ops-live-warmup" value="300" min="50" max="5000" title="预热 5m K 线根数" placeholder="预热 K 线根数" />
           </div>
-          <div id="ops-live-tf-grid" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:10px;">
+          <div id="ops-live-tf-grid" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px;">
             <select id="ops-live-strategy">
               ${(meta?.strategies || ["pa_v1_mvp", "pa_v2", "pa_v2.1"])
                 .map((s) => `<option value="${escHtml(s)}" ${s === (meta?.default_strategy || "pa_v2.1") ? "selected" : ""}>${escHtml(s)}</option>`)
@@ -337,6 +342,20 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
             </select>
             <select id="ops-live-ctx-tf">
               ${["1h", "4h", "1d"].map((t) => `<option value="${t}">背景: ${t}</option>`).join("")}
+            </select>
+          </div>
+          <div id="ops-live-level-grid" class="form-row-2" style="margin-bottom:10px;">
+            <select id="ops-live-risk-level" title="组合风控等级">
+              <option value="conservative">风控: 保守 (0.5% / 3x)</option>
+              <option value="moderate" selected>风控: 稳健 (1.0% / 5x)</option>
+              <option value="aggressive">风控: 激进 (2.0% / 8x)</option>
+              <option value="">风控: 配置文件默认</option>
+            </select>
+            <select id="ops-live-strategy-level" title="PA_V2.1 底层策略参数档位">
+              <option value="conservative">底层参数: 保守 (严选信号)</option>
+              <option value="moderate" selected>底层参数: 稳健 (均衡)</option>
+              <option value="aggressive">底层参数: 激进 (高频)</option>
+              <option value="">底层参数: 分币种固化快照</option>
             </select>
           </div>
           <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
@@ -394,26 +413,63 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
 
   // Live daemon start/stop
   const singleTfList = meta?.single_tf_strategies || ["pa_v2.1"];
+  function buildLiveCliPreview() {
+    const strat = document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp";
+    const isSingle = singleTfList.includes(strat);
+    const execTf = document.getElementById("ops-live-exec-tf")?.value || "15m";
+    const ctxTf = document.getElementById("ops-live-ctx-tf")?.value || "1h";
+    const riskLvl = document.getElementById("ops-live-risk-level")?.value || "";
+    const stratLvl = strat === "pa_v2.1" ? (document.getElementById("ops-live-strategy-level")?.value || "") : "";
+    const warmup = Number(document.getElementById("ops-live-warmup")?.value) || 300;
+    const isDry = document.getElementById("ops-live-mode")?.value === "dry";
+    const parts = [".\\.venv\\Scripts\\python.exe", "scripts/run_live_demo.py", "--strategy", strat, "--exec-tf", execTf];
+    if (!isSingle && ctxTf) parts.push("--ctx-tf", ctxTf);
+    if (riskLvl) parts.push("--risk-level", riskLvl);
+    if (stratLvl) parts.push("--strategy-level", stratLvl);
+    parts.push("--warmup-bars", String(warmup));
+    if (isDry) parts.push("--dry-run");
+    return parts.join(" ");
+  }
   function syncLiveCtxVisibility() {
     const strat = document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp";
     const isSingle = singleTfList.includes(strat);
+    const isPaV21 = strat === "pa_v2.1";
     const ctxSel = document.getElementById("ops-live-ctx-tf");
     const grid = document.getElementById("ops-live-tf-grid");
+    const stratLvlSel = document.getElementById("ops-live-strategy-level");
+    const lvlGrid = document.getElementById("ops-live-level-grid");
     if (ctxSel) ctxSel.style.display = isSingle ? "none" : "";
     if (grid) grid.style.gridTemplateColumns = isSingle ? "1fr 1fr" : "1fr 1fr 1fr";
+    if (stratLvlSel) stratLvlSel.style.display = isPaV21 ? "" : "none";
+    if (lvlGrid) lvlGrid.style.gridTemplateColumns = isPaV21 ? "1fr 1fr" : "1fr";
+    if (!latestLiveStatus?.running) setActiveCli(buildLiveCliPreview());
   }
-  document.getElementById("ops-live-strategy")?.addEventListener("change", syncLiveCtxVisibility);
+  [
+    "ops-live-strategy",
+    "ops-live-exec-tf",
+    "ops-live-ctx-tf",
+    "ops-live-risk-level",
+    "ops-live-strategy-level",
+    "ops-live-mode",
+    "ops-live-warmup",
+  ].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", syncLiveCtxVisibility);
+  });
   syncLiveCtxVisibility();
 
   document.getElementById("ops-live-start")?.addEventListener("click", async () => {
     const strat = document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp";
     const isSingle = singleTfList.includes(strat);
+    const riskLvl = document.getElementById("ops-live-risk-level")?.value || "";
+    const stratLvl = strat === "pa_v2.1" ? (document.getElementById("ops-live-strategy-level")?.value || "") : "";
     const payload = {
       dry_run: document.getElementById("ops-live-mode")?.value === "dry",
       warmup_bars: Number(document.getElementById("ops-live-warmup")?.value) || 300,
       strategy: strat,
       exec_tf: document.getElementById("ops-live-exec-tf")?.value || "5m",
       ctx_tf: isSingle ? null : (document.getElementById("ops-live-ctx-tf")?.value || "1h"),
+      risk_level: riskLvl || null,
+      strategy_level: stratLvl || null,
     };
     try {
       const box = document.getElementById("ops-live-log-box");

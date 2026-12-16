@@ -326,6 +326,47 @@ def test_live_daemon_start_status_and_stop(tmp_path: Path) -> None:
         assert stop_resp.json()["running"] is False
 
 
+def test_live_daemon_supports_risk_and_strategy_levels(tmp_path: Path) -> None:
+    from quant_engine.dashboard.schemas import LiveDaemonStartRequest
+    from quant_engine.dashboard.tasks import LiveDaemonController, build_live_cli
+
+    req_v21 = LiveDaemonStartRequest(
+        dry_run=True,
+        warmup_bars=300,
+        strategy="pa_v2.1",
+        exec_tf="15m",
+        ctx_tf="1h",
+        risk_level="aggressive",
+        strategy_level="conservative",
+    )
+    assert req_v21.ctx_tf is None
+    assert req_v21.risk_level == "aggressive"
+    assert req_v21.strategy_level == "conservative"
+
+    cli = build_live_cli(req_v21)
+    assert "--ctx-tf" not in cli
+    assert "--risk-level aggressive" in cli
+    assert "--strategy-level conservative" in cli
+
+    ctrl = LiveDaemonController(project_root=tmp_path, config_path="config/settings.example.yaml")
+    cmd = ctrl._default_command_builder(req_v21)
+    assert "--ctx-tf" not in cmd
+    assert "--risk-level" in cmd and "aggressive" in cmd
+    assert "--strategy-level" in cmd and "conservative" in cmd
+
+    # Non-pa_v2.1 strategy normalizes strategy_level to None
+    req_v2 = LiveDaemonStartRequest(
+        strategy="pa_v2",
+        exec_tf="15m",
+        ctx_tf="1h",
+        risk_level="moderate",
+        strategy_level="aggressive",
+    )
+    assert req_v2.strategy_level is None
+    assert "--strategy-level" not in build_live_cli(req_v2)
+    assert "--risk-level moderate" in build_live_cli(req_v2)
+
+
 def test_studio_static_assets_and_html_shell(tmp_path: Path) -> None:
     bt_db = tmp_path / "backtest.db"
     expected_assets = [

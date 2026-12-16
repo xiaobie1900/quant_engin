@@ -157,11 +157,15 @@ class LiveDaemonStartRequest(BaseModel):
     strategy: StrategyIdLiteral = "pa_v1_mvp"
     exec_tf: ExecTimeframeLiteral = "5m"
     ctx_tf: CtxTimeframeLiteral | None = "1h"
+    risk_level: RiskLevelLiteral | None = None
+    strategy_level: RiskLevelLiteral | None = None
 
     @model_validator(mode="after")
     def _normalize_single_tf(self) -> "LiveDaemonStartRequest":
         if self.strategy in SINGLE_TF_STRATEGIES:
             self.ctx_tf = None
+        if self.strategy != "pa_v2.1":
+            self.strategy_level = None
         return self
 
 
