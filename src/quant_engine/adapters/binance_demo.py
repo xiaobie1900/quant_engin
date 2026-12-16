@@ -7,6 +7,8 @@ from decimal import Decimal
 from typing import Any
 from urllib.parse import urlencode
 
+import httpx
+
 from quant_engine.adapters.execution_base import (
     ExchangeOrder,
     ExchangePosition,
@@ -90,19 +92,34 @@ class BinanceDemoExecutor(ExecutionAdapter):
     def _signed_request(self, method: str, path: str, params: dict[str, Any] | None = None) -> Any:
         if not self._binance.api_key or not self._binance.api_secret:
             raise RuntimeError("Binance API key/secret must be configured for signed requests")
-        payload = dict(params or {})
-        payload.setdefault("timestamp", int(time.time() * 1000))
-        payload.setdefault("recvWindow", 5000)
-        payload["signature"] = self.sign_params(payload, self._binance.api_secret)
 
         headers = {"X-MBX-APIKEY": self._binance.api_key}
-        with self._http_factory.create_sync_client(self._base_url) as client:
-            resp = client.request(method, path, params=payload, headers=headers)
-            if resp.is_error:
-                raise RuntimeError(
-                    f"Binance API error {resp.status_code} on {method} {path}: {resp.text}"
-                )
-            return resp.json()
+        max_attempts = 3
+        last_exc: Exception | None = None
+
+        for attempt in range(max_attempts):
+            # Re-sign on retry so timestamp stays fresh within recvWindow
+            payload = dict(params or {})
+            payload["timestamp"] = int(time.time() * 1000)
+            payload.setdefault("recvWindow", 5000)
+            payload["signature"] = self.sign_params(payload, self._binance.api_secret)
+            try:
+                with self._http_factory.create_sync_client(self._base_url) as client:
+                    resp = client.request(method, path, params=payload, headers=headers)
+                    if resp.is_error:
+                        raise RuntimeError(
+                            f"Binance API error {resp.status_code} on {method} {path}: {resp.text}"
+                        )
+                    return resp.json()
+            except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
+                # Safe to retry because TCP/TLS handshake never completed (no order transmitted)
+                last_exc = exc
+                if attempt + 1 < max_attempts:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                raise
+        assert last_exc is not None
+        raise last_exc
 
     def place_order(self, order: OrderSpec) -> str:
         now_ms = int(time.time() * 1000)
