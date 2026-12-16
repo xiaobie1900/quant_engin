@@ -613,6 +613,9 @@ class WorkbenchTaskManager:
                         tf_pair = strat_exec_tf.value if is_single_tf else f"{strat_exec_tf.value}+{strat_ctx_tf.value}"
                         self._append_log(job, f"[{symbol}] 运行 {strat_id} ({tf_pair}) 70/30 IS/OOS 回测...")
                         strat_level = req.strategy_level if strat_id == "pa_v2.1" else None
+                        strat_risk = self._cfg.resolve_risk_config(
+                            req.risk_level, strategy_id=strat_id, symbol=symbol
+                        )
                         resolved_params = self._cfg.strategy.resolve_params(
                             strategy_id=strat_id,
                             symbol=symbol,
@@ -621,7 +624,7 @@ class WorkbenchTaskManager:
                         )
                         runner = BacktestRunner(
                             instrument=instrument,
-                            risk_config=effective_risk,
+                            risk_config=strat_risk,
                             initial_equity=initial_equity,
                             store=store,
                             strategy_id=strat_id,

@@ -234,6 +234,7 @@ def main() -> None:
                     else (Timeframe.H1 if strat_id == "pa_v1_mvp" and args.compare else (ctx_tf or Timeframe.H1))
                 )
                 strat_level = args.strategy_level if strat_id == "pa_v2.1" else None
+                strat_risk = cfg.resolve_risk_config(args.risk_level, strategy_id=strat_id, symbol=symbol)
                 resolved_params = cfg.strategy.resolve_params(
                     strategy_id=strat_id,
                     symbol=symbol,
@@ -242,7 +243,7 @@ def main() -> None:
                 )
                 runner = BacktestRunner(
                     instrument=instrument,
-                    risk_config=effective_risk,
+                    risk_config=strat_risk,
                     initial_equity=initial_equity,
                     store=store,
                     strategy_id=strat_id,

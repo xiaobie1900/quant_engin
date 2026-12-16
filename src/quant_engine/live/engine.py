@@ -45,7 +45,7 @@ class LiveTradingEngine:
         strategy_level: str | None = None,
     ) -> None:
         self._cfg = config
-        self._effective_risk = config.resolve_risk_config(risk_level)
+        self._effective_risk = config.resolve_risk_config(risk_level, strategy_id=strategy_id)
         self._risk_level = risk_level
         self._strategy_level = strategy_level if strategy_id == "pa_v2.1" else None
         self._instruments = config.instrument_map()

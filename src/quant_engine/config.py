@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from quant_engine.domain.enums import AssetClass, EnvMode, SessionCalendar, Timeframe
@@ -228,6 +228,24 @@ class SymbolOverride(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class StrategySymbolConfig(BaseModel):
+    """Per-symbol configuration nested under a strategy (Strategy : Symbol = 1 : N)."""
+
+    exec_tf: Timeframe | None = None
+    ctx_tf: Timeframe | None = None
+    risk: dict[str, Any] = Field(default_factory=dict)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategyEntryConfig(BaseModel):
+    """Unified per-strategy block: Risk (1:1) + Params + Profiles + Symbols (1:N)."""
+
+    risk: dict[str, Any] = Field(default_factory=dict)
+    params: dict[str, Any] = Field(default_factory=dict)
+    profiles: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    symbols: dict[str, StrategySymbolConfig] = Field(default_factory=dict)
+
+
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """Recursively merge override dictionary into a copy of base."""
     merged = dict(base)
@@ -429,6 +447,45 @@ class StrategyProfileConfig(BaseModel):
             },
         }
     )
+
+    # Unified strategy-centric configuration blocks (Risk : Strategy : Symbol = 1 : 1 : N)
+    strategies: dict[str, StrategyEntryConfig] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _sync_from_strategies_blocks(self) -> "StrategyProfileConfig":
+        """Project nested `strategies.<id>` blocks onto legacy flat maps for seamless compatibility."""
+        for sid, entry in self.strategies.items():
+            if entry.params:
+                existing = self.global_defaults.get(sid, {})
+                self.global_defaults[sid] = _deep_merge(existing, entry.params)
+            if entry.profiles:
+                existing_profiles = dict(self.strategy_profiles.get(sid, {}))
+                for lvl, prof in entry.profiles.items():
+                    existing_profiles[lvl] = _deep_merge(existing_profiles.get(lvl, {}), prof)
+                self.strategy_profiles[sid] = existing_profiles
+            for sym, sym_cfg in entry.symbols.items():
+                scoped_key = f"{sid}:{sym}"
+                if sym_cfg.exec_tf is not None:
+                    self.strategy_exec_tfs[scoped_key] = sym_cfg.exec_tf
+                if sym_cfg.params:
+                    self.active_snapshots[scoped_key] = dict(sym_cfg.params)
+        return self
+
+    def resolve_risk_overrides(
+        self,
+        strategy_id: str | None = None,
+        symbol: str | None = None,
+    ) -> dict[str, Any]:
+        """Collect per-strategy (1:1) and optional per-symbol (1:N) risk overrides."""
+        if not strategy_id:
+            return {}
+        entry = self.strategies.get(strategy_id)
+        if entry is None:
+            return {}
+        overrides = dict(entry.risk)
+        if symbol and symbol in entry.symbols and entry.symbols[symbol].risk:
+            overrides = _deep_merge(overrides, entry.symbols[symbol].risk)
+        return overrides
 
     def resolve_exec_tf(
         self,
@@ -653,18 +710,42 @@ class AppConfig(BaseSettings):
     def instrument_map(self) -> dict[str, InstrumentSpec]:
         return {item.symbol: item.to_instrument() for item in self.symbols}
 
-    def resolve_risk_config(self, risk_level: str | None = None) -> RiskConfig:
-        """Resolve RiskConfig by preset name ('conservative' | 'moderate' | 'aggressive'), or default."""
-        if risk_level is None or not risk_level.strip() or risk_level.strip().lower() == "default":
+    def resolve_risk_config(
+        self,
+        risk_level: str | None = None,
+        *,
+        strategy_id: str | None = None,
+        symbol: str | None = None,
+    ) -> RiskConfig:
+        """Resolve RiskConfig with optional 1:1 strategy and 1:N symbol overrides.
+
+        Priority:
+          - Explicit risk_level preset (conservative | moderate | aggressive) -> symbol risk override (if any)
+          - Default (None / 'default'): global self.risk -> strategy.strategies[strategy_id].risk -> symbol risk
+        """
+        if risk_level is not None and risk_level.strip() and risk_level.strip().lower() != "default":
+            key = risk_level.strip().lower()
+            defaults = default_risk_presets()
+            if key in self.risk_presets:
+                base = self.risk_presets[key]
+            elif key in defaults:
+                base = defaults[key]
+            else:
+                allowed = ", ".join(RISK_LEVEL_ORDER)
+                raise ValueError(f"Unsupported risk_level '{risk_level}'. Allowed: {allowed}")
+            # Explicit preset can still be fine-tuned by per-symbol risk overrides if configured
+            if strategy_id and symbol:
+                entry = self.strategy.strategies.get(strategy_id)
+                if entry is not None and symbol in entry.symbols and entry.symbols[symbol].risk:
+                    merged = _deep_merge(base.model_dump(), entry.symbols[symbol].risk)
+                    return RiskConfig.model_validate(merged)
+            return base
+
+        overrides = self.strategy.resolve_risk_overrides(strategy_id, symbol)
+        if not overrides:
             return self.risk
-        key = risk_level.strip().lower()
-        defaults = default_risk_presets()
-        if key in self.risk_presets:
-            return self.risk_presets[key]
-        if key in defaults:
-            return defaults[key]
-        allowed = ", ".join(RISK_LEVEL_ORDER)
-        raise ValueError(f"Unsupported risk_level '{risk_level}'. Allowed: {allowed}")
+        merged = _deep_merge(self.risk.model_dump(), overrides)
+        return RiskConfig.model_validate(merged)
 
     def all_risk_presets(self) -> dict[str, RiskConfig]:
         """Return ordered Conservative / Moderate / Aggressive presets (YAML overrides merged onto defaults)."""

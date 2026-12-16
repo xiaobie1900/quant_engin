@@ -52,7 +52,7 @@ async def _run() -> None:
     executor = BinanceDemoExecutor(cfg.binance, cfg.proxy)
     exec_tf = Timeframe(args.exec_tf)
     ctx_tf = None if args.strategy == "pa_v2.1" else (Timeframe(args.ctx_tf) if args.ctx_tf else Timeframe.H1)
-    effective_risk = cfg.resolve_risk_config(args.risk_level)
+    effective_risk = cfg.resolve_risk_config(args.risk_level, strategy_id=args.strategy)
     strat_level = args.strategy_level if args.strategy == "pa_v2.1" else None
     print(
         f"Risk Profile: {args.risk_level or 'yaml-default'} "

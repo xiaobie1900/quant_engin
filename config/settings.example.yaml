@@ -1,19 +1,16 @@
 # ==============================================================================
-# Quant Engine 核心配置模板（1 × N 分层架构）
+# Quant Engine 核心配置模板（风控 : 策略 : 个股 = 1 : 1 : N，分块规整结构）
 # ==============================================================================
-# 参数与策略关系说明：
-#   1. 风险参数 (risk / risk_presets)       : 1 × N，全策略共享同一套组合风控与三档风控模板
-#   2. 底层参数 (strategy.base_params)      : 1 × N，跨策略共享的指标/止损缓冲/保本/超时等底层参数
-#   3. 策略专属 (strategy.global_defaults)  : 1 × 1，各策略独有参数基线（合并在 base_params 之上）
-#   4. 预设/快照 (strategy_profiles / active_snapshots): 针对策略档位或单品种的最终覆写层
-#
-# 继承优先级（后者覆盖前者）：
-#   base_params (1×N) -> global_defaults[strategy_id] -> asset_class_profiles
-#   -> symbol_overrides -> strategy_profiles[level] 或 active_snapshots[strategy:symbol]
+# 配置层级与继承顺序（后者覆写前者）：
+#   - 风控参数：全局 risk / risk_presets -> strategy.strategies.<策略>.risk (1:1)
+#               -> strategy.strategies.<策略>.symbols.<个股>.risk (可选微调)
+#   - 策略参数：strategy.base_params (1×N 底层共享) -> strategy.strategies.<策略>.params
+#               -> asset_class_profiles -> symbol_overrides
+#               -> profiles.<档位>（指定 --strategy-level）或 symbols.<个股>.params（默认快照）
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
-# 零、基础设施配置（网络代理 / 物理隔离存储）
+# 一、基础设施与品种合约规格
 # ------------------------------------------------------------------------------
 proxy:
   # false = 自动跟随操作系统/VPN 系统代理；仅在需要覆盖特定端口时改为 true（或在 .env 中配置 QE_PROXY__*）
@@ -29,288 +26,6 @@ storage:
   mainnet_db_path: "data/mainnet.db"
   parquet_dir: "data/parquet"
 
-# ------------------------------------------------------------------------------
-# 一、风险参数（1 × N：所有策略共享的组合风控网关配置）
-# ------------------------------------------------------------------------------
-risk:
-  risk_per_trade_pct: "0.01"          # 单笔风险占净值比例 (1.0%)
-  max_portfolio_risk_pct: "0.025"     # 组合总在途风险上限 (2.5%)
-  max_correlated_risk_pct: "0.018"    # 同相关性组同向风险上限 (1.8%，如 BTC+ETH)
-  max_positions_per_symbol: 1         # 单品种最大并发持仓/挂单数
-  allow_hedge: false                  # 是否允许单品种双向对冲
-  min_stop_loss_pct: "0.0025"         # 最小止损距离百分比 (0.25%，低于触发 SL_TOO_TIGHT)
-  min_rr_ratio: "1.5"                 # 最小盈亏比空间要求 (1.5R)
-  daily_loss_limit_pct: "0.03"        # 日内亏损熔断线 (-3.0%)
-  max_consecutive_losses: 5           # 连续亏损熔断次数
-  max_leverage: "5"                   # 单笔最大名义杠杆
-  max_signal_staleness_ms: 10000      # Webhook 信号最大允许延迟 (ms)
-  max_fee_to_risk_ratio: "0.15"       # 最大预估往返费损 / 1R 比例 (15%)
-
-# 三档共享风控预设（1 × N，供全部策略通过 --risk-level 或界面一键切换）
-risk_presets:
-  conservative:
-    risk_per_trade_pct: "0.005"       # 0.5% per trade（低回撤优先）
-    max_portfolio_risk_pct: "0.012"   # 1.2% total open risk
-    max_correlated_risk_pct: "0.008"  # 0.8% same-direction cap（禁止 BTC+ETH 同向双开）
-    max_positions_per_symbol: 1
-    allow_hedge: false
-    min_stop_loss_pct: "0.0035"       # 0.35% min SL distance
-    min_rr_ratio: "1.5"
-    daily_loss_limit_pct: "0.015"     # -1.5% daily circuit breaker
-    max_consecutive_losses: 3
-    max_leverage: "3"
-    max_signal_staleness_ms: 10000
-    max_fee_to_risk_ratio: "0.14"     # 14% 严格摩擦过滤
-  moderate:
-    risk_per_trade_pct: "0.01"        # 1.0% per trade（收益/回撤最均衡）
-    max_portfolio_risk_pct: "0.025"   # 2.5% total open risk
-    max_correlated_risk_pct: "0.018"  # 1.8% same-direction cap
-    max_positions_per_symbol: 1
-    allow_hedge: false
-    min_stop_loss_pct: "0.0025"
-    min_rr_ratio: "1.5"
-    daily_loss_limit_pct: "0.03"      # -3.0% daily circuit breaker
-    max_consecutive_losses: 5
-    max_leverage: "5"
-    max_signal_staleness_ms: 10000
-    max_fee_to_risk_ratio: "0.15"
-  aggressive:
-    risk_per_trade_pct: "0.02"        # 2.0% per trade（高增长弹性）
-    max_portfolio_risk_pct: "0.060"   # 6.0% total open risk
-    max_correlated_risk_pct: "0.040"  # 4.0% same-direction cap（允许 BTC+ETH 同向并发）
-    max_positions_per_symbol: 1
-    allow_hedge: false
-    min_stop_loss_pct: "0.0025"
-    min_rr_ratio: "1.5"
-    daily_loss_limit_pct: "0.04"      # -4.0% daily circuit breaker（两笔满损即封顶）
-    max_consecutive_losses: 6
-    max_leverage: "8"
-    max_signal_staleness_ms: 10000
-    max_fee_to_risk_ratio: "0.15"
-
-# ------------------------------------------------------------------------------
-# 二、策略参数体系（底层参数 1 × N 共享 + 策略专属默认 + 预设与快照）
-# ------------------------------------------------------------------------------
-strategy:
-  default_strategy_id: "pa_v2.1"
-  exec_tf: "15m"
-  ctx_tf: "1h"
-  strategy_exec_tfs:
-    "pa_v2.1:BTCUSDT": "15m"
-    "pa_v2.1:ETHUSDT": "30m"
-
-  # 2.1 底层通用参数（1 × N：所有策略 pa_v1_mvp / pa_v2 / pa_v2.1 及未来策略共同继承）
-  base_params:
-    ema_period: 20                    # 核心均线周期 (EMA20)
-    atr_period: 14                    # 波动率周期 (ATR14)
-    sl_buffer_atr: "0.25"             # 初始结构止损外加 ATR 缓冲倍数
-    entry_ttl_bars: 3                 # 入场挂单最大等待 K 线数
-    min_bars_between_signals: 2       # 相邻信号最小冷却 K 线数
-    be_trigger_r: "1.20"              # 触发移至保本位的浮盈 R 倍数
-    be_fee_buffer_r: "0.08"           # 保本位覆盖双边手续费的 R 缓冲
-    partial_close_pct: "0.50"         # 波段模式分批止盈平仓比例
-    time_stop_bars: 24                # 持仓超时平仓 K 线数
-
-  # 2.2 策略专属默认参数（各策略独有参数，自动继承上方 base_params 并按需覆写）
-  global_defaults:
-    "pa_v1_mvp": {}
-
-    "pa_v2.1":
-      # L0: K 线解剖与信号 K 质量
-      trend_bar_body_ratio: "0.50"    # 趋势 K 最小实体占比
-      trend_bar_clv_min: "0.66"       # 趋势 K 最小 CLV
-      doji_body_ratio: "0.20"         # 十字星最大实体占比
-      climax_bar_atr: "2.40"          # 高潮 K 振幅上限 (ATR 倍数)
-      min_bar_atr: "0.25"             # 极小 K 振幅下限 (ATR 倍数)
-      signal_bar_clv_min: "0.60"      # 信号 K 最小 CLV 门槛
-      # L1: 单周期上下文与波段结构
-      ema_slope_lookback: 10          # EMA 斜率回看 K 线数
-      minor_swing_lr: 2               # 小波段极值左右确认 K 线数
-      major_swing_lr: 5               # 大波段极值左右确认 K 线数
-      tr_lookback: 24                 # 交易区间检测滚动窗口
-      tr_overlap_threshold: "0.50"    # 交易区间最小 K 线重叠度
-      tr_ema_slope_max_atr: "0.08"    # 交易区间允许最大 EMA 斜率 (ATR)
-      ema_gap_streak_min: 20          # 触发 FIRST_EMA_GAP 所需连续缺口 K 数
-      # L2: Always-In 与 5 态市场周期
-      ai_consec_trend_bars: 2         # 触发 Always-In 翻转所需连续强趋势 K 数
-      tight_channel_max_pb_atr: "1.30" # 窄通道允许最大回调深度 (ATR)
-      barbwire_lookback: 5            # 铁丝网检测窗口
-      barbwire_doji_count: 3          # 铁丝网窗口内最少十字星数
-      barbwire_overlap_min: "0.62"    # 铁丝网最低 K 线重叠度
-      # L4: 九大 Brooks Setup 开关
-      enable_h2_l2_ema: true
-      enable_h1_l1_tight: true
-      enable_first_ema_gap: true
-      enable_breakout_pullback: true
-      enable_failed_breakout: true
-      enable_tr_fade: false
-      enable_wedge_reversal: true
-      enable_double_top_bottom: true
-      enable_mtr: true
-      # L5: 交易者方程与先验胜率
-      scalp_target_r: "1.50"          # 剥头皮默认限价止盈倍数 (R)
-      swing_target_r: "2.20"          # 波段默认参考目标倍数 (R)
-      min_ev_r: "0.02"                # 交易者方程净期望最低放行门槛 (R)
-      wr_tight_trend: "0.58"          # 先验胜率：窄通道/首次缺口
-      wr_broad_pullback: "0.52"       # 先验胜率：宽通道二次回调
-      wr_breakout_pb: "0.55"          # 先验胜率：突破回踩
-      wr_tr_fade: "0.56"              # 先验胜率：区间高抛低吸
-      wr_failed_bo: "0.58"            # 先验胜率：假突破回归
-      wr_reversal_2nd: "0.42"         # 先验胜率：MTR/楔形/双顶底二次反转
-      # L6: PA 驱动持仓顾问
-      trail_buffer_atr: "0.15"        # 小波段结构追踪止损 ATR 缓冲
-      enable_weak_ft_tighten: false   # 衰竭弱跟进主动收紧止损开关
-      enable_strong_reversal_exit: true # Always-In 翻转/强反向连续 K 主动离场
-
-    "pa_v2":
-      enable_h2_l2: true
-      enable_bo_retest: true
-      enable_failed_bo_sweep: true
-      enable_mtr_reversal: false
-      allow_h1_in_strong_trend: true
-      min_clv: "0.60"
-      min_body_ratio: "0.50"
-      min_wick_ratio: "0.45"
-      min_bar_atr: "0.35"
-      max_bar_atr: "2.40"
-      sl_buffer_atr: "0.15"
-      entry_mode: "STOP_CONFIRM"
-      partial_target_r: "1.5"
-      fixed_tp_r: "1.8"
-      use_limit_partial_tp: true
-      trail_mode: "STRUCTURE_SWING"
-      trail_lookback_bars: 4
-      premise_invalid_bars: 2
-      enable_premise_invalidation: true
-
-  # 2.3 策略三档预设覆写层（经 4 折 WFO + 联合组合寻优，通过 --strategy-level 或界面选择）
-  strategy_profiles:
-    "pa_v2.1":
-      conservative:
-        enable_h2_l2_ema: true
-        enable_h1_l1_tight: true
-        enable_first_ema_gap: true
-        enable_breakout_pullback: false
-        enable_failed_breakout: true
-        enable_tr_fade: false
-        enable_wedge_reversal: true
-        enable_double_top_bottom: false
-        enable_mtr: true
-        trend_bar_body_ratio: "0.60"
-        trend_bar_clv_min: "0.64"
-        signal_bar_clv_min: "0.62"
-        min_ev_r: "0.05"
-        sl_buffer_atr: "0.15"
-        scalp_target_r: "1.60"
-        swing_target_r: "2.20"
-        partial_close_pct: "0.70"
-        be_trigger_r: "1.40"
-        be_fee_buffer_r: "0.10"
-        trail_buffer_atr: "0.15"
-        time_stop_bars: 16
-        entry_ttl_bars: 2
-        min_bars_between_signals: 3
-        enable_strong_reversal_exit: false
-        enable_weak_ft_tighten: true
-      moderate:
-        enable_h2_l2_ema: true
-        enable_h1_l1_tight: true
-        enable_first_ema_gap: true
-        enable_breakout_pullback: false
-        enable_failed_breakout: true
-        enable_tr_fade: false
-        enable_wedge_reversal: true
-        enable_double_top_bottom: false
-        enable_mtr: true
-        trend_bar_body_ratio: "0.60"
-        trend_bar_clv_min: "0.60"
-        signal_bar_clv_min: "0.58"
-        min_ev_r: "0.02"
-        sl_buffer_atr: "0.15"
-        scalp_target_r: "1.80"
-        swing_target_r: "2.40"
-        partial_close_pct: "0.60"
-        be_trigger_r: "1.60"
-        be_fee_buffer_r: "0.10"
-        trail_buffer_atr: "0.12"
-        time_stop_bars: 20
-        entry_ttl_bars: 2
-        min_bars_between_signals: 2
-        enable_strong_reversal_exit: false
-        enable_weak_ft_tighten: true
-      aggressive:
-        enable_h2_l2_ema: true
-        enable_h1_l1_tight: true
-        enable_first_ema_gap: true
-        enable_breakout_pullback: false
-        enable_failed_breakout: true
-        enable_tr_fade: true
-        enable_wedge_reversal: true
-        enable_double_top_bottom: true
-        enable_mtr: true
-        trend_bar_body_ratio: "0.48"
-        trend_bar_clv_min: "0.60"
-        signal_bar_clv_min: "0.52"
-        min_ev_r: "0.00"
-        sl_buffer_atr: "0.20"
-        scalp_target_r: "2.00"
-        swing_target_r: "2.60"
-        partial_close_pct: "0.50"
-        be_trigger_r: "1.60"
-        be_fee_buffer_r: "0.08"
-        trail_buffer_atr: "0.15"
-        time_stop_bars: 28
-        entry_ttl_bars: 3
-        min_bars_between_signals: 1
-        enable_strong_reversal_exit: false
-        enable_weak_ft_tighten: false
-
-  # 2.4 按「策略:品种」激活的默认实盘/回测快照（strategy_level 未指定时生效）
-  active_snapshots:
-    "pa_v2.1:BTCUSDT":
-      enable_h2_l2_ema: true
-      enable_h1_l1_tight: true
-      enable_first_ema_gap: true
-      enable_breakout_pullback: true
-      enable_failed_breakout: true
-      enable_tr_fade: false
-      enable_wedge_reversal: true
-      enable_double_top_bottom: true
-      enable_mtr: true
-      signal_bar_clv_min: "0.60"
-      sl_buffer_atr: "0.30"
-      scalp_target_r: "2.00"
-      swing_target_r: "2.00"
-      partial_close_pct: "0.50"
-      be_trigger_r: "1.20"
-      trail_buffer_atr: "0.15"
-      time_stop_bars: 28
-      enable_strong_reversal_exit: true
-      enable_weak_ft_tighten: false
-    "pa_v2.1:ETHUSDT":
-      enable_h2_l2_ema: true
-      enable_h1_l1_tight: false
-      enable_first_ema_gap: false
-      enable_breakout_pullback: false
-      enable_failed_breakout: true
-      enable_tr_fade: false
-      enable_wedge_reversal: true
-      enable_double_top_bottom: true
-      enable_mtr: true
-      signal_bar_clv_min: "0.55"
-      sl_buffer_atr: "0.30"
-      scalp_target_r: "1.20"
-      swing_target_r: "2.60"
-      partial_close_pct: "0.50"
-      be_trigger_r: "1.80"
-      trail_buffer_atr: "0.15"
-      time_stop_bars: 20
-      enable_strong_reversal_exit: false
-      enable_weak_ft_tighten: false
-
-# ------------------------------------------------------------------------------
-# 三、交易品种与合约规格（1 × N：全策略共享合约精度与费率模型）
-# ------------------------------------------------------------------------------
 symbols:
   - symbol: "BTCUSDT"
     tick_size: "0.1"
@@ -324,3 +39,325 @@ symbols:
     min_notional: "100"
     correlation_group: "CRYPTO_MAJOR"
     asset_class: "CRYPTO_PERP"
+
+# ------------------------------------------------------------------------------
+# 二、全局兜底风控与三档风控预设（--risk-level 快捷切换）
+# ------------------------------------------------------------------------------
+risk_presets:
+  conservative:
+    risk_per_trade_pct: "0.005"       # 0.5% 单笔风险（低回撤优先）
+    max_portfolio_risk_pct: "0.012"   # 1.2% 组合总风险
+    max_correlated_risk_pct: "0.008"  # 0.8% 同向相关性上限（禁 BTC+ETH 同向双开）
+    max_positions_per_symbol: 1
+    allow_hedge: false
+    min_stop_loss_pct: "0.0035"       # 0.35% 最小止损距离
+    min_rr_ratio: "1.5"
+    daily_loss_limit_pct: "0.015"     # -1.5% 日内熔断
+    max_consecutive_losses: 3
+    max_leverage: "3"
+    max_signal_staleness_ms: 10000
+    max_fee_to_risk_ratio: "0.14"     # 14% 严格费损过滤
+  moderate:
+    risk_per_trade_pct: "0.01"        # 1.0% 单笔风险（收益/回撤最均衡）
+    max_portfolio_risk_pct: "0.025"   # 2.5% 组合总风险
+    max_correlated_risk_pct: "0.018"  # 1.8% 同向相关性上限
+    max_positions_per_symbol: 1
+    allow_hedge: false
+    min_stop_loss_pct: "0.0025"       # 0.25% 最小止损距离
+    min_rr_ratio: "1.5"
+    daily_loss_limit_pct: "0.03"      # -3.0% 日内熔断
+    max_consecutive_losses: 5
+    max_leverage: "5"
+    max_signal_staleness_ms: 10000
+    max_fee_to_risk_ratio: "0.15"     # 15% 费损过滤
+  aggressive:
+    risk_per_trade_pct: "0.02"        # 2.0% 单笔风险（高增长弹性）
+    max_portfolio_risk_pct: "0.060"   # 6.0% 组合总风险
+    max_correlated_risk_pct: "0.040"  # 4.0% 同向相关性上限（允许 BTC+ETH 同向并发）
+    max_positions_per_symbol: 1
+    allow_hedge: false
+    min_stop_loss_pct: "0.0025"
+    min_rr_ratio: "1.5"
+    daily_loss_limit_pct: "0.04"      # -4.0% 日内熔断（两笔满损封顶）
+    max_consecutive_losses: 6
+    max_leverage: "8"
+    max_signal_staleness_ms: 10000
+    max_fee_to_risk_ratio: "0.15"
+
+# ------------------------------------------------------------------------------
+# 三、策略配置中心（核心结构：风控参数 : 策略 : 个股 = 1 : 1 : N）
+# ------------------------------------------------------------------------------
+strategy:
+  default_strategy_id: "pa_v2.1"
+  exec_tf: "15m"
+  ctx_tf: "1h"
+
+  # 3.1 跨策略底层共享参数（1 × N：所有策略自动继承）
+  base_params:
+    ema_period: 20                    # 核心均线周期 (EMA20)
+    atr_period: 14                    # 波动率周期 (ATR14)
+    sl_buffer_atr: "0.25"             # 初始结构止损外加 ATR 缓冲倍数
+    entry_ttl_bars: 3                 # 入场挂单最大等待 K 线数
+    min_bars_between_signals: 2       # 相邻信号最小冷却 K 线数
+    be_trigger_r: "1.20"              # 触发移至保本位的浮盈 R 倍数
+    be_fee_buffer_r: "0.08"           # 保本位覆盖双边手续费的 R 缓冲
+    partial_close_pct: "0.50"         # 波段模式分批止盈平仓比例
+    time_stop_bars: 24                # 持仓超时平仓 K 线数
+
+  # 3.2 按策略聚合配置（每个策略内分块：risk 风控 / params 策略参数 / profiles 预设 / symbols 个股 1×N）
+  strategies:
+    # ==========================================================================
+    # 策略一：pa_v2.1（纯单周期 Al Brooks 价格行为引擎 · 当前主力）
+    # ==========================================================================
+    "pa_v2.1":
+      # [块 1] 风控参数（与 pa_v2.1 1:1 绑定，下属个股默认继承）
+      risk:
+        risk_per_trade_pct: "0.01"
+        max_portfolio_risk_pct: "0.025"
+        max_correlated_risk_pct: "0.018"
+        max_positions_per_symbol: 1
+        allow_hedge: false
+        min_stop_loss_pct: "0.0025"
+        min_rr_ratio: "1.5"
+        daily_loss_limit_pct: "0.03"
+        max_consecutive_losses: 5
+        max_leverage: "5"
+        max_signal_staleness_ms: 10000
+        max_fee_to_risk_ratio: "0.15"
+
+      # [块 2] 策略参数基线（与 base_params 合并构成完整 PaV21Config 48 项参数）
+      params:
+        # L0: K 线解剖与信号 K 质量
+        trend_bar_body_ratio: "0.50"
+        trend_bar_clv_min: "0.66"
+        doji_body_ratio: "0.20"
+        climax_bar_atr: "2.40"
+        min_bar_atr: "0.25"
+        signal_bar_clv_min: "0.60"
+        # L1: 单周期上下文与波段结构
+        ema_slope_lookback: 10
+        minor_swing_lr: 2
+        major_swing_lr: 5
+        tr_lookback: 24
+        tr_overlap_threshold: "0.50"
+        tr_ema_slope_max_atr: "0.08"
+        ema_gap_streak_min: 20
+        # L2: Always-In 与 5 态市场周期
+        ai_consec_trend_bars: 2
+        tight_channel_max_pb_atr: "1.30"
+        barbwire_lookback: 5
+        barbwire_doji_count: 3
+        barbwire_overlap_min: "0.62"
+        # L4: 九大 Brooks Setup 开关
+        enable_h2_l2_ema: true
+        enable_h1_l1_tight: true
+        enable_first_ema_gap: true
+        enable_breakout_pullback: true
+        enable_failed_breakout: true
+        enable_tr_fade: false
+        enable_wedge_reversal: true
+        enable_double_top_bottom: true
+        enable_mtr: true
+        # L5: 交易者方程与先验胜率
+        scalp_target_r: "1.50"
+        swing_target_r: "2.20"
+        min_ev_r: "0.02"
+        wr_tight_trend: "0.58"
+        wr_broad_pullback: "0.52"
+        wr_breakout_pb: "0.55"
+        wr_tr_fade: "0.56"
+        wr_failed_bo: "0.58"
+        wr_reversal_2nd: "0.42"
+        # L6: PA 驱动持仓顾问
+        trail_buffer_atr: "0.15"
+        enable_weak_ft_tighten: false
+        enable_strong_reversal_exit: true
+
+      # [块 3] 三档策略预设（经 4 折 WFO 寻优，--strategy-level 切换）
+      profiles:
+        conservative:
+          enable_h2_l2_ema: true
+          enable_h1_l1_tight: true
+          enable_first_ema_gap: true
+          enable_breakout_pullback: false
+          enable_failed_breakout: true
+          enable_tr_fade: false
+          enable_wedge_reversal: true
+          enable_double_top_bottom: false
+          enable_mtr: true
+          trend_bar_body_ratio: "0.60"
+          trend_bar_clv_min: "0.64"
+          signal_bar_clv_min: "0.62"
+          min_ev_r: "0.05"
+          sl_buffer_atr: "0.15"
+          scalp_target_r: "1.60"
+          swing_target_r: "2.20"
+          partial_close_pct: "0.70"
+          be_trigger_r: "1.40"
+          be_fee_buffer_r: "0.10"
+          trail_buffer_atr: "0.15"
+          time_stop_bars: 16
+          entry_ttl_bars: 2
+          min_bars_between_signals: 3
+          enable_strong_reversal_exit: false
+          enable_weak_ft_tighten: true
+        moderate:
+          enable_h2_l2_ema: true
+          enable_h1_l1_tight: true
+          enable_first_ema_gap: true
+          enable_breakout_pullback: false
+          enable_failed_breakout: true
+          enable_tr_fade: false
+          enable_wedge_reversal: true
+          enable_double_top_bottom: false
+          enable_mtr: true
+          trend_bar_body_ratio: "0.60"
+          trend_bar_clv_min: "0.60"
+          signal_bar_clv_min: "0.58"
+          min_ev_r: "0.02"
+          sl_buffer_atr: "0.15"
+          scalp_target_r: "1.80"
+          swing_target_r: "2.40"
+          partial_close_pct: "0.60"
+          be_trigger_r: "1.60"
+          be_fee_buffer_r: "0.10"
+          trail_buffer_atr: "0.12"
+          time_stop_bars: 20
+          entry_ttl_bars: 2
+          min_bars_between_signals: 2
+          enable_strong_reversal_exit: false
+          enable_weak_ft_tighten: true
+        aggressive:
+          enable_h2_l2_ema: true
+          enable_h1_l1_tight: true
+          enable_first_ema_gap: true
+          enable_breakout_pullback: false
+          enable_failed_breakout: true
+          enable_tr_fade: true
+          enable_wedge_reversal: true
+          enable_double_top_bottom: true
+          enable_mtr: true
+          trend_bar_body_ratio: "0.48"
+          trend_bar_clv_min: "0.60"
+          signal_bar_clv_min: "0.52"
+          min_ev_r: "0.00"
+          sl_buffer_atr: "0.20"
+          scalp_target_r: "2.00"
+          swing_target_r: "2.60"
+          partial_close_pct: "0.50"
+          be_trigger_r: "1.60"
+          be_fee_buffer_r: "0.08"
+          trail_buffer_atr: "0.15"
+          time_stop_bars: 28
+          entry_ttl_bars: 3
+          min_bars_between_signals: 1
+          enable_strong_reversal_exit: false
+          enable_weak_ft_tighten: false
+
+      # [块 4] 个股/标的专属配置（策略 × 个股 = 1 × N）
+      symbols:
+        BTCUSDT:
+          exec_tf: "15m"
+          risk: {}                    # 留空继承上方 pa_v2.1.risk；需要微调时直接写对应风控键
+          params:
+            enable_h2_l2_ema: true
+            enable_h1_l1_tight: true
+            enable_first_ema_gap: true
+            enable_breakout_pullback: true
+            enable_failed_breakout: true
+            enable_tr_fade: false
+            enable_wedge_reversal: true
+            enable_double_top_bottom: true
+            enable_mtr: true
+            signal_bar_clv_min: "0.60"
+            sl_buffer_atr: "0.30"
+            scalp_target_r: "2.00"
+            swing_target_r: "2.00"
+            partial_close_pct: "0.50"
+            be_trigger_r: "1.20"
+            trail_buffer_atr: "0.15"
+            time_stop_bars: 28
+            enable_strong_reversal_exit: true
+            enable_weak_ft_tighten: false
+        ETHUSDT:
+          exec_tf: "30m"
+          risk: {}
+          params:
+            enable_h2_l2_ema: true
+            enable_h1_l1_tight: false
+            enable_first_ema_gap: false
+            enable_breakout_pullback: false
+            enable_failed_breakout: true
+            enable_tr_fade: false
+            enable_wedge_reversal: true
+            enable_double_top_bottom: true
+            enable_mtr: true
+            signal_bar_clv_min: "0.55"
+            sl_buffer_atr: "0.30"
+            scalp_target_r: "1.20"
+            swing_target_r: "2.60"
+            partial_close_pct: "0.50"
+            be_trigger_r: "1.80"
+            trail_buffer_atr: "0.15"
+            time_stop_bars: 20
+            enable_strong_reversal_exit: false
+            enable_weak_ft_tighten: false
+
+    # ==========================================================================
+    # 策略二：pa_v2（多周期 5 层价格行为引擎）
+    # ==========================================================================
+    "pa_v2":
+      risk:
+        risk_per_trade_pct: "0.01"
+        max_portfolio_risk_pct: "0.025"
+        max_correlated_risk_pct: "0.018"
+        max_positions_per_symbol: 1
+        allow_hedge: false
+        min_stop_loss_pct: "0.0025"
+        min_rr_ratio: "1.5"
+        daily_loss_limit_pct: "0.03"
+        max_consecutive_losses: 5
+        max_leverage: "5"
+        max_signal_staleness_ms: 10000
+        max_fee_to_risk_ratio: "0.15"
+      params:
+        enable_h2_l2: true
+        enable_bo_retest: true
+        enable_failed_bo_sweep: true
+        enable_mtr_reversal: false
+        allow_h1_in_strong_trend: true
+        min_clv: "0.60"
+        min_body_ratio: "0.50"
+        min_wick_ratio: "0.45"
+        min_bar_atr: "0.35"
+        max_bar_atr: "2.40"
+        sl_buffer_atr: "0.15"
+        entry_mode: "STOP_CONFIRM"
+        partial_target_r: "1.5"
+        fixed_tp_r: "1.8"
+        use_limit_partial_tp: true
+        trail_mode: "STRUCTURE_SWING"
+        trail_lookback_bars: 4
+        premise_invalid_bars: 2
+        enable_premise_invalidation: true
+      symbols: {}
+
+    # ==========================================================================
+    # 策略三：pa_v1_mvp（MVP 5m+1H 基线策略）
+    # ==========================================================================
+    "pa_v1_mvp":
+      risk:
+        risk_per_trade_pct: "0.01"
+        max_portfolio_risk_pct: "0.025"
+        max_correlated_risk_pct: "0.018"
+        max_positions_per_symbol: 1
+        allow_hedge: false
+        min_stop_loss_pct: "0.0025"
+        min_rr_ratio: "1.5"
+        daily_loss_limit_pct: "0.03"
+        max_consecutive_losses: 5
+        max_leverage: "5"
+        max_signal_staleness_ms: 10000
+        max_fee_to_risk_ratio: "0.15"
+      params: {}
+      symbols: {}

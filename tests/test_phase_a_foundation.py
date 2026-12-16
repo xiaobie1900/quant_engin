@@ -220,6 +220,56 @@ strategy:
     assert profiles["moderate"]["ema_period"] == 21
     assert profiles["moderate"]["wr_tight_trend"] == "0.61"
 
+    # 3. Verify Risk : Strategy : Symbol = 1 : 1 : N nested strategy blocks
+    nested_yaml = tmp_path / "nested_strategy.yaml"
+    nested_yaml.write_text(
+        """
+strategy:
+  base_params:
+    ema_period: 20
+  strategies:
+    pa_v2.1:
+      risk:
+        risk_per_trade_pct: "0.015"
+        max_leverage: "6"
+      params:
+        min_ev_r: "0.03"
+      symbols:
+        BTCUSDT:
+          exec_tf: "15m"
+          risk:
+            min_stop_loss_pct: "0.0030"
+          params:
+            scalp_target_r: "2.10"
+        ETHUSDT:
+          exec_tf: "30m"
+          risk: {}
+          params:
+            scalp_target_r: "1.30"
+    pa_v2:
+      risk:
+        risk_per_trade_pct: "0.008"
+      params:
+        min_clv: "0.65"
+""",
+        encoding="utf-8",
+    )
+    ncfg = AppConfig.from_yaml(nested_yaml)
+    assert ncfg.strategy.resolve_exec_tf("pa_v2.1", "BTCUSDT") is Timeframe.M15
+    assert ncfg.strategy.resolve_exec_tf("pa_v2.1", "ETHUSDT") is Timeframe.M30
+    assert ncfg.strategy.resolve_params("pa_v2.1", "BTCUSDT")["scalp_target_r"] == "2.10"
+    assert ncfg.strategy.resolve_params("pa_v2.1", "ETHUSDT")["scalp_target_r"] == "1.30"
+    # 1:1 strategy risk + 1:N symbol risk override
+    btc_risk = ncfg.resolve_risk_config(None, strategy_id="pa_v2.1", symbol="BTCUSDT")
+    eth_risk = ncfg.resolve_risk_config(None, strategy_id="pa_v2.1", symbol="ETHUSDT")
+    v2_risk = ncfg.resolve_risk_config(None, strategy_id="pa_v2")
+    assert btc_risk.risk_per_trade_pct == Decimal("0.015")
+    assert btc_risk.max_leverage == Decimal("6")
+    assert btc_risk.min_stop_loss_pct == Decimal("0.0030")
+    assert eth_risk.risk_per_trade_pct == Decimal("0.015")
+    assert eth_risk.min_stop_loss_pct == Decimal("0.0025")
+    assert v2_risk.risk_per_trade_pct == Decimal("0.008")
+
 
 def test_sqlite_lossless_phase2_migration_and_rationale_storage(tmp_path: Path) -> None:
     db_path = tmp_path / "pre_phase2.db"

@@ -192,15 +192,16 @@
 
 ## 2.1 参数继承与覆盖优先级
 
-在 `StrategyProfileConfig.resolve_params()`（[config.py](../src/quant_engine/config.py#L386-L435)）与 [settings.example.yaml](../config/settings.example.yaml) 中，采用 **1 × N 共享 + 分层覆写** 架构（**后者覆盖前者**）：
+在 `StrategyProfileConfig`（[config.py](../src/quant_engine/config.py)）与 [settings.example.yaml](../config/settings.example.yaml) 中，采用 **策略中心化分块结构（风控 : 策略 : 个股 = 1 : 1 : N）**，所有核心配置聚合在 `strategy.strategies.<策略名>` 下按模块分块（`risk` / `params` / `profiles` / `symbols`）：
 
-- **1 × N 风险参数层（`risk` / `risk_presets`）**：一份组合风控与三档预设，供所有策略共享复用。
-- **Layer -1（1 × N）：底层通用参数（`strategy.base_params`）** — `ema_period`、`atr_period`、`sl_buffer_atr`、`entry_ttl_bars`、`min_bars_between_signals`、`be_trigger_r`、`be_fee_buffer_r`、`partial_close_pct`、`time_stop_bars` 等跨策略共享底层参数，所有策略自动继承。
-- **Layer 0：策略专属默认（`strategy.global_defaults[strategy_id]`）** — 各策略独有参数完整基线（`PaV21Config` 全部 48 个字段由 `base_params` + `global_defaults["pa_v2.1"]` 100% 覆盖）。
-- **Layer 1：资产类别配置（`asset_class_profiles`）** — 按 `CRYPTO_PERP` / `US_EQUITY` / `PRECIOUS_METAL` / `ENERGY_FUTURES` 覆盖。
-- **Layer 2：品种覆盖（`symbol_overrides`）** — 针对单个交易对（如 `BTCUSDT`）的定制参数。
-- **Layer 3：策略预设档位或激活快照** — 若显式指定 `strategy_level`（`conservative` / `moderate` / `aggressive`），则加载对应档位；否则加载 `active_snapshots["<strategy_id>:<symbol>"]`。
-- **外部显式传入的 `active_snapshot` / CLI 参数** — 最高优先级。
+- **风控参数继承链（后者覆写前者）**：
+  - 全局默认 `risk`（或 `--risk-level` 指定的 `risk_presets`） → **`strategy.strategies.<策略>.risk`（1:1 策略风控）** → **`strategy.strategies.<策略>.symbols.<个股>.risk`（1:N 个股风控微调，留空则直接继承策略风控）**。
+- **策略参数继承链（后者覆写前者）**：
+  - **Layer -1（1 × N）**：`strategy.base_params`（跨策略共享底层参数：`ema_period`、`atr_period`、`sl_buffer_atr`、`entry_ttl_bars`、`min_bars_between_signals`、`be_trigger_r`、`be_fee_buffer_r`、`partial_close_pct`、`time_stop_bars`）。
+  - **Layer 0**：`strategy.strategies.<策略>.params`（各策略独有参数完整基线，与 `base_params` 合并 100% 覆盖 `PaV21Config` 全部 48 项）。
+  - **Layer 1 & 2**：`asset_class_profiles` → `symbol_overrides`。
+  - **Layer 3**：`profiles.<档位>`（显式指定 `--strategy-level` 时）或 `symbols.<个股>.params`（默认按标的生效的策略快照）。
+  - **外部显式传入的 `active_snapshot` / CLI 参数** — 最高优先级。
 
 ---
 
