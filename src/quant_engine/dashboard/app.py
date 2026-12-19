@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 import json
 from decimal import Decimal
+import os
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -12,9 +13,24 @@ from fastapi.staticfiles import StaticFiles
 
 from quant_engine.config import RISK_LEVEL_META, RISK_LEVEL_ORDER, AppConfig
 from quant_engine.strategy.pa_v2_1.config import PA_V21_PROFILE_META, PA_V21_PROFILE_ORDER
+from quant_engine.dashboard.event_tasks import (
+    EVENT_CHAMPION_META,
+    EVENT_DEFAULT_SYMBOLS,
+    EventLiveDaemonController,
+    evaluate_event_redlines,
+    get_event_parquet_summary,
+    submit_event_backtest_job,
+    submit_event_connectivity_job,
+    submit_event_data_sync_job,
+    submit_event_evolution_job,
+)
 from quant_engine.dashboard.schemas import (
     BacktestJobRequest,
     DataSyncRequest,
+    EventBacktestJobRequest,
+    EventDataSyncRequest,
+    EventEvolutionJobRequest,
+    EventLiveDaemonStartRequest,
     EvolutionJobRequest,
     JobSnapshot,
     LiveDaemonStartRequest,
@@ -23,12 +39,45 @@ from quant_engine.dashboard.schemas import (
 )
 from quant_engine.dashboard.tasks import LiveDaemonController, WorkbenchTaskManager
 from quant_engine.domain.enums import DataSliceMode, EnvMode, OrderPurpose, Timeframe
+from quant_engine.storage.event_parquet_store import EventParquetStore
+from quant_engine.storage.event_sqlite_store import EventSQLiteStore
 from quant_engine.storage.sqlite_store import SQLiteStore
 from quant_engine.strategy.registry import default_strategy_registry
 
 STATIC_DIR = Path(__file__).parent / "static"
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 ZERO = Decimal("0")
+EVENT_STRATEGY_IDS = frozenset({"ec_v1"})
+
+PA_STRATEGY_META: dict[str, dict[str, Any]] = {
+    "pa_v1_mvp": {
+        "label": "pa_v1_mvp (5m+1h MVP 基准)",
+        "single_tf": False,
+        "default_exec_tf": "5m",
+        "default_ctx_tf": "1h",
+        "default_evo_tfs": ["5m+1h", "15m+1h"],
+        "has_strategy_level": False,
+        "summary": "多周期 1H KeyZones + 4 态 MarketRegime，包含 3 个基础 Scenario（BREAKOUT_AIL / TREND_PULLBACK / RANGE_SWEEP）。",
+    },
+    "pa_v2": {
+        "label": "pa_v2 (15m+1h 多周期结构)",
+        "single_tf": False,
+        "default_exec_tf": "15m",
+        "default_ctx_tf": "1h",
+        "default_evo_tfs": ["5m+1h", "15m+1h", "15m+4h"],
+        "has_strategy_level": False,
+        "summary": "5 层多周期结构化 PA（HTF BOS/CHoCH + PDH/PDL 关键区 + L3 信号K评分），包含 4 个 Setup（H2_L2 / BO_RETEST / FAILED_BO / MTR）。",
+    },
+    "pa_v2.1": {
+        "label": "pa_v2.1 (纯单周期 Al Brooks 主力)",
+        "single_tf": True,
+        "default_exec_tf": "",
+        "default_ctx_tf": None,
+        "default_evo_tfs": ["5m", "15m", "30m", "1h"],
+        "has_strategy_level": True,
+        "summary": "纯单周期锁定（零 HTF 噪音），L0~L6 七层流水线 + 11 个 Brooks Setup + L6 主动持仓顾问，支持三档底层参数等级与分币种固化周期。",
+    },
+}
 
 
 def _mask_secret(value: str) -> str:
@@ -105,6 +154,8 @@ def create_app(
     config_path: Path | str | None = None,
     task_manager: WorkbenchTaskManager | None = None,
     live_controller: LiveDaemonController | None = None,
+    event_db_paths: dict[EnvMode, Path | str] | None = None,
+    event_live_controller: EventLiveDaemonController | None = None,
 ) -> FastAPI:
     """Create the FastAPI Quant Engine Studio app with backward-compatible read APIs."""
     cfg = app_config or AppConfig()
@@ -116,8 +167,21 @@ def create_app(
         stores = {mode: SQLiteStore(path) for mode, path in db_paths.items()}
         backtest_db_path = Path(db_paths.get(EnvMode.BACKTEST, cfg.storage.backtest_db_path))
 
+    # Dedicated physically isolated Event Contract SQLite stores:
+    # - BACKTEST: session-isolated by run_id
+    # - DEMO & MAINNET: continuous monotonic timeline (no session split)
+    ev_paths = event_db_paths if event_db_paths is not None else cfg.storage.all_event_db_paths()
+    event_stores: dict[EnvMode, EventSQLiteStore] = {
+        mode: EventSQLiteStore(path, env_mode=mode) for mode, path in ev_paths.items()
+    }
+    event_backtest_db_path = Path(ev_paths.get(EnvMode.BACKTEST, cfg.storage.event_backtest_db_path))
+
     mgr = task_manager or WorkbenchTaskManager(app_config=cfg, backtest_db_path=backtest_db_path)
     daemon = live_controller or LiveDaemonController(
+        project_root=PROJECT_ROOT,
+        config_path=config_path or "config/settings.example.yaml",
+    )
+    event_daemon = event_live_controller or EventLiveDaemonController(
         project_root=PROJECT_ROOT,
         config_path=config_path or "config/settings.example.yaml",
     )
@@ -128,14 +192,19 @@ def create_app(
             yield
         finally:
             daemon.shutdown()
+            event_daemon.shutdown()
             for st in stores.values():
                 st.close()
+            for est in event_stores.values():
+                est.close()
 
-    app = FastAPI(title="Quant Engine Studio", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Quant Engine Studio", version="0.3.0", lifespan=lifespan)
     app.state.stores = stores
+    app.state.event_stores = event_stores
     app.state.config = cfg
     app.state.task_manager = mgr
     app.state.live_controller = daemon
+    app.state.event_live_controller = event_daemon
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -504,12 +573,17 @@ def create_app(
     @app.get("/api/workbench/meta")
     def get_workbench_meta() -> dict[str, Any]:
         proxy_mode, effective_proxy = cfg.proxy.effective_proxy_info()
+        # Exclude event-contract engines (ec_v1) from the perpetual-contract (PA) workbench
+        pa_strategies = [
+            s for s in default_strategy_registry.list_strategies() if s not in EVENT_STRATEGY_IDS
+        ]
         return {
             "app_name": "Quant Engine Studio",
             "default_strategy": cfg.strategy.default_strategy_id,
             "single_tf_strategies": ["pa_v2.1"],
             "strategy_exec_tfs": {k: v.value for k, v in cfg.strategy.strategy_exec_tfs.items()},
-            "strategies": default_strategy_registry.list_strategies(),
+            "strategies": pa_strategies,
+            "pa_strategy_meta": {k: PA_STRATEGY_META[k] for k in pa_strategies if k in PA_STRATEGY_META},
             "symbols": [
                 {
                     "symbol": s.symbol,
@@ -668,6 +742,428 @@ def create_app(
     async def stream_live_logs() -> StreamingResponse:
         return StreamingResponse(
             daemon.subscribe_logs(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # ------------------------------------------------------------------
+    # Event Contract (ec_v1) dedicated workbench & audit APIs
+    # ------------------------------------------------------------------
+    def _build_event_detail_response(
+        ev_store: EventSQLiteStore,
+        run_meta: dict[str, Any],
+        run_id_filter: str | None,
+        symbol: str | None,
+        horizon: str | None,
+    ) -> dict[str, Any]:
+        all_trades = ev_store.list_trades(run_id=run_id_filter)
+        available_symbols = sorted({t.symbol for t in all_trades})
+        if not available_symbols and run_meta.get("symbols"):
+            available_symbols = list(run_meta["symbols"])
+
+        trades = [
+            t
+            for t in all_trades
+            if (not symbol or t.symbol == symbol)
+            and (
+                not horizon
+                or (t.regime_tag if t.regime_tag in {"5m", "15m"} else f"{max(1, (t.window_end_ts - t.window_start_ts) // 60_000)}m") == horizon
+            )
+        ]
+        signals = ev_store.list_signals(run_id=run_id_filter, symbol=symbol or None, limit=500)
+
+        # Compute summary & equity curve on the filtered trade stream
+        total_trades = len(trades)
+        wins = sum(1 for t in trades if t.net_pnl_usdt > ZERO)
+        losses = sum(1 for t in trades if t.net_pnl_usdt < ZERO)
+        ties = total_trades - wins - losses
+        net_pnl = sum((t.net_pnl_usdt for t in trades), ZERO)
+        total_fees = sum((t.entry_fee_usdt + t.exit_fee_usdt for t in trades), ZERO)
+        win_rate_pct = round((wins / total_trades * 100.0) if total_trades else 0.0, 2)
+        bare_ev_pct = round(
+            (sum(float(t.roi_on_stake) for t in trades) / total_trades * 100.0) if total_trades else 0.0,
+            2,
+        )
+
+        # Brier score & peak-to-trough max drawdown from equity_after
+        brier_sum = 0.0
+        peak_eq = 0.0
+        max_dd_pct = 0.0
+        equity_curve: list[dict[str, Any]] = []
+        by_horizon: dict[str, dict[str, Any]] = {}
+        by_symbol: dict[str, dict[str, Any]] = {}
+
+        for t in trades:
+            y = 1.0 if t.net_pnl_usdt > ZERO else (0.5 if t.net_pnl_usdt == ZERO else 0.0)
+            p = float(t.model_prob_win)
+            brier_sum += (p - y) ** 2
+            eq = float(t.equity_after)
+            if eq > peak_eq:
+                peak_eq = eq
+            if peak_eq > 0:
+                dd = (peak_eq - eq) / peak_eq * 100.0
+                if dd > max_dd_pct:
+                    max_dd_pct = dd
+            equity_curve.append({"time": t.exit_ts // 1000, "value": round(eq, 2)})
+
+            htag = t.regime_tag if t.regime_tag in {"5m", "15m"} else f"{max(1, (t.window_end_ts - t.window_start_ts) // 60_000)}m"
+            hb = by_horizon.setdefault(htag, {"trades": 0, "wins": 0, "roi_sum": 0.0, "net_pnl": 0.0})
+            hb["trades"] += 1
+            if t.net_pnl_usdt > ZERO:
+                hb["wins"] += 1
+            hb["roi_sum"] += float(t.roi_on_stake)
+            hb["net_pnl"] += float(t.net_pnl_usdt)
+
+            sb = by_symbol.setdefault(t.symbol, {"trades": 0, "wins": 0, "roi_sum": 0.0, "net_pnl": 0.0})
+            sb["trades"] += 1
+            if t.net_pnl_usdt > ZERO:
+                sb["wins"] += 1
+            sb["roi_sum"] += float(t.roi_on_stake)
+            sb["net_pnl"] += float(t.net_pnl_usdt)
+
+        # Deduplicate timestamps for Lightweight Charts ascending time series
+        eq_by_sec: dict[int, float] = {}
+        for pt in equity_curve:
+            eq_by_sec[pt["time"]] = pt["value"]
+        clean_curve = [{"time": ts, "value": eq_by_sec[ts]} for ts in sorted(eq_by_sec)]
+
+        base_summary = dict(run_meta.get("summary") or {})
+        computed_summary = {
+            "total_trades": total_trades,
+            "wins": wins,
+            "losses": losses,
+            "ties": ties,
+            "win_rate_pct": win_rate_pct,
+            "bare_ev_pct": bare_ev_pct,
+            "net_pnl_usdt": round(float(net_pnl), 2),
+            "total_fees_usdt": round(float(total_fees), 2),
+            "ending_equity": round(float(trades[-1].equity_after), 2) if trades else base_summary.get("ending_equity", 0.0),
+            "initial_equity": base_summary.get("initial_equity", 1000.0),
+            "total_return_pct": base_summary.get("total_return_pct", 0.0),
+            "return_30d_equiv_pct": base_summary.get("return_30d_equiv_pct", 0.0),
+            "max_drawdown_pct": round(max_dd_pct, 2) if trades else base_summary.get("max_drawdown_pct", 0.0),
+            "mc95_max_drawdown_pct": base_summary.get("mc95_max_drawdown_pct", 0.0),
+            "brier_score": round(brier_sum / total_trades, 5) if total_trades else base_summary.get("brier_score", 0.0),
+            "ece_calibration": base_summary.get("ece_calibration", 0.0),
+            "by_horizon": [
+                {
+                    "horizon": h,
+                    "trades": b["trades"],
+                    "win_rate_pct": round(b["wins"] / max(b["trades"], 1) * 100.0, 2),
+                    "bare_ev_pct": round((b["roi_sum"] / max(b["trades"], 1)) * 100.0, 2),
+                    "net_pnl_usdt": round(b["net_pnl"], 2),
+                }
+                for h, b in sorted(by_horizon.items())
+            ],
+            "by_symbol": [
+                {
+                    "symbol": s,
+                    "trades": b["trades"],
+                    "win_rate_pct": round(b["wins"] / max(b["trades"], 1) * 100.0, 2),
+                    "bare_ev_pct": round((b["roi_sum"] / max(b["trades"], 1)) * 100.0, 2),
+                    "net_pnl_usdt": round(b["net_pnl"], 2),
+                }
+                for s, b in sorted(by_symbol.items())
+            ],
+        }
+        computed_summary["redlines"] = evaluate_event_redlines(computed_summary)
+
+        return {
+            "run": run_meta,
+            "is_continuous": ev_store.is_continuous,
+            "available_symbols": available_symbols,
+            "summary": computed_summary,
+            "equity_curve": clean_curve,
+            "trades": [
+                {
+                    "trade_id": t.trade_id,
+                    "symbol": t.symbol,
+                    "horizon_tag": t.regime_tag if t.regime_tag in {"5m", "15m"} else f"{max(1, (t.window_end_ts - t.window_start_ts) // 60_000)}m",
+                    "window_start_ts": t.window_start_ts,
+                    "window_end_ts": t.window_end_ts,
+                    "entry_ts": t.entry_ts,
+                    "exit_ts": t.exit_ts,
+                    "outcome": t.outcome.value,
+                    "execution_mode": t.execution_mode.value,
+                    "settlement_track": t.settlement_track.value,
+                    "is_maker_entry": t.is_maker_entry,
+                    "entry_price": str(t.entry_price),
+                    "exit_price": str(t.exit_price),
+                    "shares": str(t.shares),
+                    "stake_usdt": str(t.stake_usdt),
+                    "fee_usdt": str(t.entry_fee_usdt + t.exit_fee_usdt),
+                    "net_pnl_usdt": str(t.net_pnl_usdt),
+                    "roi_on_stake": round(float(t.roi_on_stake) * 100.0, 2),
+                    "model_prob_win": round(float(t.model_prob_win) * 100.0, 2),
+                    "net_ev_predicted": round(float(t.net_ev_predicted) * 100.0, 2),
+                    "close_reason": t.close_reason.value,
+                    "equity_after": str(t.equity_after),
+                    "metadata": t.metadata,
+                }
+                for t in trades
+            ],
+            "signals": [
+                {
+                    "signal_id": s.signal_id,
+                    "symbol": s.symbol,
+                    "horizon_tag": s.horizon_tag,
+                    "window_start_ts": s.window_start_ts,
+                    "ts_event": s.ts_event,
+                    "outcome": s.outcome,
+                    "model_prob_win": round(float(s.model_prob_win) * 100.0, 2),
+                    "market_implied_prob": round(float(s.market_implied_prob) * 100.0, 2),
+                    "net_ev_per_share": round(float(s.net_ev_per_share) * 100.0, 2),
+                    "decision": s.decision,
+                    "reject_reason": s.reject_reason,
+                    "top_factors": s.top_factors,
+                    "rationale_summary": s.rationale_summary,
+                }
+                for s in signals
+            ],
+        }
+
+    @app.get("/api/event/meta")
+    def get_event_meta() -> dict[str, Any]:
+        proxy_mode, effective_proxy = cfg.proxy.effective_proxy_info()
+        gate_key = os.getenv("QE_GATE__API_KEY", "")
+        gate_sec = os.getenv("QE_GATE__API_SECRET", "")
+        return {
+            "strategy_id": "ec_v1",
+            "symbols": list(EVENT_DEFAULT_SYMBOLS),
+            "champion_preset": EVENT_CHAMPION_META,
+            "parquet_cache": get_event_parquet_summary(cfg.storage.parquet_dir),
+            "db_paths": {m.value: str(p) for m, p in ev_paths.items()},
+            "environment": {
+                "proxy_enabled": cfg.proxy.enabled,
+                "proxy_mode": proxy_mode,
+                "effective_proxy": effective_proxy,
+                "gate_api_key_status": _mask_secret(gate_key),
+                "gate_api_secret_status": _mask_secret(gate_sec),
+                "gate_live_ready": bool(gate_key.strip() and gate_sec.strip()),
+                "feishu_status": _mask_secret(cfg.notifier.feishu_webhook_url),
+                "telegram_status": (
+                    "已配置"
+                    if (cfg.notifier.telegram_bot_token and cfg.notifier.telegram_chat_id)
+                    else "未配置"
+                ),
+            },
+        }
+
+    @app.get("/api/event/runs")
+    def list_event_backtest_runs() -> list[dict[str, Any]]:
+        """List session-isolated BACKTEST runs from event_backtest.db."""
+        bt_store = event_stores.get(EnvMode.BACKTEST)
+        if bt_store is None:
+            return []
+        out: list[dict[str, Any]] = []
+        for r in bt_store.list_runs(limit=100):
+            summary = json.loads(r.summary_json or "{}")
+            out.append(
+                {
+                    "run_id": r.run_id,
+                    "env_mode": r.env_mode.value,
+                    "name": r.name,
+                    "horizon_mode": r.horizon_mode,
+                    "symbols": list(r.symbols),
+                    "settlement_track": r.settlement_track,
+                    "execution_mode": r.execution_mode,
+                    "sizing_mode": r.sizing_mode,
+                    "started_at": r.started_at,
+                    "finished_at": r.finished_at,
+                    "created_at": r.created_at,
+                    "trade_count": summary.get("total_trades", bt_store.count_trades(r.run_id)),
+                    "return_30d_equiv_pct": summary.get("return_30d_equiv_pct", 0.0),
+                    "win_rate_pct": summary.get("win_rate_pct", 0.0),
+                    "bare_ev_pct": summary.get("bare_ev_pct", 0.0),
+                    "max_drawdown_pct": summary.get("max_drawdown_pct", 0.0),
+                }
+            )
+        return out
+
+    @app.get("/api/event/runs/{run_id}/detail")
+    def get_event_run_detail(
+        run_id: str,
+        symbol: str | None = Query(default=None),
+        horizon: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        bt_store = event_stores.get(EnvMode.BACKTEST)
+        if bt_store is None:
+            raise HTTPException(status_code=404, detail="Event backtest store not configured")
+        run = bt_store.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail=f"Event run not found: {run_id}")
+        run_meta = {
+            "run_id": run.run_id,
+            "env_mode": run.env_mode.value,
+            "name": run.name,
+            "horizon_mode": run.horizon_mode,
+            "symbols": list(run.symbols),
+            "settlement_track": run.settlement_track,
+            "execution_mode": run.execution_mode,
+            "sizing_mode": run.sizing_mode,
+            "started_at": run.started_at,
+            "finished_at": run.finished_at,
+            "params": json.loads(run.params_json or "{}"),
+            "summary": json.loads(run.summary_json or "{}"),
+        }
+        return _build_event_detail_response(bt_store, run_meta, run_id, symbol, horizon)
+
+    @app.get("/api/event/env/{env_mode}/detail")
+    def get_event_env_continuous_detail(
+        env_mode: str,
+        symbol: str | None = Query(default=None),
+        horizon: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """Return continuous monotonic timeline for Event DEMO or MAINNET (no session isolation)."""
+        try:
+            mode = EnvMode(env_mode.upper())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid env_mode: {env_mode}") from exc
+        if mode is EnvMode.BACKTEST:
+            raise HTTPException(status_code=400, detail="Use /api/event/runs/{run_id}/detail for BACKTEST")
+        ev_store = event_stores.get(mode)
+        if ev_store is None:
+            raise HTTPException(status_code=404, detail=f"Event store not configured for {mode.value}")
+        runs = ev_store.list_runs(limit=20)
+        latest = runs[0] if runs else None
+        run_meta = {
+            "run_id": f"event_{mode.value.lower()}_continuous",
+            "env_mode": mode.value,
+            "name": "事件合约 Shadow 连续实录" if mode is EnvMode.DEMO else "事件合约 Gate 实盘连续实录",
+            "horizon_mode": latest.horizon_mode if latest else "dual_5m_15m",
+            "symbols": list(latest.symbols) if latest else list(EVENT_DEFAULT_SYMBOLS),
+            "settlement_track": latest.settlement_track if latest else "SPOT_INDEX",
+            "execution_mode": latest.execution_mode if latest else "anchor_5050_hold",
+            "sizing_mode": latest.sizing_mode if latest else "fixed_pct",
+            "started_at": runs[-1].started_at if runs else 0,
+            "finished_at": latest.finished_at if latest else None,
+            "params": json.loads(latest.params_json or "{}") if latest else {},
+            "summary": {},
+        }
+        return _build_event_detail_response(ev_store, run_meta, None, symbol, horizon)
+
+    @app.get("/api/event/bars")
+    def get_event_window_bars(
+        symbol: str = Query(...),
+        start_ts: int = Query(...),
+        end_ts: int = Query(...),
+    ) -> dict[str, Any]:
+        """Return 1m spot bars around an event window for single-trade chart inspection."""
+        pq_store = EventParquetStore(Path(cfg.storage.parquet_dir) / "event_1m")
+        data = pq_store.read_numpy(symbol.upper(), "spot")
+        if not data or len(data.get("ts_open", [])) == 0:
+            return {"symbol": symbol.upper(), "bars": []}
+        ts_arr = data["ts_open"]
+        mask = (ts_arr >= start_ts) & (ts_arr <= end_ts)
+        idxs = mask.nonzero()[0]
+        bars = [
+            {
+                "time": int(ts_arr[i]) // 1000,
+                "open": float(data["open"][i]),
+                "high": float(data["high"][i]),
+                "low": float(data["low"][i]),
+                "close": float(data["close"][i]),
+                "volume": float(data["volume"][i]),
+            }
+            for i in idxs
+        ]
+        return {"symbol": symbol.upper(), "bars": bars}
+
+    @app.post("/api/event/jobs/backtest", response_model=JobSnapshot)
+    def submit_event_backtest(req: EventBacktestJobRequest) -> JobSnapshot:
+        try:
+            return submit_event_backtest_job(mgr, cfg, event_backtest_db_path, req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/event/jobs/data-sync", response_model=JobSnapshot)
+    def submit_event_data_sync(req: EventDataSyncRequest) -> JobSnapshot:
+        try:
+            return submit_event_data_sync_job(mgr, cfg, req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/event/jobs/evolution", response_model=JobSnapshot)
+    def submit_event_evolution(req: EventEvolutionJobRequest) -> JobSnapshot:
+        try:
+            return submit_event_evolution_job(mgr, PROJECT_ROOT, event_backtest_db_path, req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/event/jobs/connectivity", response_model=JobSnapshot)
+    def submit_event_connectivity() -> JobSnapshot:
+        return submit_event_connectivity_job(mgr, cfg)
+
+    @app.get("/api/event/experiments")
+    def list_event_experiments() -> list[dict[str, Any]]:
+        bt_store = event_stores.get(EnvMode.BACKTEST)
+        if bt_store is None:
+            return []
+        return [
+            {
+                "experiment_id": e.experiment_id,
+                "horizon_mode": e.horizon_mode,
+                "settlement_track": e.settlement_track,
+                "created_at": e.created_at,
+                "params": json.loads(e.params_json or "{}"),
+                "dev_metrics": json.loads(e.dev_metrics_json or "{}"),
+                "holdout_metrics": json.loads(e.holdout_metrics_json or "{}"),
+                "gate_passed": e.gate_passed,
+                "gate_report": json.loads(e.gate_report_json or "{}"),
+                "status": e.status,
+            }
+            for e in bt_store.list_experiments()
+        ]
+
+    @app.get("/api/event/param-versions")
+    def list_event_param_versions(status: str | None = Query(default=None)) -> list[dict[str, Any]]:
+        bt_store = event_stores.get(EnvMode.BACKTEST)
+        if bt_store is None:
+            return []
+        return [
+            {
+                "version_id": pv.version_id,
+                "horizon_mode": pv.horizon_mode,
+                "created_at": pv.created_at,
+                "params": json.loads(pv.params_json or "{}"),
+                "source_experiment_id": pv.source_experiment_id,
+                "status": pv.status,
+                "notes": pv.notes,
+            }
+            for pv in bt_store.list_param_versions(status=status)
+        ]
+
+    @app.post("/api/event/param-versions/{version_id}/status")
+    def update_event_param_version_status(
+        version_id: str,
+        req: ParamVersionStatusRequest,
+    ) -> dict[str, Any]:
+        bt_store = event_stores.get(EnvMode.BACKTEST)
+        if bt_store is not None and bt_store.update_param_version_status(
+            version_id=version_id, status=req.status, notes=req.notes
+        ):
+            return {"version_id": version_id, "status": req.status, "notes": req.notes}
+        raise HTTPException(status_code=404, detail=f"EventParamVersion not found: {version_id}")
+
+    @app.get("/api/event/live/status")
+    def get_event_live_status() -> dict[str, Any]:
+        return event_daemon.status()
+
+    @app.post("/api/event/live/start")
+    def start_event_live_daemon(req: EventLiveDaemonStartRequest) -> dict[str, Any]:
+        try:
+            return event_daemon.start(req)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/event/live/stop")
+    def stop_event_live_daemon() -> dict[str, Any]:
+        return event_daemon.stop()
+
+    @app.get("/api/event/live/logs/stream")
+    async def stream_event_live_logs() -> StreamingResponse:
+        return StreamingResponse(
+            event_daemon.subscribe_logs(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

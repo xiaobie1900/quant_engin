@@ -21,6 +21,7 @@ const state = {
   strategy_level: "moderate",
   data_mode: "cache",
   days: null,
+  initial_equity: 10000,
   save_db: true,
 };
 
@@ -354,10 +355,11 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
               ${strategies
                 .map(
                   (s) =>
-                    `<option value="${escHtml(s)}" ${s === state.strategy ? "selected" : ""}>${escHtml(s)}${isSingleTfStrategy(s) ? " (纯单周期)" : ""}</option>`
+                    `<option value="${escHtml(s)}" ${s === state.strategy ? "selected" : ""}>${escHtml(meta?.pa_strategy_meta?.[s]?.label || s)}</option>`
                 )
                 .join("")}
             </select>
+            <div class="risk-preview-card" id="bt-strategy-summary" style="margin-top:6px;"></div>
           </div>
 
           <div class="form-group" id="bt-compare-strategy-group" style="display:none;">
@@ -408,8 +410,14 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
               <button type="button" data-risk="conservative" style="flex:1;">🛡️ 保守</button>
               <button type="button" class="active" data-risk="moderate" style="flex:1;">⚖️ 中等</button>
               <button type="button" data-risk="aggressive" style="flex:1;">🔥 激进</button>
+              <button type="button" data-risk="" style="flex:1;" title="不传 --risk-level，使用 YAML 策略级风控">⚙️ 默认</button>
             </div>
             <div class="risk-preview-card" id="bt-risk-preview"></div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="bt-initial-equity">初始资金 (USDT)</label>
+            <input type="number" id="bt-initial-equity" min="100" max="10000000" step="100" value="${state.initial_equity}" />
           </div>
 
           <div class="form-group" id="bt-pa-profile-group">
@@ -549,6 +557,13 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     if (paGroup) {
       paGroup.style.display = hasPaV21() ? "flex" : "none";
     }
+    const sumEl = document.getElementById("bt-strategy-summary");
+    if (sumEl) {
+      const sMeta = appMeta?.pa_strategy_meta?.[state.strategy];
+      sumEl.innerHTML = sMeta
+        ? `<div class="risk-preview-desc">${escHtml(sMeta.summary)}</div>`
+        : `<div class="risk-preview-desc">永续合约价格行为策略 (${escHtml(state.strategy)})</div>`;
+    }
   }
 
   // Event bindings
@@ -566,15 +581,25 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
 
   document.getElementById("bt-strategy-sel").addEventListener("change", (e) => {
     state.strategy = e.target.value;
+    const sMeta = appMeta?.pa_strategy_meta?.[state.strategy];
     if (isSingleTfStrategy(state.strategy)) {
       state.exec_tf = "";
       document.getElementById("bt-exec-tf").value = "";
-    } else if (!state.exec_tf) {
-      state.exec_tf = "15m";
-      document.getElementById("bt-exec-tf").value = "15m";
+    } else {
+      const recExec = sMeta?.default_exec_tf || (state.strategy === "pa_v1_mvp" ? "5m" : "15m");
+      const recCtx = sMeta?.default_ctx_tf || "1h";
+      state.exec_tf = recExec;
+      state.ctx_tf = recCtx;
+      document.getElementById("bt-exec-tf").value = recExec;
+      document.getElementById("bt-ctx-tf").value = recCtx;
     }
     syncTfControls();
     updateCliPreview();
+  });
+
+  document.getElementById("bt-initial-equity")?.addEventListener("change", (e) => {
+    const val = Number(e.target.value);
+    if (val > 0) state.initial_equity = val;
   });
 
   container.querySelectorAll(".bt-cmp-strat").forEach((chk) => {
@@ -788,10 +813,11 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
         compare_strategies: state.compareStrategies,
         exec_tf: state.exec_tf || null,
         ctx_tf: needsCtxTf() ? state.ctx_tf : null,
-        risk_level: state.risk_level,
+        risk_level: state.risk_level || null,
         strategy_level: hasPaV21() && state.strategy_level ? state.strategy_level : null,
         data_mode: state.data_mode,
         days: state.days,
+        initial_equity: state.initial_equity,
         save_db: state.save_db,
       });
       trackJob(snap, {

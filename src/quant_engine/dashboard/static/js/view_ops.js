@@ -334,16 +334,18 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
           <div id="ops-live-tf-grid" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px;">
             <select id="ops-live-strategy">
               ${(meta?.strategies || ["pa_v1_mvp", "pa_v2", "pa_v2.1"])
-                .map((s) => `<option value="${escHtml(s)}" ${s === (meta?.default_strategy || "pa_v2.1") ? "selected" : ""}>${escHtml(s)}</option>`)
+                .map((s) => `<option value="${escHtml(s)}" ${s === (meta?.default_strategy || "pa_v2.1") ? "selected" : ""}>${escHtml(meta?.pa_strategy_meta?.[s]?.label || s)}</option>`)
                 .join("")}
             </select>
             <select id="ops-live-exec-tf">
+              <option value="">执行: 配置默认 (按币种)</option>
               ${["5m", "15m", "30m", "1h"].map((t) => `<option value="${t}" ${t === "15m" ? "selected" : ""}>执行: ${t}</option>`).join("")}
             </select>
             <select id="ops-live-ctx-tf">
               ${["1h", "4h", "1d"].map((t) => `<option value="${t}">背景: ${t}</option>`).join("")}
             </select>
           </div>
+          <div class="risk-preview-card" id="ops-live-strategy-hint" style="margin-bottom:8px;"></div>
           <div id="ops-live-level-grid" class="form-row-2" style="margin-bottom:10px;">
             <select id="ops-live-risk-level" title="组合风控等级">
               <option value="conservative">风控: 保守 (0.5% / 3x)</option>
@@ -416,13 +418,14 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
   function buildLiveCliPreview() {
     const strat = document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp";
     const isSingle = singleTfList.includes(strat);
-    const execTf = document.getElementById("ops-live-exec-tf")?.value || "15m";
+    const execTf = document.getElementById("ops-live-exec-tf")?.value || "";
     const ctxTf = document.getElementById("ops-live-ctx-tf")?.value || "1h";
     const riskLvl = document.getElementById("ops-live-risk-level")?.value || "";
     const stratLvl = strat === "pa_v2.1" ? (document.getElementById("ops-live-strategy-level")?.value || "") : "";
     const warmup = Number(document.getElementById("ops-live-warmup")?.value) || 300;
     const isDry = document.getElementById("ops-live-mode")?.value === "dry";
-    const parts = [".\\.venv\\Scripts\\python.exe", "scripts/run_live_demo.py", "--strategy", strat, "--exec-tf", execTf];
+    const parts = [".\\.venv\\Scripts\\python.exe", "scripts/run_live_demo.py", "--strategy", strat];
+    if (execTf) parts.push("--exec-tf", execTf);
     if (!isSingle && ctxTf) parts.push("--ctx-tf", ctxTf);
     if (riskLvl) parts.push("--risk-level", riskLvl);
     if (stratLvl) parts.push("--strategy-level", stratLvl);
@@ -430,22 +433,32 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
     if (isDry) parts.push("--dry-run");
     return parts.join(" ");
   }
-  function syncLiveCtxVisibility() {
+  function syncLiveCtxVisibility(fromStrategyChange = false) {
     const strat = document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp";
     const isSingle = singleTfList.includes(strat);
     const isPaV21 = strat === "pa_v2.1";
+    const execSel = document.getElementById("ops-live-exec-tf");
     const ctxSel = document.getElementById("ops-live-ctx-tf");
     const grid = document.getElementById("ops-live-tf-grid");
     const stratLvlSel = document.getElementById("ops-live-strategy-level");
     const lvlGrid = document.getElementById("ops-live-level-grid");
+    const hintEl = document.getElementById("ops-live-strategy-hint");
+    if (fromStrategyChange && execSel) {
+      const sMeta = meta?.pa_strategy_meta?.[strat];
+      execSel.value = isSingle ? "" : (sMeta?.default_exec_tf || (strat === "pa_v1_mvp" ? "5m" : "15m"));
+    }
     if (ctxSel) ctxSel.style.display = isSingle ? "none" : "";
     if (grid) grid.style.gridTemplateColumns = isSingle ? "1fr 1fr" : "1fr 1fr 1fr";
     if (stratLvlSel) stratLvlSel.style.display = isPaV21 ? "" : "none";
     if (lvlGrid) lvlGrid.style.gridTemplateColumns = isPaV21 ? "1fr 1fr" : "1fr";
+    if (hintEl) {
+      const sMeta = meta?.pa_strategy_meta?.[strat];
+      hintEl.innerHTML = `<div class="risk-preview-desc">${escHtml(sMeta?.summary || strat)}</div><div class="mono muted" style="font-size:10.5px;margin-top:4px;word-break:break-all;">${escHtml(buildLiveCliPreview())}</div>`;
+    }
     if (!latestLiveStatus?.running) setActiveCli(buildLiveCliPreview());
   }
+  document.getElementById("ops-live-strategy")?.addEventListener("change", () => syncLiveCtxVisibility(true));
   [
-    "ops-live-strategy",
     "ops-live-exec-tf",
     "ops-live-ctx-tf",
     "ops-live-risk-level",
@@ -453,20 +466,21 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
     "ops-live-mode",
     "ops-live-warmup",
   ].forEach((id) => {
-    document.getElementById(id)?.addEventListener("change", syncLiveCtxVisibility);
+    document.getElementById(id)?.addEventListener("change", () => syncLiveCtxVisibility(false));
   });
-  syncLiveCtxVisibility();
+  syncLiveCtxVisibility(true);
 
   document.getElementById("ops-live-start")?.addEventListener("click", async () => {
     const strat = document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp";
     const isSingle = singleTfList.includes(strat);
     const riskLvl = document.getElementById("ops-live-risk-level")?.value || "";
     const stratLvl = strat === "pa_v2.1" ? (document.getElementById("ops-live-strategy-level")?.value || "") : "";
+    const execVal = document.getElementById("ops-live-exec-tf")?.value || "";
     const payload = {
       dry_run: document.getElementById("ops-live-mode")?.value === "dry",
       warmup_bars: Number(document.getElementById("ops-live-warmup")?.value) || 300,
       strategy: strat,
-      exec_tf: document.getElementById("ops-live-exec-tf")?.value || "5m",
+      exec_tf: execVal || (isSingle ? null : (strat === "pa_v1_mvp" ? "5m" : "15m")),
       ctx_tf: isSingle ? null : (document.getElementById("ops-live-ctx-tf")?.value || "1h"),
       risk_level: riskLvl || null,
       strategy_level: stratLvl || null,

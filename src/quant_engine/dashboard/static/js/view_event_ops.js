@@ -1,0 +1,328 @@
+/**
+ * Event View 4: Gate Ops & Shadow/Live Center (事件合约 1m 数据、Gate 连通性与独立守护进程)
+ * Completely independent from Perpetual Contract LiveDaemonController — both can run concurrently.
+ */
+
+import { apiGet, apiPost, escHtml, fmtClock, fmtTs, setActiveCli, showToast, trackJob } from "./jobs.js";
+
+let jumpToReviewFn = null;
+let ecLiveES = null;
+let latestEcStatus = null;
+
+function formatLag(lagMin) {
+  if (lagMin === null || lagMin === undefined) return "-";
+  if (lagMin < 60) return `${lagMin.toFixed(0)} 分钟`;
+  const hrs = lagMin / 60;
+  if (hrs < 48) return `${hrs.toFixed(1)} 小时`;
+  return `${(hrs / 24).toFixed(1)} 天`;
+}
+
+function updateTopbarEcPill(st) {
+  const pill = document.getElementById("topbar-ec-live-pill");
+  if (!pill) return;
+  if (st && st.running) {
+    const modeLabel = st.live ? "GATE-LIVE" : "SHADOW";
+    pill.className = "status-pill live-online";
+    pill.innerHTML = `<span class="pulse-dot green"></span><span>EC事件盘: 运行中 (${modeLabel})</span>`;
+  } else {
+    pill.className = "status-pill";
+    pill.innerHTML = `<span class="pulse-dot"></span><span>EC事件盘: 离线</span>`;
+  }
+}
+
+function renderEventParquetCard(list) {
+  const host = document.getElementById("ec-ops-pq-body");
+  if (!host) return;
+  const rows = (list || [])
+    .map(
+      (item) => `<tr>
+        <td class="mono" style="font-weight:600;">${escHtml(item.symbol)}</td>
+        <td class="num">${item.spot?.exists ? item.spot.bar_count.toLocaleString() : "0"}</td>
+        <td class="num">${item.perp?.exists ? item.perp.bar_count.toLocaleString() : "0"}</td>
+        <td class="mono" style="font-size:11px;">${item.spot?.last_ts ? fmtTs(item.spot.last_ts) : "-"}</td>
+        <td class="num">${formatLag(item.spot?.lag_minutes)}</td>
+      </tr>`
+    )
+    .join("");
+
+  host.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span class="muted" style="font-size:12px;">回溯天数:</span>
+        <input type="number" id="ec-ops-sync-days" value="150" min="1" max="365" style="width:74px;" />
+      </div>
+      <button class="btn btn-sm btn-primary" id="ec-ops-sync-all">↻ 增量同步 6 币种 1m 现货+永续</button>
+    </div>
+    <div class="table-wrap" style="border:1px solid var(--border-subtle);border-radius:6px;">
+      <table>
+        <thead><tr><th>币种</th><th>1m 现货</th><th>1m 永续</th><th>最新 UTC</th><th>滞后</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5" class="muted">暂无 1m 缓存</td></tr>'}</tbody>
+      </table>
+    </div>
+  `;
+
+  document.getElementById("ec-ops-sync-all")?.addEventListener("click", async () => {
+    const days = Math.max(1, Math.min(365, Number(document.getElementById("ec-ops-sync-days")?.value) || 150));
+    const syms = (list || []).map((i) => i.symbol);
+    try {
+      const snap = await apiPost("/api/event/jobs/data-sync", { symbols: syms, days, markets: ["spot", "perp"], concurrency: 4 });
+      trackJob(snap, { onDone: () => refreshEventOpsMeta() });
+    } catch (err) {
+      showToast(`1m 数据同步提交失败: ${err.message}`, "error");
+    }
+  });
+}
+
+function renderConnSteps(steps = null) {
+  const host = document.getElementById("ec-ops-conn-steps");
+  if (!host) return;
+  const list = steps || [
+    { step: 1, name: "Gate API v4 凭证检查", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 2, name: "1m 现货+永续双源微观结构拉取", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 3, name: "Gate Shadow 盘口报价与签名器初始化", status: "PENDING", detail: "等待检测", duration_ms: null },
+  ];
+  host.innerHTML = list
+    .map(
+      (s) => `<div class="smoke-step">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span class="badge ${escHtml(s.status)}">${s.step}. ${escHtml(s.status)}</span>
+          <div style="min-width:0;">
+            <div style="font-weight:600;font-size:12px;">${escHtml(s.name)}</div>
+            <div class="muted mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;">${escHtml(s.detail)}</div>
+          </div>
+        </div>
+        <span class="mono muted" style="font-size:11px;">${s.duration_ms != null ? `${s.duration_ms}ms` : ""}</span>
+      </div>`
+    )
+    .join("");
+}
+
+function renderEcLiveStatus(st) {
+  latestEcStatus = st;
+  updateTopbarEcPill(st);
+
+  const badge = document.getElementById("ec-ops-live-badge");
+  const startBtn = document.getElementById("ec-ops-live-start");
+  const stopBtn = document.getElementById("ec-ops-live-stop");
+  const metaLine = document.getElementById("ec-ops-live-meta");
+
+  if (badge) {
+    badge.className = `badge ${st.running ? "APPROVED" : "ARCHIVED"}`;
+    badge.textContent = st.running ? `RUNNING (PID ${st.pid})` : "STOPPED";
+  }
+  if (startBtn) startBtn.disabled = !!st.running;
+  if (stopBtn) stopBtn.disabled = !st.running;
+  if (metaLine) {
+    metaLine.textContent = st.running
+      ? `模式: ${st.live ? "GATE-LIVE" : "SHADOW"} · 周期: ${st.window_minutes}m · 权益: ${st.equity}U · 写入连续实录库`
+      : "事件合约实时引擎未启动（可与永续模拟盘并行运行）";
+  }
+}
+
+function appendEcLogLine(entry) {
+  const box = document.getElementById("ec-ops-live-log-box");
+  if (!box) return;
+  const div = document.createElement("div");
+  div.className = "log-line";
+  div.innerHTML = `<span class="log-ts">[${fmtClock(entry.ts)}]</span><span class="log-${escHtml(entry.level || "INFO")}">${escHtml(entry.message)}</span>`;
+  box.appendChild(div);
+  while (box.childNodes.length > 250) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+function connectEcLiveStream() {
+  if (ecLiveES) ecLiveES.close();
+  ecLiveES = new EventSource("/api/event/live/logs/stream");
+  ecLiveES.addEventListener("log", (ev) => {
+    appendEcLogLine(JSON.parse(ev.data));
+  });
+  ecLiveES.onerror = () => {
+    if (ecLiveES) {
+      ecLiveES.close();
+      ecLiveES = null;
+    }
+  };
+}
+
+export async function refreshEventLiveStatus() {
+  try {
+    const st = await apiGet("/api/event/live/status");
+    renderEcLiveStatus(st);
+    const box = document.getElementById("ec-ops-live-log-box");
+    if (box && st.recent_logs?.length && box.childNodes.length === 0) {
+      for (const entry of st.recent_logs) appendEcLogLine(entry);
+    }
+  } catch (_) {}
+}
+
+function renderEventEnvCard(meta) {
+  const host = document.getElementById("ec-ops-env-body");
+  if (!host || !meta) return;
+  const env = meta.environment || {};
+  const risk = meta.champion_preset?.shared_risk || {};
+  const dbs = meta.db_paths || {};
+
+  host.innerHTML = `
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+      <div class="metric-box"><div class="k">Gate API Key</div><div class="mono" style="font-size:12px;margin-top:4px;">${escHtml(env.gate_api_key_status || "未配置")}</div></div>
+      <div class="metric-box"><div class="k">Gate API Secret</div><div class="mono" style="font-size:12px;margin-top:4px;">${escHtml(env.gate_api_secret_status || "未配置")}</div></div>
+      <div class="metric-box"><div class="k">飞书 / Telegram 推送</div><div class="mono" style="font-size:12px;margin-top:4px;">${escHtml(env.feishu_status || "未配置")} / ${escHtml(env.telegram_status || "未配置")}</div></div>
+      <div class="metric-box"><div class="k">事件独立数据库（物理隔离）</div><div class="mono muted" style="font-size:10.5px;margin-top:4px;">BT: ${escHtml(dbs.BACKTEST || "-")}<br/>DEMO/LIVE: 连续实录无会话割裂</div></div>
+    </div>
+    <div class="form-label" style="margin-bottom:4px;">事件合约共享风控护栏（零马丁 / 零倍投）</div>
+    <div class="risk-preview-grid">
+      <div class="risk-kv"><span class="rk">日内硬熔断</span><span class="rv">-${((risk.daily_loss_limit_pct || 0.05) * 100).toFixed(1)}%</span></div>
+      <div class="risk-kv"><span class="rk">回撤自动半仓</span><span class="rv">≥ ${((risk.dd_half_size_pct || 0.09) * 100).toFixed(1)}%</span></div>
+      <div class="risk-kv"><span class="rk">全局在途风险上限</span><span class="rv">${((risk.max_global_open_risk_pct || 0.048) * 100).toFixed(1)}%</span></div>
+      <div class="risk-kv"><span class="rk">同窗并发 (5m / 15m)</span><span class="rv">${risk.max_concurrent_5m || 3} / ${risk.max_concurrent_15m || 2}</span></div>
+    </div>
+  `;
+}
+
+export async function refreshEventOpsMeta() {
+  try {
+    const meta = await apiGet("/api/event/meta");
+    renderEventParquetCard(meta.parquet_cache || []);
+    renderEventEnvCard(meta);
+  } catch (_) {}
+}
+
+export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
+  jumpToReviewFn = onJumpToReview;
+  const container = document.getElementById("view-ec-ops");
+  if (!container) return;
+
+  container.innerHTML = `
+    <div class="ops-grid">
+      <!-- Card 1: 1m Spot+Perp Parquet Cache -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">📦 1m 现货+永续双源数据缓存 (event_1m)</div>
+          <button class="btn btn-sm" id="ec-ops-refresh-pq">↻ 刷新状态</button>
+        </div>
+        <div class="card-body" id="ec-ops-pq-body"></div>
+      </div>
+
+      <!-- Card 2: Gate & 1m Connectivity -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">🩺 Gate API v4 & 1m 双源连通性检测</div>
+          <button class="btn btn-sm btn-primary" id="ec-ops-run-conn">▶ 运行 3 步检测</button>
+        </div>
+        <div class="card-body" id="ec-ops-conn-steps"></div>
+      </div>
+
+      <!-- Card 3: Independent Event Live / Shadow Daemon -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">
+            <span>📡 事件合约实时引擎控制台 (ec_v1)</span>
+            <span class="badge ARCHIVED" id="ec-ops-live-badge">STOPPED</span>
+          </div>
+          <button class="btn btn-sm" id="ec-ops-jump-cont">📊 查看 Shadow 连续实录</button>
+        </div>
+        <div class="card-body">
+          <div class="form-row-2" style="margin-bottom:8px;">
+            <select id="ec-ops-live-mode">
+              <option value="shadow" selected>Shadow Dry-Run (写入 event_demo.db)</option>
+              <option value="live">Gate API v4 实盘 (写入 event_mainnet.db)</option>
+            </select>
+            <select id="ec-ops-live-win">
+              <option value="15" selected>周期: 15m 事件合约</option>
+              <option value="5">周期: 5m 事件合约</option>
+            </select>
+          </div>
+          <div class="form-row-2" style="margin-bottom:8px;">
+            <input type="number" id="ec-ops-live-equity" value="1000" min="100" step="100" placeholder="参考权益 (USDT)" />
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button class="btn btn-success" id="ec-ops-live-start" style="flex:1;">▶ 启动事件引擎</button>
+              <button class="btn btn-danger" id="ec-ops-live-stop" disabled style="flex:1;">■ 停止引擎</button>
+            </div>
+          </div>
+          <div class="muted mono" style="font-size:11px;margin-bottom:6px;" id="ec-ops-live-meta">事件合约实时引擎未启动</div>
+          <div class="live-log-box" id="ec-ops-live-log-box"></div>
+        </div>
+      </div>
+
+      <!-- Card 4: Env & Shared Risk Guardrails -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">🛡️ Gate 环境、独立三库与风控护栏</div>
+          <span class="badge OK">零明文密钥</span>
+        </div>
+        <div class="card-body" id="ec-ops-env-body"></div>
+      </div>
+    </div>
+  `;
+
+  renderEventParquetCard(eventMeta?.parquet_cache || []);
+  renderConnSteps();
+  renderEventEnvCard(eventMeta);
+
+  document.getElementById("ec-ops-refresh-pq")?.addEventListener("click", () => refreshEventOpsMeta());
+
+  const connBtn = document.getElementById("ec-ops-run-conn");
+  connBtn?.addEventListener("click", async () => {
+    connBtn.disabled = true;
+    connBtn.textContent = "⏳ 检测中...";
+    renderConnSteps();
+    try {
+      const snap = await apiPost("/api/event/jobs/connectivity", {});
+      trackJob(snap, {
+        onDone: (finalSnap) => {
+          connBtn.disabled = false;
+          connBtn.textContent = "▶ 运行 3 步检测";
+          if (finalSnap.result?.steps) renderConnSteps(finalSnap.result.steps);
+        },
+      });
+    } catch (err) {
+      connBtn.disabled = false;
+      connBtn.textContent = "▶ 运行 3 步检测";
+      showToast(`检测提交失败: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("ec-ops-live-start")?.addEventListener("click", async () => {
+    const isLive = document.getElementById("ec-ops-live-mode")?.value === "live";
+    const win = Number(document.getElementById("ec-ops-live-win")?.value) || 15;
+    const eq = Number(document.getElementById("ec-ops-live-equity")?.value) || 1000;
+    try {
+      const box = document.getElementById("ec-ops-live-log-box");
+      if (box) box.innerHTML = "";
+      const st = await apiPost("/api/event/live/start", { live: isLive, window_minutes: win, equity: eq });
+      renderEcLiveStatus(st);
+      if (st.cli_command) setActiveCli(st.cli_command);
+      connectEcLiveStream();
+      showToast("事件合约实时引擎已启动", "success");
+    } catch (err) {
+      showToast(`启动失败: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("ec-ops-live-stop")?.addEventListener("click", async () => {
+    try {
+      const st = await apiPost("/api/event/live/stop", {});
+      renderEcLiveStatus(st);
+      showToast("事件合约实时引擎已停止", "info");
+    } catch (err) {
+      showToast(`停止失败: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("ec-ops-jump-cont")?.addEventListener("click", () => {
+    const isLive = document.getElementById("ec-ops-live-mode")?.value === "live";
+    if (jumpToReviewFn) jumpToReviewFn(null, isLive ? "MAINNET" : "DEMO");
+  });
+
+  refreshEventLiveStatus();
+}
+
+export function onEventOpsActivated() {
+  refreshEventOpsMeta();
+  refreshEventLiveStatus();
+  if (latestEcStatus?.cli_command) {
+    setActiveCli(latestEcStatus.cli_command);
+  } else {
+    setActiveCli(".\\.venv\\Scripts\\python.exe scripts/run_event_live.py --once");
+  }
+}

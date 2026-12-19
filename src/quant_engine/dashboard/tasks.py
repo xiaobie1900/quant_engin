@@ -190,9 +190,9 @@ def build_live_cli(req: LiveDaemonStartRequest) -> str:
         "scripts/run_live_demo.py",
         "--strategy",
         req.strategy,
-        "--exec-tf",
-        req.exec_tf,
     ]
+    if req.exec_tf:
+        parts.extend(["--exec-tf", req.exec_tf])
     if req.ctx_tf and req.strategy != "pa_v2.1":
         parts.extend(["--ctx-tf", req.ctx_tf])
     if req.risk_level:
@@ -995,9 +995,9 @@ class LiveDaemonController:
             str(self._config_path),
             "--strategy",
             req.strategy,
-            "--exec-tf",
-            req.exec_tf,
         ]
+        if req.exec_tf:
+            cmd.extend(["--exec-tf", req.exec_tf])
         if req.ctx_tf and req.strategy != "pa_v2.1":
             cmd.extend(["--ctx-tf", req.ctx_tf])
         if req.risk_level:

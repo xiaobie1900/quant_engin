@@ -24,6 +24,9 @@ storage:
   backtest_db_path: "data/backtest.db"
   demo_db_path: "data/demo.db"
   mainnet_db_path: "data/mainnet.db"
+  event_backtest_db_path: "data/event_backtest.db"
+  event_demo_db_path: "data/event_demo.db"
+  event_mainnet_db_path: "data/event_mainnet.db"
   parquet_dir: "data/parquet"
 
 symbols:

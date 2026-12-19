@@ -31,10 +31,13 @@
 核心配置位于 [settings.example.yaml](../../config/settings.example.yaml)：
 
 - **`storage`**：
-  - `backtest_db_path`：回测专用 SQLite 库（默认 `data/backtest.db`，库内按 `run_id` 隔离多轮回测）
-  - `demo_db_path`：模拟盘专用 SQLite 库（默认 `data/demo.db`）
-  - `mainnet_db_path`：实盘专用 SQLite 库（默认 `data/mainnet.db`）
-  - `parquet_dir`：历史 5m K 线缓存目录（默认 `data/parquet`）
+  - `backtest_db_path`：永续回测专用 SQLite 库（默认 `data/backtest.db`，库内按 `run_id` 隔离多轮回测）
+  - `demo_db_path`：永续模拟盘专用 SQLite 库（默认 `data/demo.db`）
+  - `mainnet_db_path`：永续实盘专用 SQLite 库（默认 `data/mainnet.db`）
+  - `event_backtest_db_path`：事件合约回测专用 SQLite 库（默认 `data/event_backtest.db`，按 `run_id` 会话隔离）
+  - `event_demo_db_path`：事件合约 Shadow 模拟盘专用 SQLite 库（默认 `data/event_demo.db`，连续实录不按会话隔离）
+  - `event_mainnet_db_path`：事件合约 Gate 实盘专用 SQLite 库（默认 `data/event_mainnet.db`，连续实录不按会话隔离）
+  - `parquet_dir`：历史 5m K 线与 `event_1m/` 双源 1m 数据缓存目录（默认 `data/parquet`）
 - **`risk` 与 `risk_presets`**：
   - `risk_per_trade_pct`：单笔止损风险占权益比例（默认 `0.01`，即 `1%`）
   - `max_portfolio_risk_pct`：全账户总在途风险上限（默认 `0.025`，即 `2.5%`）
@@ -210,9 +213,9 @@
 | 脚本与核心参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `sync_event_data.py --symbols / --days / --markets / --concurrency` | `ETH,BTC,SOL,BNB,XRP,DOGE` / `150` / `spot,perp` / `8` | 拉取含 `taker_buy_base_vol` 与 `trade_count` 的 1m 现货/永续数据 |
-| `run_event_backtest.py --track / --mode / --sizing / --taker / --days` | `SPOT_INDEX` / `anchor_5050_hold` / `controlled_ladder` / `false` / `30` | 运行单周期事件合约回测并输出裸等额 EV、胜率、MaxDD 与 MC95 |
+| `run_event_backtest.py --window-minutes / --track / --mode / --sizing / --taker / --days / --no-save-db` | `15` / `SPOT_INDEX` / `anchor_5050_hold` / `controlled_ladder` / `false` / `30` / `false` | 运行单周期事件合约回测、默认按 `run_id` 写入 `event_backtest.db` 并输出裸等额 EV、胜率、MaxDD 与 MC95 |
 | `evolve_event_strategy.py --window-minutes / --track / --trials / --holdout-days` | `5` / `SPOT_INDEX` / `80` / `30` | 严格隔离前 120 天 DEV 与后 30 天封存 Holdout 的 4 阶段演进脚本 |
-| `run_event_live.py --params-json / --equity / --live / --once` | 空 / `1000` / `false` / `false` | 实时定时拉取最新 1m 数据、滚动拟合概率集成并输出/提交交易指令 |
+| `run_event_live.py --window-minutes / --params-json / --equity / --live / --once` | `15` / 空 / `1000` / `false` / `false` | 实时定时拉取最新 1m 数据、滚动拟合概率集成、写入连续实录库（`event_demo.db` / `event_mainnet.db`）并输出/提交交易指令 |
 
 ---
 
@@ -253,12 +256,18 @@
 
 ## 4. 启动本地量化工作台 Quant Engine Studio（`scripts/run_dashboard.py`）
 
-启动本地 Web 工作台（`FastAPI + TradingView lightweight-charts + 零构建原生 ES Modules`），支持 **Obsidian Pro 深色 / Crisp Studio 浅色 / 跟随系统** 双主题实时换肤，并将核心量化与运维工作流一站式集成至 4 大视图：
+启动本地 Web 工作台（`FastAPI + TradingView lightweight-charts + 零构建原生 ES Modules`），支持 **Obsidian Pro 深色 / Crisp Studio 浅色 / 跟随系统** 双主题实时换肤，并在顶栏提供 **`📊 永续合约 (PA)` | `🎯 事件合约 (EC)`** 双产品线独立切换（共享底部异步任务/SSE 日志终端，两套实时引擎守护进程互不干扰、可并行运行）：
 
-- **📈 图表复盘（Chart & Audit）**：按回测 / 模拟盘 / 实盘及独立 `run_id` 隔离复盘，支持可拖拽分栏、图表全屏、1H KeyZones 价格带（`pa_v2.1` 展示单周期 EMA20、TR 区间上下沿、Always-In 方向与 5 态 `BrooksCycle` 色带）、结构化中文决策检查器与可排序搜索审计表。
-- **🧪 回测实验台（Backtest Lab）**：可视化配置单策略回测或同场 A/B 对比（`--compare`），选择 `pa_v2.1` 时自动隐藏大周期选项，支持**保守 / 中等 / 激进**三档账户风控预设与 **PA_V2.1 底层参数等级**切换及实时参数预览，实时预览/复制等效 CLI 命令，异步执行并展示 IS/OOS 双栏报告、场景与 `close_reason` 归因、风控拒单分布，支持一键跳入图表深度复盘。
-- **🧬 自动演进（Evolution Studio）**：可视化触发 Stage 1 消融（支持 `pa_v2.1` 单周期池 `5m/15m/30m/1h`）+ Stage 2 Optuna TPE Rolling WFO + 4 道防过拟合闸门体检，并支持网页端对 `param_versions` 执行一键「批准晋升为 ACTIVE」或「归档」。
-- **⚡ 模拟盘与运维（Live & Ops Center）**：2×2 运维矩阵，涵盖本地 Parquet 缓存增量同步/重拉、模拟盘 API 5 步冒烟测试、模拟盘实时引擎（含 `--dry-run` 与多策略/周期选择）网页启停及 SSE 实时日志流，以及严格脱敏的环境与 6 道风控参数只读检视面板。
+- **永续合约 (PA) 工作区**（自动排除 `ec_v1`，切换 `pa_v1_mvp` / `pa_v2` / `pa_v2.1` 时动态联动策略专属周期与参数面板）：
+  - **📈 图表复盘（Chart & Audit）**：按回测 / 模拟盘 / 实盘及独立 `run_id` 隔离复盘，支持可拖拽分栏、图表全屏、1H KeyZones 价格带（`pa_v2.1` 展示单周期 EMA20、TR 区间上下沿、Always-In 方向与 5 态 `BrooksCycle` 色带）、结构化中文决策检查器与可排序搜索审计表。
+  - **🧪 回测实验台（Backtest Lab）**：可视化配置单策略回测或同场 A/B 对比（`--compare`），切策略自动更新推荐周期与架构说明（`pa_v2.1` 隐藏大周期并显示底层参数等级），支持三档风控预设或 YAML 配置默认、初始资金设置与等效 CLI 预览。
+  - **🧬 自动演进（Evolution Studio）**：可视化触发 Stage 1 消融（随策略自动切换单周期池或周期对池）+ Stage 2 Optuna TPE Rolling WFO + 4 道防过拟合闸门体检，并支持 `param_versions` 人工审批。
+  - **⚡ 模拟盘与运维（Live & Ops Center）**：2×2 运维矩阵，涵盖 5m Parquet 缓存同步、模拟盘 API 5 步冒烟测试、模拟盘实时引擎（随策略联动周期/参数与 CLI 预览）网页启停及脱敏环境/风控检视。
+- **事件合约 (EC · `ec_v1`) 独立工作区**：
+  - **📊 事件复盘**：`回测` 按 `run_id` 会话隔离（`event_backtest.db`），`Shadow 模拟盘` 与 `Gate 实盘` 走连续实录（`event_demo.db` / `event_mainnet.db`，不按会话割裂）；展示资金曲线、5m/15m × 6 币种拆解、Brier/ECE 校准度与点击交易行定位单窗 1m 现货 K 线。
+  - **🧪 双周期回测**：支持 `5m+15m` 双周期与单周期因果回测、一键加载冠军预设 `DUAL_FIX_11_20_c3b`、Maker/Taker/滑点压力测试与 4 项验收红线体检。
+  - **🧬 WFO 演进**：触发双周期联合验收或单周期 Purged WFO，展示 DEV vs Sealed Holdout 对比与 `event_param_versions` 审批台。
+  - **⚡ Gate 运维与实盘**：1m 现货+永续双源缓存管理与增量同步、Gate API v4 & 1m 连通性 3 步检测、独立 `ec_v1` Shadow/Gate 守护进程启停与 SSE 日志流，以及事件独立三库与共享风控护栏检视。
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/run_dashboard.py

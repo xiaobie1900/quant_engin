@@ -84,11 +84,19 @@ class ProxyConfig(BaseModel):
 
 
 class StorageConfig(BaseModel):
-    """Per-environment physical SQLite DB paths plus Parquet historical cache dir."""
+    """Per-environment physical SQLite DB paths plus Parquet historical cache dir.
+
+    Perpetual contracts (PA) and Event contracts (EC) are physically isolated into
+    dedicated SQLite databases so schemas, lifecycle semantics, and audit queries
+    never interfere.
+    """
 
     backtest_db_path: Path = Path("data/backtest.db")
     demo_db_path: Path = Path("data/demo.db")
     mainnet_db_path: Path = Path("data/mainnet.db")
+    event_backtest_db_path: Path = Path("data/event_backtest.db")
+    event_demo_db_path: Path = Path("data/event_demo.db")
+    event_mainnet_db_path: Path = Path("data/event_mainnet.db")
     parquet_dir: Path = Path("data/parquet")
 
     def db_path_for(self, env_mode: EnvMode) -> Path:
@@ -103,6 +111,20 @@ class StorageConfig(BaseModel):
             EnvMode.BACKTEST: self.backtest_db_path,
             EnvMode.DEMO: self.demo_db_path,
             EnvMode.MAINNET: self.mainnet_db_path,
+        }
+
+    def event_db_path_for(self, env_mode: EnvMode) -> Path:
+        if env_mode is EnvMode.BACKTEST:
+            return self.event_backtest_db_path
+        if env_mode is EnvMode.DEMO:
+            return self.event_demo_db_path
+        return self.event_mainnet_db_path
+
+    def all_event_db_paths(self) -> dict[EnvMode, Path]:
+        return {
+            EnvMode.BACKTEST: self.event_backtest_db_path,
+            EnvMode.DEMO: self.event_demo_db_path,
+            EnvMode.MAINNET: self.event_mainnet_db_path,
         }
 
 

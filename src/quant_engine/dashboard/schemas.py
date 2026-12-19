@@ -11,10 +11,28 @@ CtxTimeframeLiteral = Literal["1h", "4h", "1d"]
 StrategyIdLiteral = Literal["pa_v1_mvp", "pa_v2", "pa_v2.1"]
 SINGLE_TF_STRATEGIES = frozenset({"pa_v2.1"})
 SliceModeLiteral = Literal["RECENT_ADAPTIVE", "REGIME_BALANCED", "CUSTOM_SLICE"]
-JobTypeLiteral = Literal["backtest", "evolution", "data_sync", "smoke_test"]
+JobTypeLiteral = Literal[
+    "backtest",
+    "evolution",
+    "data_sync",
+    "smoke_test",
+    "event_backtest",
+    "event_evolution",
+    "event_data_sync",
+    "event_connectivity",
+]
 JobStatusLiteral = Literal["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
 ParamVersionStatusLiteral = Literal["SHADOW", "ACTIVE", "ARCHIVED"]
 RiskLevelLiteral = Literal["conservative", "moderate", "aggressive"]
+EventHorizonModeLiteral = Literal["dual_5m_15m", "5m", "15m"]
+EventTrackLiteral = Literal["SPOT_INDEX", "TWAP_60S"]
+EventExecutionModeLiteral = Literal[
+    "anchor_5050_hold",
+    "dynamic_edge_hold",
+    "intra_window_swing",
+    "hybrid_ensemble",
+]
+EventSizingModeLiteral = Literal["fixed_pct", "fractional_kelly", "controlled_ladder"]
 
 
 class BacktestJobRequest(BaseModel):
@@ -155,7 +173,7 @@ class LiveDaemonStartRequest(BaseModel):
     dry_run: bool = True
     warmup_bars: int = Field(default=300, ge=50, le=5000)
     strategy: StrategyIdLiteral = "pa_v1_mvp"
-    exec_tf: ExecTimeframeLiteral = "5m"
+    exec_tf: ExecTimeframeLiteral | None = "5m"
     ctx_tf: CtxTimeframeLiteral | None = "1h"
     risk_level: RiskLevelLiteral | None = None
     strategy_level: RiskLevelLiteral | None = None
@@ -166,7 +184,87 @@ class LiveDaemonStartRequest(BaseModel):
             self.ctx_tf = None
         if self.strategy != "pa_v2.1":
             self.strategy_level = None
+            if not self.exec_tf:
+                self.exec_tf = "5m" if self.strategy == "pa_v1_mvp" else "15m"
         return self
+
+
+class EventBacktestJobRequest(BaseModel):
+    """Validated parameters for submitting an ec_v1 single/dual-horizon backtest job."""
+
+    horizon_mode: EventHorizonModeLiteral = "dual_5m_15m"
+    symbols: list[str] = Field(
+        default_factory=lambda: ["ETHUSDT", "BTCUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"],
+        min_length=1,
+        max_length=12,
+    )
+    settlement_track: EventTrackLiteral = "SPOT_INDEX"
+    execution_mode: EventExecutionModeLiteral = "anchor_5050_hold"
+    sizing_mode: EventSizingModeLiteral = "fixed_pct"
+    use_maker_entry: bool = False
+    taker_half_spread: float = Field(default=0.01, ge=0.0, le=0.05)
+    days: int = Field(default=30, ge=3, le=365)
+    initial_equity: float = Field(default=1000.0, gt=0, le=10_000_000.0)
+    min_prob_5m: float = Field(default=0.585, ge=0.50, le=0.85)
+    min_prob_15m: float = Field(default=0.605, ge=0.50, le=0.85)
+    min_ev: float = Field(default=0.02, ge=0.0, le=0.30)
+    stake_pct_5m: float = Field(default=0.011, ge=0.002, le=0.10)
+    stake_pct_15m: float = Field(default=0.020, ge=0.002, le=0.10)
+    max_concurrent_5m: int = Field(default=3, ge=1, le=6)
+    max_concurrent_15m: int = Field(default=2, ge=1, le=6)
+    daily_loss_limit_pct: float = Field(default=0.05, ge=0.01, le=0.25)
+    dd_half_size_pct: float = Field(default=0.09, ge=0.02, le=0.40)
+    use_champion_preset: bool = True
+    save_db: bool = True
+
+    @field_validator("symbols")
+    @classmethod
+    def _clean_symbols(cls, v: list[str]) -> list[str]:
+        cleaned = list(dict.fromkeys(s.strip().upper() for s in v if s.strip()))
+        if not cleaned:
+            raise ValueError("At least one symbol is required")
+        return cleaned
+
+
+class EventDataSyncRequest(BaseModel):
+    """Validated parameters for syncing 1m spot+perp rich klines to EventParquetStore."""
+
+    symbols: list[str] = Field(
+        default_factory=lambda: ["ETHUSDT", "BTCUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"],
+        min_length=1,
+        max_length=12,
+    )
+    days: int = Field(default=150, ge=1, le=365)
+    markets: list[Literal["spot", "perp"]] = Field(default_factory=lambda: ["spot", "perp"], min_length=1)
+    concurrency: int = Field(default=4, ge=1, le=12)
+
+    @field_validator("symbols")
+    @classmethod
+    def _clean_symbols(cls, v: list[str]) -> list[str]:
+        cleaned = list(dict.fromkeys(s.strip().upper() for s in v if s.strip()))
+        if not cleaned:
+            raise ValueError("At least one symbol is required")
+        return cleaned
+
+
+class EventEvolutionJobRequest(BaseModel):
+    """Validated parameters for submitting an ec_v1 Purged WFO / Dual-Horizon evolution job."""
+
+    mode: Literal["dual_horizon", "single_horizon"] = "dual_horizon"
+    window_minutes: Literal[5, 15] = 5
+    settlement_track: EventTrackLiteral = "SPOT_INDEX"
+    trials: int = Field(default=60, ge=5, le=200)
+    holdout_days: int = Field(default=30, ge=7, le=90)
+    save_db: bool = True
+
+
+class EventLiveDaemonStartRequest(BaseModel):
+    """Validated parameters for starting the independent ec_v1 Shadow / Gate Live subprocess."""
+
+    live: bool = False
+    window_minutes: Literal[5, 15] = 15
+    equity: float = Field(default=1000.0, gt=0, le=10_000_000.0)
+    params_json: str | None = None
 
 
 class ParamVersionStatusRequest(BaseModel):

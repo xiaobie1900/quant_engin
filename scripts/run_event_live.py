@@ -17,8 +17,14 @@ from quant_engine.adapters.gate_event import GateApiCredentials, GateEventExecut
 from quant_engine.adapters.notifier import ConsoleNotifier, FeishuNotifier, TelegramNotifier
 from quant_engine.adapters.rich_kline_fetcher import RichKlineFetcher
 from quant_engine.config import AppConfig
+from quant_engine.domain.enums import EnvMode
 from quant_engine.domain.event_models import EventSettlementTrack, ONE
 from quant_engine.risk.event_gate import EventRiskAccountState, EventRiskGate
+from quant_engine.storage.event_sqlite_store import (
+    EventRunRecord,
+    EventSignalAuditRecord,
+    EventSQLiteStore,
+)
 from quant_engine.strategy.event_contract.config import EventStrategyConfig
 from quant_engine.strategy.event_contract.engine import EventContractEngine
 from quant_engine.strategy.event_contract.factors import EventFactorExtractor
@@ -36,9 +42,10 @@ def _build_notifiers(cfg: AppConfig) -> list:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run ec_v1 live Shadow Dry-Run / Gate API v4 Event Contract engine.")
     parser.add_argument("--params-json", type=str, default=None, help="Path to EventStrategyConfig JSON snapshot")
+    parser.add_argument("--window-minutes", type=int, default=None, choices=[5, 15], help="Override event window (5 or 15)")
     parser.add_argument("--equity", type=str, default="1000", help="Shadow / live reference equity in USDT")
     parser.add_argument("--live", action="store_true", default=False, help="Enable live Gate API v4 order submission (requires QE_GATE__API_KEY/SECRET)")
-    parser.add_argument("--once", action="store_true", default=False, help="Evaluate the latest completed 15m boundary once and exit")
+    parser.add_argument("--once", action="store_true", default=False, help="Evaluate the latest completed window once and exit")
     parser.add_argument("--config", type=str, default=None)
     args = parser.parse_args()
 
@@ -47,12 +54,33 @@ def main() -> None:
         ev_cfg = EventStrategyConfig.model_validate(json.loads(Path(args.params_json).read_text(encoding="utf-8")))
     else:
         ev_cfg = EventStrategyConfig()
+    if args.window_minutes is not None:
+        ev_cfg = ev_cfg.model_copy(update={"window_minutes": args.window_minutes})
 
     creds = GateApiCredentials(
         api_key=os.getenv("QE_GATE__API_KEY", ""),
         api_secret=os.getenv("QE_GATE__API_SECRET", ""),
     )
     dry_run = (not args.live) or not (creds.api_key and creds.api_secret)
+    env_mode = EnvMode.DEMO if dry_run else EnvMode.MAINNET
+    session_id = f"ec_{env_mode.value.lower()}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+    # DEMO/MAINNET store uses continuous monotonic timeline (no session-level isolation)
+    event_store = EventSQLiteStore(app_cfg.storage.event_db_path_for(env_mode), env_mode=env_mode)
+    event_store.save_run(
+        EventRunRecord(
+            run_id=session_id,
+            env_mode=env_mode,
+            name=f"ec_v1 {ev_cfg.window_minutes}m {'Shadow' if dry_run else 'Gate Live'}",
+            horizon_mode=f"{ev_cfg.window_minutes}m",
+            symbols=ev_cfg.symbols,
+            settlement_track=ev_cfg.settlement_track.value,
+            execution_mode=ev_cfg.execution_mode.value,
+            sizing_mode=ev_cfg.sizing_mode.value,
+            started_at=int(time.time() * 1000),
+            params_json=json.dumps(ev_cfg.model_dump(mode="json"), ensure_ascii=False),
+        )
+    )
+
     executor = GateEventExecutor(credentials=creds, proxy_config=app_cfg.proxy)
     fetcher = RichKlineFetcher(proxy_config=app_cfg.proxy, concurrency=4)
     extractor = EventFactorExtractor()
@@ -61,8 +89,9 @@ def main() -> None:
     account = EventRiskAccountState(equity=Decimal(args.equity), peak_equity=Decimal(args.equity))
 
     print(
-        f"[run_event_live] Started ec_v1 | Mode={'DRY_RUN_SHADOW' if dry_run else 'LIVE_GATE_V4'} "
-        f"| Track={ev_cfg.settlement_track.value} | Policy={ev_cfg.execution_mode.value} | Symbols={ev_cfg.symbols}"
+        f"[run_event_live] Started ec_v1 | run_id={session_id} | Mode={'DRY_RUN_SHADOW' if dry_run else 'LIVE_GATE_V4'} "
+        f"| Horizon={ev_cfg.window_minutes}m | Track={ev_cfg.settlement_track.value} "
+        f"| Policy={ev_cfg.execution_mode.value} | Symbols={ev_cfg.symbols}"
     )
 
     last_processed_window = 0
@@ -133,7 +162,7 @@ def main() -> None:
 
                 quote = executor.build_shadow_quote_from_spot(
                     window_start_ts=cur_window_start,
-                    window_end_ts=cur_window_start + 900_000,
+                    window_end_ts=cur_window_start + w_ms,
                     ts_event=cur_window_start,
                     fair_prob_up=fair_up,
                     half_spread_taker=ev_cfg.taker_half_spread,
@@ -154,10 +183,29 @@ def main() -> None:
                 )
                 if plan is not None:
                     approval = risk_gate.evaluate(plan, account)
+                    event_store.save_signal(
+                        session_id,
+                        EventSignalAuditRecord(
+                            signal_id=plan.signal_id,
+                            symbol=sym,
+                            horizon_tag=f"{ev_cfg.window_minutes}m",
+                            window_start_ts=plan.window_start_ts,
+                            ts_event=plan.ts_event,
+                            outcome=plan.outcome.value,
+                            model_prob_win=plan.model_prob_win,
+                            market_implied_prob=plan.market_implied_prob,
+                            net_ev_per_share=plan.net_ev_per_share,
+                            decision="APPROVED" if approval.approved else "REJECTED",
+                            reject_reason=approval.reject_reason,
+                            top_factors=plan.top_factors,
+                            rationale_summary=plan.rationale_summary,
+                            session_id=session_id,
+                        ),
+                    )
                     if approval.approved:
                         res = executor.place_event_order(plan, approval.shares, dry_run=dry_run)
                         msg = (
-                            f"[ec_v1 {'DRY' if dry_run else 'LIVE'}] {sym} 15m {plan.outcome.value} "
+                            f"[ec_v1 {'DRY' if dry_run else 'LIVE'}] {sym} {ev_cfg.window_minutes}m {plan.outcome.value} "
                             f"@ {plan.limit_price} x {approval.shares}张 ({approval.stake_usdt}U) | {plan.rationale_summary}"
                         )
                         for ntf in notifiers:

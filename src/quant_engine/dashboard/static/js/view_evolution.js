@@ -311,7 +311,7 @@ export function initEvolutionView(meta, { onJumpToChart } = {}) {
                 ${strategies
                   .map(
                     (s) =>
-                      `<option value="${escHtml(s)}" ${s === state.strategy ? "selected" : ""}>${escHtml(s)}${isSingleTfStrategy(s) ? " (纯单周期)" : ""}</option>`
+                      `<option value="${escHtml(s)}" ${s === state.strategy ? "selected" : ""}>${escHtml(meta?.pa_strategy_meta?.[s]?.label || s)}</option>`
                   )
                   .join("")}
               </select>
@@ -325,6 +325,8 @@ export function initEvolutionView(meta, { onJumpToChart } = {}) {
               </select>
             </div>
           </div>
+
+          <div class="risk-preview-card" id="evo-strategy-summary" style="margin-bottom:10px;"></div>
 
           <div class="form-group">
             <span class="form-label" id="evo-tf-pool-label">Stage 1 消融周期池</span>
@@ -421,8 +423,19 @@ export function initEvolutionView(meta, { onJumpToChart } = {}) {
         ? "Stage 1 单周期消融池 (纯单周期，无大周期)"
         : "Stage 1 周期对消融池 (exec_tf+ctx_tf)";
     }
+    const sMeta = appMeta?.pa_strategy_meta?.[state.strategy];
+    const sumEl = document.getElementById("evo-strategy-summary");
+    if (sumEl) {
+      sumEl.innerHTML = sMeta
+        ? `<div class="risk-preview-desc">${escHtml(sMeta.summary)}</div>`
+        : `<div class="risk-preview-desc">策略 ${escHtml(state.strategy)} 演进搜索</div>`;
+    }
     const options = isSingle ? ["5m", "15m", "30m", "1h"] : ["5m+1h", "15m+1h", "15m+4h", "30m+4h"];
-    state.tf_pairs = isSingle ? ["5m", "15m", "30m", "1h"] : ["5m+1h", "15m+1h", "15m+4h"];
+    state.tf_pairs = sMeta?.default_evo_tfs
+      ? [...sMeta.default_evo_tfs]
+      : isSingle
+        ? ["5m", "15m", "30m", "1h"]
+        : ["5m+1h", "15m+1h", "15m+4h"];
     group.innerHTML = options
       .map(
         (p) =>

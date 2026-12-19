@@ -1,0 +1,213 @@
+"""Tests for dedicated EventSQLiteStore isolation semantics and Event Contract workbench APIs."""
+
+from decimal import Decimal
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from quant_engine.config import AppConfig
+from quant_engine.dashboard.app import create_app
+from quant_engine.domain.enums import EnvMode
+from quant_engine.domain.event_models import (
+    EventCloseReason,
+    EventExecutionMode,
+    EventOutcome,
+    EventSettlementTrack,
+    EventTradeRecord,
+)
+from quant_engine.storage.event_sqlite_store import (
+    EventParamVersionRecord,
+    EventRunRecord,
+    EventSignalAuditRecord,
+    EventSQLiteStore,
+)
+
+
+def _sample_trade(
+    trade_id: str,
+    *,
+    symbol: str = "BTCUSDT",
+    window_start_ts: int = 1_700_000_000_000,
+    horizon_min: int = 15,
+    net_pnl: str = "8.50",
+    equity_after: str = "1008.50",
+) -> EventTradeRecord:
+    w_ms = horizon_min * 60_000
+    return EventTradeRecord(
+        trade_id=trade_id,
+        symbol=symbol,
+        window_start_ts=window_start_ts,
+        window_end_ts=window_start_ts + w_ms,
+        entry_ts=window_start_ts,
+        exit_ts=window_start_ts + w_ms,
+        minute_in_window=0,
+        outcome=EventOutcome.UP,
+        execution_mode=EventExecutionMode.ANCHOR_5050_HOLD,
+        settlement_track=EventSettlementTrack.SPOT_INDEX,
+        is_maker_entry=False,
+        entry_price=Decimal("0.51"),
+        exit_price=Decimal("1.00") if Decimal(net_pnl) > 0 else Decimal("0.00"),
+        shares=Decimal("20"),
+        stake_usdt=Decimal("10.20"),
+        entry_fee_usdt=Decimal("0.35"),
+        exit_fee_usdt=Decimal("0.00"),
+        gross_pnl_usdt=Decimal("9.80") if Decimal(net_pnl) > 0 else Decimal("-10.20"),
+        net_pnl_usdt=Decimal(net_pnl),
+        roi_on_stake=Decimal("0.8333") if Decimal(net_pnl) > 0 else Decimal("-1.0000"),
+        model_prob_win=Decimal("0.62"),
+        net_ev_predicted=Decimal("0.09"),
+        ladder_step=0,
+        close_reason=EventCloseReason.EXPIRY_WIN if Decimal(net_pnl) > 0 else EventCloseReason.EXPIRY_LOSS,
+        equity_after=Decimal(equity_after),
+        regime_tag=f"{horizon_min}m",
+    )
+
+
+def test_event_sqlite_store_isolation_semantics(tmp_path: Path) -> None:
+    # 1. BACKTEST must be session-isolated by run_id (can replay overlapping windows)
+    bt_store = EventSQLiteStore(tmp_path / "event_backtest.db", env_mode=EnvMode.BACKTEST)
+    try:
+        assert not bt_store.is_continuous
+        t1 = _sample_trade("t1", window_start_ts=1_700_000_000_000, net_pnl="8.50")
+        t2 = _sample_trade("t1", window_start_ts=1_700_000_000_000, net_pnl="-10.20")
+        bt_store.save_trades("bt_run_1", [t1])
+        bt_store.save_trades("bt_run_2", [t2])
+
+        r1_trades = bt_store.list_trades("bt_run_1")
+        r2_trades = bt_store.list_trades("bt_run_2")
+        assert len(r1_trades) == 1 and r1_trades[0].net_pnl_usdt == Decimal("8.50")
+        assert len(r2_trades) == 1 and r2_trades[0].net_pnl_usdt == Decimal("-10.20")
+    finally:
+        bt_store.close()
+
+    # 2. DEMO & MAINNET must NOT isolate by session (single continuous monotonic timeline)
+    demo_store = EventSQLiteStore(tmp_path / "event_demo.db", env_mode=EnvMode.DEMO)
+    try:
+        assert demo_store.is_continuous
+        t_a = _sample_trade("t_a", window_start_ts=1_700_000_000_000, equity_after="1008.50")
+        t_b = _sample_trade("t_b", window_start_ts=1_700_000_900_000, equity_after="1017.00")
+        # Two different process restart sessions write to the same continuous timeline
+        demo_store.save_trades("session_restart_1", [t_a])
+        demo_store.save_trades("session_restart_2", [t_b])
+        # Duplicate natural key on restart must be deduplicated idempotently
+        demo_store.save_trades("session_restart_3", [t_b])
+
+        all_demo = demo_store.list_trades()
+        assert len(all_demo) == 2
+        assert [t.window_start_ts for t in all_demo] == [1_700_000_000_000, 1_700_000_900_000]
+    finally:
+        demo_store.close()
+
+
+def test_dashboard_excludes_ec_v1_from_pa_and_serves_event_apis(tmp_path: Path) -> None:
+    pa_dbs = {
+        EnvMode.BACKTEST: tmp_path / "pa_bt.db",
+        EnvMode.DEMO: tmp_path / "pa_demo.db",
+        EnvMode.MAINNET: tmp_path / "pa_live.db",
+    }
+    ec_dbs = {
+        EnvMode.BACKTEST: tmp_path / "ec_bt.db",
+        EnvMode.DEMO: tmp_path / "ec_demo.db",
+        EnvMode.MAINNET: tmp_path / "ec_live.db",
+    }
+
+    # Seed event backtest & demo continuous stores
+    bt_store = EventSQLiteStore(ec_dbs[EnvMode.BACKTEST], env_mode=EnvMode.BACKTEST)
+    bt_store.save_run(
+        EventRunRecord(
+            run_id="ec_dual_test",
+            env_mode=EnvMode.BACKTEST,
+            name="ec_v1 dual test",
+            horizon_mode="dual_5m_15m",
+            symbols=("BTCUSDT", "ETHUSDT"),
+            settlement_track="SPOT_INDEX",
+            execution_mode="anchor_5050_hold",
+            sizing_mode="fixed_pct",
+            started_at=1_700_000_000_000,
+            finished_at=1_700_003_600_000,
+            summary_json=json.dumps({"return_30d_equiv_pct": 120.5, "win_rate_pct": 60.0}),
+        )
+    )
+    bt_store.save_trades(
+        "ec_dual_test",
+        [
+            _sample_trade("tr1", symbol="BTCUSDT", horizon_min=5, net_pnl="5.00", equity_after="1005.00"),
+            _sample_trade("tr2", symbol="ETHUSDT", horizon_min=15, net_pnl="9.00", equity_after="1014.00"),
+        ],
+    )
+    bt_store.save_param_version(
+        EventParamVersionRecord(
+            version_id="ec_v_001",
+            horizon_mode="dual_5m_15m",
+            created_at=1_700_000_000_000,
+            status="SHADOW",
+            notes="initial",
+        )
+    )
+    bt_store.close()
+
+    demo_store = EventSQLiteStore(ec_dbs[EnvMode.DEMO], env_mode=EnvMode.DEMO)
+    demo_store.save_signal(
+        "sess_1",
+        EventSignalAuditRecord(
+            signal_id="sig_1",
+            symbol="BTCUSDT",
+            horizon_tag="15m",
+            window_start_ts=1_700_000_000_000,
+            ts_event=1_700_000_000_000,
+            outcome="UP",
+            model_prob_win=Decimal("0.61"),
+            market_implied_prob=Decimal("0.51"),
+            net_ev_per_share=Decimal("0.08"),
+            decision="APPROVED",
+        ),
+    )
+    demo_store.close()
+
+    app = create_app(pa_dbs, app_config=AppConfig(), event_db_paths=ec_dbs)
+    with TestClient(app) as client:
+        # 1. PA workbench meta must NOT include ec_v1
+        pa_meta = client.get("/api/workbench/meta")
+        assert pa_meta.status_code == 200
+        pa_data = pa_meta.json()
+        assert "ec_v1" not in pa_data["strategies"]
+        assert "pa_v2.1" in pa_data["strategies"]
+        assert "pa_v2.1" in pa_data["pa_strategy_meta"]
+
+        # 2. Event meta & session-isolated backtest runs
+        ec_meta = client.get("/api/event/meta")
+        assert ec_meta.status_code == 200
+        assert ec_meta.json()["strategy_id"] == "ec_v1"
+
+        ec_runs = client.get("/api/event/runs")
+        assert ec_runs.status_code == 200
+        assert len(ec_runs.json()) == 1
+        assert ec_runs.json()[0]["run_id"] == "ec_dual_test"
+
+        ec_detail = client.get("/api/event/runs/ec_dual_test/detail")
+        assert ec_detail.status_code == 200
+        d = ec_detail.json()
+        assert d["is_continuous"] is False
+        assert d["summary"]["total_trades"] == 2
+        assert len(d["summary"]["by_horizon"]) == 2
+
+        # 3. Event DEMO continuous timeline (no session split)
+        ec_demo = client.get("/api/event/env/DEMO/detail")
+        assert ec_demo.status_code == 200
+        demo_d = ec_demo.json()
+        assert demo_d["is_continuous"] is True
+        assert len(demo_d["signals"]) == 1
+
+        # 4. Event param version status promotion
+        pv_resp = client.post(
+            "/api/event/param-versions/ec_v_001/status",
+            json={"status": "ACTIVE", "notes": "approved"},
+        )
+        assert pv_resp.status_code == 200
+        assert pv_resp.json()["status"] == "ACTIVE"
+
+        # 5. Independent Event Live daemon status
+        ec_live = client.get("/api/event/live/status")
+        assert ec_live.status_code == 200
+        assert ec_live.json()["running"] is False

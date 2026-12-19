@@ -19,6 +19,10 @@
           <span>Quant Engine Studio</span>
           <span class="brand-sub">本地量化工作台</span>
         </div>
+        <div class="segmented" id="product-line-seg" aria-label="产品线切换" style="margin-left:10px;">
+          <button data-product="pa" class="active" title="永续合约价格行为策略 (PA_V1 / PA_V2 / PA_V2.1)">📊 永续合约 (PA)</button>
+          <button data-product="ec" title="Gate 加密货币事件合约策略 (ec_v1 5m+15m)">🎯 事件合约 (EC)</button>
+        </div>
       </div>
 
       <div class="topbar-right">
@@ -27,9 +31,14 @@
           <span>后台任务 (0)</span>
         </button>
 
-        <button class="status-pill" id="topbar-live-pill" title="前往模拟盘实时引擎控制台">
+        <button class="status-pill" id="topbar-live-pill" title="前往永续模拟盘实时引擎控制台">
           <span class="pulse-dot"></span>
-          <span>模拟盘: 离线</span>
+          <span>PA模拟盘: 离线</span>
+        </button>
+
+        <button class="status-pill" id="topbar-ec-live-pill" title="前往事件合约 Shadow/Gate 实时引擎控制台">
+          <span class="pulse-dot"></span>
+          <span>EC事件盘: 离线</span>
         </button>
 
         <button class="btn btn-sm" id="topbar-copy-cli" title="复制当前视图等效 CLI 命令">
@@ -48,26 +57,45 @@
     <div class="main-viewport">
       <!-- Left Collapsible Sidebar -->
       <nav class="sidebar" id="app-sidebar">
-        <button class="nav-item active" data-view="chart">
+        <!-- Perpetual Contract (PA) Nav -->
+        <button class="nav-item active" data-product="pa" data-view="chart">
           <span class="nav-icon">📈</span>
           <span class="nav-label">图表复盘</span>
         </button>
-        <button class="nav-item" data-view="backtest">
+        <button class="nav-item" data-product="pa" data-view="backtest">
           <span class="nav-icon">🧪</span>
           <span class="nav-label">回测实验台</span>
         </button>
-        <button class="nav-item" data-view="evolution">
+        <button class="nav-item" data-product="pa" data-view="evolution">
           <span class="nav-icon">🧬</span>
           <span class="nav-label">自动演进</span>
         </button>
-        <button class="nav-item" data-view="ops">
+        <button class="nav-item" data-product="pa" data-view="ops">
           <span class="nav-icon">⚡</span>
           <span class="nav-label">模拟盘与运维</span>
         </button>
 
+        <!-- Event Contract (EC) Nav -->
+        <button class="nav-item" data-product="ec" data-view="ec-review" style="display:none;">
+          <span class="nav-icon">📊</span>
+          <span class="nav-label">事件复盘</span>
+        </button>
+        <button class="nav-item" data-product="ec" data-view="ec-backtest" style="display:none;">
+          <span class="nav-icon">🧪</span>
+          <span class="nav-label">双周期回测</span>
+        </button>
+        <button class="nav-item" data-product="ec" data-view="ec-evolution" style="display:none;">
+          <span class="nav-icon">🧬</span>
+          <span class="nav-label">WFO 演进</span>
+        </button>
+        <button class="nav-item" data-product="ec" data-view="ec-ops" style="display:none;">
+          <span class="nav-icon">⚡</span>
+          <span class="nav-label">Gate 运维与实盘</span>
+        </button>
+
         <div class="sidebar-spacer"></div>
         <div class="sidebar-footer">
-          <div class="sidebar-footer-text mono">PA_V2 · SQLite WAL</div>
+          <div class="sidebar-footer-text mono" id="sidebar-footer-label">PA · SQLite WAL</div>
         </div>
       </nav>
 
@@ -190,6 +218,12 @@
 
         <!-- View 4: Live & Ops Center -->
         <section class="view-panel" id="view-ops"></section>
+
+        <!-- Event Contract (ec_v1) Dedicated Views -->
+        <section class="view-panel" id="view-ec-review"></section>
+        <section class="view-panel" id="view-ec-backtest"></section>
+        <section class="view-panel" id="view-ec-evolution"></section>
+        <section class="view-panel" id="view-ec-ops"></section>
       </main>
     </div>
 
