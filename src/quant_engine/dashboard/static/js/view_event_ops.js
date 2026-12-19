@@ -115,9 +115,10 @@ function renderEcLiveStatus(st) {
   if (stopBtn) stopBtn.disabled = !st.running;
   if (metaLine) {
     const modeTxt = st.mode === "mainnet" ? "GATE-MAINNET" : st.mode === "testnet" ? "GATE-TESTNET" : "SHADOW";
+    const hTxt = st.horizon_mode || (st.window_minutes ? `${st.window_minutes}m` : "dual_5m_15m");
     metaLine.textContent = st.running
-      ? `模式: ${modeTxt} · 周期: ${st.window_minutes}m · 权益: ${st.equity}U · 写入连续实录库`
-      : "事件合约实时引擎未启动（可与永续模拟盘并行运行）";
+      ? `模式: ${modeTxt} · 周期: ${hTxt} · 权益: ${st.equity}U · 写入连续实录库`
+      : "事件合约实时引擎未启动（默认加载 YAML 冠军参数 DUAL_FIX_11_20_c3b）";
   }
 }
 
@@ -234,10 +235,12 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
               <option value="mainnet">Gate Mainnet 实盘 (api.gateio.ws → event_mainnet.db)</option>
             </select>
             <select id="ec-ops-live-win">
-              <option value="15" selected>周期: 15m 事件合约</option>
-              <option value="5">周期: 5m 事件合约</option>
+              <option value="dual_5m_15m" selected>🏆 5m+15m 双周期 (冠军 DUAL_FIX_11_20_c3b)</option>
+              <option value="5m">仅 5m 事件合约 (冠军 f17_btc_log_100)</option>
+              <option value="15m">仅 15m 事件合约 (冠军 f16_ens_65_25_10)</option>
             </select>
           </div>
+          <div class="risk-preview-card" id="ec-ops-param-hint" style="margin-bottom:8px;"></div>
           <div class="form-row-2" style="margin-bottom:8px;">
             <input type="number" id="ec-ops-live-equity" value="1000" min="100" step="100" placeholder="参考权益 (USDT)" />
             <div style="display:flex;gap:8px;align-items:center;">
@@ -288,14 +291,38 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
     }
   });
 
+  function syncEcLiveHint() {
+    const mode = document.getElementById("ec-ops-live-mode")?.value || "testnet";
+    const hm = document.getElementById("ec-ops-live-win")?.value || "dual_5m_15m";
+    const eq = Number(document.getElementById("ec-ops-live-equity")?.value) || 1000;
+    const hintEl = document.getElementById("ec-ops-param-hint");
+    const descMap = {
+      dual_5m_15m: "冠军双周期 (YAML ec_v1)：5m(1.1%固定 / P≥0.585 / 17因子 / 并发≤3) + 15m(2.0%固定 / P≥0.605 / 3模型16因子 / 并发≤2) · 共享日熔断 -5% / 回撤≥9%半仓",
+      "5m": "冠军 5m 单周期 (YAML ec_v1)：f17_btc_log_100 (17因子 / L2=100) · fixed_pct 1.1% · P≥0.585 · 并发≤3 · 日熔断 -5%",
+      "15m": "冠军 15m 单周期 (YAML ec_v1)：f16_ens_65_25_10 (16因子 / 0.65+0.25+0.10集成) · fixed_pct 2.0% · P≥0.605 · 并发≤2 · 日熔断 -5%",
+    };
+    const parts = [".\\.venv\\Scripts\\python.exe", "scripts/run_event_live.py", "--horizon", hm, "--equity", String(eq)];
+    if (mode === "testnet") parts.push("--live", "--testnet");
+    else if (mode === "mainnet") parts.push("--live", "--mainnet");
+    const cli = parts.join(" ");
+    if (hintEl) {
+      hintEl.innerHTML = `<div class="risk-preview-desc">${escHtml(descMap[hm] || "")}</div><div class="mono muted" style="font-size:10.5px;margin-top:4px;word-break:break-all;">${escHtml(cli)}</div>`;
+    }
+    if (!latestEcStatus?.running) setActiveCli(cli);
+  }
+  ["ec-ops-live-mode", "ec-ops-live-win", "ec-ops-live-equity"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", syncEcLiveHint);
+  });
+  syncEcLiveHint();
+
   document.getElementById("ec-ops-live-start")?.addEventListener("click", async () => {
     const mode = document.getElementById("ec-ops-live-mode")?.value || "shadow";
-    const win = Number(document.getElementById("ec-ops-live-win")?.value) || 15;
+    const hm = document.getElementById("ec-ops-live-win")?.value || "dual_5m_15m";
     const eq = Number(document.getElementById("ec-ops-live-equity")?.value) || 1000;
     try {
       const box = document.getElementById("ec-ops-live-log-box");
       if (box) box.innerHTML = "";
-      const st = await apiPost("/api/event/live/start", { mode, live: mode !== "shadow", window_minutes: win, equity: eq });
+      const st = await apiPost("/api/event/live/start", { mode, live: mode !== "shadow", horizon_mode: hm, equity: eq });
       renderEcLiveStatus(st);
       if (st.cli_command) setActiveCli(st.cli_command);
       connectEcLiveStream();

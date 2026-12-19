@@ -216,7 +216,7 @@
 | `sync_event_data.py --symbols / --days / --markets / --concurrency` | `ETH,BTC,SOL,BNB,XRP,DOGE` / `150` / `spot,perp` / `8` | 拉取含 `taker_buy_base_vol` 与 `trade_count` 的 1m 现货/永续数据 |
 | `run_event_backtest.py --window-minutes / --track / --mode / --sizing / --taker / --days / --no-save-db` | `15` / `SPOT_INDEX` / `anchor_5050_hold` / `controlled_ladder` / `false` / `30` / `false` | 运行单周期事件合约回测、默认按 `run_id` 写入 `event_backtest.db` 并输出裸等额 EV、胜率、MaxDD 与 MC95 |
 | `evolve_event_strategy.py --window-minutes / --track / --trials / --holdout-days` | `5` / `SPOT_INDEX` / `80` / `30` | 严格隔离前 120 天 DEV 与后 30 天封存 Holdout 的 4 阶段演进脚本 |
-| `run_event_live.py --window-minutes / --params-json / --equity / --live / --testnet / --mainnet / --once` | `15` / 空 / `1000` / `false` / 跟随配置 / `false` / `false` | 实时拉取 1m 数据、滚动拟合概率集成、写入连续实录库（Shadow 与 Testnet 写 `event_demo.db`，仅 Mainnet 写 `event_mainnet.db`）并提交 Gate API v4 指令 |
+| `run_event_live.py --horizon / --params-json / --equity / --live / --testnet / --mainnet / --once` | `dual_5m_15m` / 空（读 YAML 冠军） / `1000` / `false` / 跟随配置 / `false` / `false` | 默认加载 `settings.example.yaml` 冠军 `DUAL_FIX_11_20_c3b` 参数同步运行 `5m+15m` 双周期（支持单周期 `5m`/`15m`），写入连续实录库并提交 Gate API v4 指令 |
 
 ---
 
@@ -247,8 +247,8 @@
 | `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 | `--dry-run` | `flag` | `false` | 仅监听行情并输出信号/风控日志，不向交易所下单或撤单 |
 | `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数 |
-| `--strategy` | `str` | `pa_v1_mvp` | 实时引擎使用的策略 ID（`pa_v1_mvp` / `pa_v2` / `pa_v2.1`） |
-| `--exec-tf` | `str` | `5m` | 执行周期（`5m` / `15m` / `30m` / `1h`） |
+| `--strategy` | `str` | 空（默认读取 YAML `default_strategy_id`，即 `pa_v2.1`） | 实时引擎使用的策略 ID（`pa_v1_mvp` / `pa_v2` / `pa_v2.1`） |
+| `--exec-tf` | `str` | 空（按币种读取 YAML 固化最优周期，如 BTC `1h` / ETH `30m`） | 执行周期（`5m` / `15m` / `30m` / `1h`） |
 | `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；`pa_v2.1` 无需传参） |
 | `--risk-level` | `str` | 空（使用配置文件 `risk` 默认值） | 账户风控档位（`conservative` / `moderate` / `aggressive`） |
 | `--strategy-level` | `str` | 空（使用 `active_snapshots` 分币种快照） | `pa_v2.1` 底层参数档位（`conservative` / `moderate` / `aggressive`） |

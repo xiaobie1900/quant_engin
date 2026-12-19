@@ -39,7 +39,7 @@ class LiveTradingEngine:
         run_id: str | None = None,
         run_name: str | None = None,
         strategy_id: str = "pa_v1_mvp",
-        exec_tf: Timeframe = Timeframe.M5,
+        exec_tf: Timeframe | None = None,
         ctx_tf: Timeframe | None = Timeframe.H1,
         risk_level: str | None = None,
         strategy_level: str | None = None,
@@ -56,10 +56,17 @@ class LiveTradingEngine:
         self._dry_run = dry_run
         self._strategy_id = strategy_id
         self._exec_tf = exec_tf
-        self._ctx_tf = ctx_tf
+        self._ctx_tf = None if strategy_id == "pa_v2.1" else ctx_tf
 
         self._engines: dict[str, StrategyEngineProtocol] = {}
+        self._exec_tfs_by_symbol: dict[str, Timeframe] = {}
         for sym, inst in self._instruments.items():
+            sym_exec_tf = config.strategy.resolve_exec_tf(
+                strategy_id=strategy_id,
+                symbol=sym,
+                explicit_tf=exec_tf,
+            )
+            self._exec_tfs_by_symbol[sym] = sym_exec_tf
             resolved_params = config.strategy.resolve_params(
                 strategy_id=strategy_id,
                 symbol=sym,
@@ -70,18 +77,20 @@ class LiveTradingEngine:
             self._engines[sym] = default_strategy_registry.create(
                 strategy_id,
                 symbol=sym,
-                exec_tf=exec_tf,
-                ctx_tf=ctx_tf,
+                exec_tf=sym_exec_tf,
+                ctx_tf=self._ctx_tf,
                 params=resolved_params,
                 **extra_kwargs,
             )
 
-        sample_engine = next(iter(self._engines.values()), None)
-        self._tf_label = (
-            sample_engine.timeframe_label
-            if sample_engine is not None
-            else (f"{exec_tf.value}+{ctx_tf.value}" if ctx_tf is not None else exec_tf.value)
-        )
+        unique_labels = list(dict.fromkeys(eng.timeframe_label for eng in self._engines.values()))
+        if len(unique_labels) == 1:
+            self._tf_label = unique_labels[0]
+        elif self._engines:
+            self._tf_label = "/".join(f"{s}:{eng.timeframe_label}" for s, eng in self._engines.items())
+        else:
+            fallback_tf = exec_tf or Timeframe.M5
+            self._tf_label = f"{fallback_tf.value}+{self._ctx_tf.value}" if self._ctx_tf is not None else fallback_tf.value
         self._env_mode = EnvMode.DEMO if config.binance.use_demo else EnvMode.MAINNET
         # Demo / Mainnet share one continuous canonical run_id per environment so restarts never fragment the timeline
         self.run_id = run_id or f"{self._env_mode.value.lower()}_continuous"

@@ -17,8 +17,8 @@ const state = {
   symbols: ["BTCUSDT", "ETHUSDT"],
   exec_tf: "",
   ctx_tf: "1h",
-  risk_level: "moderate",
-  strategy_level: "moderate",
+  risk_level: "",
+  strategy_level: "",
   data_mode: "cache",
   days: null,
   initial_equity: 10000,
@@ -407,10 +407,10 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
               <span class="muted mono" id="bt-risk-badge" style="font-weight:500;"></span>
             </div>
             <div class="segmented" id="bt-risk-seg" style="width:100%;">
+              <button type="button" class="active" data-risk="" style="flex:1;" title="不传 --risk-level，使用 YAML 策略级固化最优风控">🏆 默认</button>
               <button type="button" data-risk="conservative" style="flex:1;">🛡️ 保守</button>
-              <button type="button" class="active" data-risk="moderate" style="flex:1;">⚖️ 中等</button>
+              <button type="button" data-risk="moderate" style="flex:1;">⚖️ 中等</button>
               <button type="button" data-risk="aggressive" style="flex:1;">🔥 激进</button>
-              <button type="button" data-risk="" style="flex:1;" title="不传 --risk-level，使用 YAML 策略级风控">⚙️ 默认</button>
             </div>
             <div class="risk-preview-card" id="bt-risk-preview"></div>
           </div>
@@ -426,10 +426,10 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
               <span class="muted mono" id="bt-pa-badge" style="font-weight:500;"></span>
             </div>
             <div class="segmented" id="bt-pa-seg" style="width:100%;">
+              <button type="button" class="active" data-pa-level="" style="flex:1;" title="使用 YAML active_snapshots 分币种固化最优冠军快照">🏆 冠军快照</button>
               <button type="button" data-pa-level="conservative" style="flex:1;">🛡️ 保守</button>
-              <button type="button" class="active" data-pa-level="moderate" style="flex:1;">⚖️ 中等</button>
+              <button type="button" data-pa-level="moderate" style="flex:1;">⚖️ 中等</button>
               <button type="button" data-pa-level="aggressive" style="flex:1;">🔥 激进</button>
-              <button type="button" data-pa-level="" style="flex:1;" title="使用 YAML active_snapshots 分币种快照">⚙️ 快照</button>
             </div>
             <div class="risk-preview-card" id="bt-pa-preview"></div>
           </div>

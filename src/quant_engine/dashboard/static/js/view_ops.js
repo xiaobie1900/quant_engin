@@ -348,16 +348,16 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
           <div class="risk-preview-card" id="ops-live-strategy-hint" style="margin-bottom:8px;"></div>
           <div id="ops-live-level-grid" class="form-row-2" style="margin-bottom:10px;">
             <select id="ops-live-risk-level" title="组合风控等级">
+              <option value="" selected>🏆 风控: YAML 冠军策略默认</option>
               <option value="conservative">风控: 保守 (0.5% / 3x)</option>
-              <option value="moderate" selected>风控: 稳健 (1.0% / 5x)</option>
+              <option value="moderate">风控: 稳健 (1.0% / 5x)</option>
               <option value="aggressive">风控: 激进 (2.0% / 8x)</option>
-              <option value="">风控: 配置文件默认</option>
             </select>
             <select id="ops-live-strategy-level" title="PA_V2.1 底层策略参数档位">
+              <option value="" selected>🏆 底层参数: 分币种固化冠军快照</option>
               <option value="conservative">底层参数: 保守 (严选信号)</option>
-              <option value="moderate" selected>底层参数: 稳健 (均衡)</option>
+              <option value="moderate">底层参数: 稳健 (均衡)</option>
               <option value="aggressive">底层参数: 激进 (高频)</option>
-              <option value="">底层参数: 分币种固化快照</option>
             </select>
           </div>
           <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">

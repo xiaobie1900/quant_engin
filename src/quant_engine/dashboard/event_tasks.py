@@ -191,8 +191,8 @@ def build_event_live_cli(req: EventLiveDaemonStartRequest) -> str:
     parts = [
         ".\\.venv\\Scripts\\python.exe",
         "scripts/run_event_live.py",
-        "--window-minutes",
-        str(req.window_minutes),
+        "--horizon",
+        req.horizon_mode or "dual_5m_15m",
         "--equity",
         str(req.equity),
     ]
@@ -862,8 +862,8 @@ class EventLiveDaemonController:
             str(script),
             "--config",
             str(self._config_path),
-            "--window-minutes",
-            str(req.window_minutes),
+            "--horizon",
+            req.horizon_mode or "dual_5m_15m",
             "--equity",
             str(req.equity),
         ]
@@ -928,7 +928,8 @@ class EventLiveDaemonController:
                 "uptime_seconds": uptime,
                 "mode": req.mode if req else "shadow",
                 "live": req.live if req else False,
-                "window_minutes": req.window_minutes if req else 15,
+                "horizon_mode": req.horizon_mode if req else "dual_5m_15m",
+                "window_minutes": req.window_minutes if req else None,
                 "equity": req.equity if req else 1000.0,
                 "session_id": self._session_id,
                 "exit_code": self._exit_code,

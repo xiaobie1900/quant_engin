@@ -263,7 +263,8 @@ class EventLiveDaemonStartRequest(BaseModel):
 
     mode: Literal["shadow", "testnet", "mainnet"] | None = None
     live: bool = False
-    window_minutes: Literal[5, 15] = 15
+    horizon_mode: EventHorizonModeLiteral | None = None
+    window_minutes: Literal[5, 15] | None = None
     equity: float = Field(default=1000.0, gt=0, le=10_000_000.0)
     params_json: str | None = None
 
@@ -272,6 +273,8 @@ class EventLiveDaemonStartRequest(BaseModel):
         if self.mode is None:
             self.mode = "testnet" if self.live else "shadow"
         self.live = self.mode in ("testnet", "mainnet")
+        if self.horizon_mode is None:
+            self.horizon_mode = f"{self.window_minutes}m" if self.window_minutes in (5, 15) else "dual_5m_15m"
         return self
 
 
