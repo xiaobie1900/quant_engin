@@ -670,6 +670,20 @@ class BinanceConfig(BaseModel):
     ws_heartbeat_timeout_s: float = 90.0
 
 
+class GateConfig(BaseModel):
+    """Gate.io API v4 configuration for Event Contracts / CrossEx Prediction (Testnet by default)."""
+
+    api_key: str = ""
+    api_secret: str = ""
+    use_testnet: bool = True
+    testnet_base_url: str = "https://api-testnet.gateapi.io"
+    mainnet_base_url: str = "https://api.gateio.ws"
+
+    @property
+    def effective_base_url(self) -> str:
+        return self.testnet_base_url if self.use_testnet else self.mainnet_base_url
+
+
 class NotifierConfig(BaseModel):
     feishu_webhook_url: str = ""
     telegram_bot_token: str = ""
@@ -699,6 +713,7 @@ class AppConfig(BaseSettings):
     risk_presets: dict[str, RiskConfig] = Field(default_factory=default_risk_presets)
     strategy: StrategyProfileConfig = Field(default_factory=StrategyProfileConfig)
     binance: BinanceConfig = Field(default_factory=BinanceConfig)
+    gate: GateConfig = Field(default_factory=GateConfig)
     notifier: NotifierConfig = Field(default_factory=NotifierConfig)
     reconciliation: ReconciliationConfig = Field(default_factory=ReconciliationConfig)
     symbols: list[SymbolConfig] = Field(

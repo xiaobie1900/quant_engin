@@ -198,7 +198,11 @@ def build_event_live_cli(req: EventLiveDaemonStartRequest) -> str:
     ]
     if req.params_json:
         parts.extend(["--params-json", req.params_json])
-    if req.live:
+    if req.mode == "testnet":
+        parts.extend(["--live", "--testnet"])
+    elif req.mode == "mainnet":
+        parts.extend(["--live", "--mainnet"])
+    elif req.live:
         parts.append("--live")
     return " ".join(parts)
 
@@ -713,28 +717,33 @@ def submit_event_connectivity_job(
     app_config: AppConfig,
 ) -> JobSnapshot:
     cli = ".\\.venv\\Scripts\\python.exe scripts/run_event_live.py --once"
-    title = "Gate API v4 & 1m 富数据连通性检测"
+    title = "Gate API v4 (Testnet/Mainnet) & 1m 富数据 4 步连通性检测"
 
     def _worker(job: Any) -> dict[str, Any]:
         log = lambda msg, level="INFO": task_manager._append_log(job, msg, level=level)
         set_progress = lambda pct: task_manager._set_progress(job, pct)
         steps: list[dict[str, Any]] = []
 
-        # Step 1: Check credentials
+        # Step 1: Check GateConfig credentials & target environment
         t0 = _now_ms()
-        key = os.getenv("QE_GATE__API_KEY", "").strip()
-        sec = os.getenv("QE_GATE__API_SECRET", "").strip()
-        has_creds = bool(key and sec)
+        creds = GateApiCredentials.from_gate_config(app_config.gate)
+        has_creds = bool(creds.api_key and creds.api_secret)
+        env_label = "TESTNET 模拟盘" if creds.use_testnet else "MAINNET 实盘"
         steps.append(
             {
                 "step": 1,
-                "name": "Gate API v4 凭证检查",
+                "name": f"Gate API v4 凭证与目标环境 ({env_label})",
                 "status": "OK" if has_creds else "WARN",
-                "detail": f"已配置 (****{key[-4:]})" if has_creds else "未配置（仅可运行 Shadow Dry-Run，无法发 Gate 实盘单）",
+                "detail": (
+                    f"{creds.effective_base_url} | Key ****{creds.api_key[-4:]}"
+                    if has_creds
+                    else f"{creds.effective_base_url} | 未配置 Key（仅可运行 Shadow Dry-Run）"
+                ),
                 "duration_ms": _now_ms() - t0,
             }
         )
-        set_progress(35)
+        log(f"[Step 1] Gate 目标={env_label} ({creds.effective_base_url}) | Key={'已配置' if has_creds else '未配置'}", "INFO")
+        set_progress(25)
 
         # Step 2: Test Binance 1m Spot+Perp rich kline reachability
         t1 = _now_ms()
@@ -753,7 +762,7 @@ def submit_event_connectivity_job(
                     "duration_ms": _now_ms() - t1,
                 }
             )
-            log(f"1m 双源拉取检测完成: spot={len(spot_rows)}, perp={len(perp_rows)}", "INFO")
+            log(f"[Step 2] 1m 双源拉取检测完成: spot={len(spot_rows)}, perp={len(perp_rows)}", "INFO")
         except Exception as exc:
             steps.append(
                 {
@@ -764,40 +773,58 @@ def submit_event_connectivity_job(
                     "duration_ms": _now_ms() - t1,
                 }
             )
-        set_progress(75)
+        set_progress(50)
 
-        # Step 3: Gate Executor Shadow quote check
+        # Step 3: Gate v4 public ticker connectivity
         t2 = _now_ms()
+        executor = GateEventExecutor(credentials=creds, proxy_config=app_config.proxy)
         try:
-            executor = GateEventExecutor(
-                credentials=GateApiCredentials(api_key=key, api_secret=sec),
-                proxy_config=app_config.proxy,
-            )
-            now_ms = _now_ms()
-            w_start = (now_ms // 900_000) * 900_000
-            q = executor.build_shadow_quote_from_spot(
-                window_start_ts=w_start,
-                window_end_ts=w_start + 900_000,
-                ts_event=now_ms,
-                fair_prob_up=Decimal("0.50"),
-            )
+            ticker = executor.fetch_gate_spot_ticker("ETH_USDT")
+            last_px = ticker.get("last") or ticker.get("highest_bid") or "-"
             steps.append(
                 {
                     "step": 3,
-                    "name": "Gate Shadow 盘口报价与签名器初始化",
-                    "status": "OK",
-                    "detail": f"Up Ask={q.up_ask} / Down Ask={q.down_ask} (可执行 {'LIVE+SHADOW' if has_creds else 'SHADOW'})",
+                    "name": "Gate API v4 公共行情连通性",
+                    "status": "OK" if ticker else "FAIL",
+                    "detail": f"{creds.effective_base_url} | ETH_USDT 最新价: {last_px}",
                     "duration_ms": _now_ms() - t2,
                 }
             )
+            log(f"[Step 3] Gate 公共行情连通: ETH_USDT={last_px}", "INFO")
         except Exception as exc:
             steps.append(
                 {
                     "step": 3,
-                    "name": "Gate Shadow 盘口报价与签名器初始化",
+                    "name": "Gate API v4 公共行情连通性",
                     "status": "FAIL",
                     "detail": str(exc),
                     "duration_ms": _now_ms() - t2,
+                }
+            )
+        set_progress(75)
+
+        # Step 4: Gate API v4 HMAC-SHA512 private auth verification
+        t3 = _now_ms()
+        if has_creds:
+            auth_res = executor.verify_private_auth()
+            steps.append(
+                {
+                    "step": 4,
+                    "name": "Gate API v4 HMAC-SHA512 私有鉴权",
+                    "status": "OK" if auth_res["ok"] else "FAIL",
+                    "detail": auth_res["detail"],
+                    "duration_ms": _now_ms() - t3,
+                }
+            )
+            log(f"[Step 4] Gate 私有鉴权: {auth_res['detail']}", "INFO" if auth_res["ok"] else "WARN")
+        else:
+            steps.append(
+                {
+                    "step": 4,
+                    "name": "Gate API v4 HMAC-SHA512 私有鉴权",
+                    "status": "WARN",
+                    "detail": "跳过（未配置 Gate API Key，可先使用 Shadow Dry-Run）",
+                    "duration_ms": _now_ms() - t3,
                 }
             )
         set_progress(100)
@@ -842,7 +869,11 @@ class EventLiveDaemonController:
         ]
         if req.params_json:
             cmd.extend(["--params-json", req.params_json])
-        if req.live:
+        if req.mode == "testnet":
+            cmd.extend(["--live", "--testnet"])
+        elif req.mode == "mainnet":
+            cmd.extend(["--live", "--mainnet"])
+        elif req.live:
             cmd.append("--live")
         return cmd
 
@@ -895,6 +926,7 @@ class EventLiveDaemonController:
                 "pid": self._proc.pid if (running and self._proc is not None) else None,
                 "started_at": started_at,
                 "uptime_seconds": uptime,
+                "mode": req.mode if req else "shadow",
                 "live": req.live if req else False,
                 "window_minutes": req.window_minutes if req else 15,
                 "equity": req.equity if req else 1000.0,

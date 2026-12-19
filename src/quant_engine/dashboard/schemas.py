@@ -259,12 +259,20 @@ class EventEvolutionJobRequest(BaseModel):
 
 
 class EventLiveDaemonStartRequest(BaseModel):
-    """Validated parameters for starting the independent ec_v1 Shadow / Gate Live subprocess."""
+    """Validated parameters for starting the independent ec_v1 Shadow / Gate Testnet / Gate Mainnet subprocess."""
 
+    mode: Literal["shadow", "testnet", "mainnet"] | None = None
     live: bool = False
     window_minutes: Literal[5, 15] = 15
     equity: float = Field(default=1000.0, gt=0, le=10_000_000.0)
     params_json: str | None = None
+
+    @model_validator(mode="after")
+    def _normalize_mode(self) -> "EventLiveDaemonStartRequest":
+        if self.mode is None:
+            self.mode = "testnet" if self.live else "shadow"
+        self.live = self.mode in ("testnet", "mainnet")
+        return self
 
 
 class ParamVersionStatusRequest(BaseModel):

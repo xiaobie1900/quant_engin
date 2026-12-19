@@ -925,8 +925,8 @@ def create_app(
     @app.get("/api/event/meta")
     def get_event_meta() -> dict[str, Any]:
         proxy_mode, effective_proxy = cfg.proxy.effective_proxy_info()
-        gate_key = os.getenv("QE_GATE__API_KEY", "")
-        gate_sec = os.getenv("QE_GATE__API_SECRET", "")
+        gate_key = cfg.gate.api_key
+        gate_sec = cfg.gate.api_secret
         return {
             "strategy_id": "ec_v1",
             "symbols": list(EVENT_DEFAULT_SYMBOLS),
@@ -937,6 +937,8 @@ def create_app(
                 "proxy_enabled": cfg.proxy.enabled,
                 "proxy_mode": proxy_mode,
                 "effective_proxy": effective_proxy,
+                "gate_use_testnet": cfg.gate.use_testnet,
+                "gate_endpoint": cfg.gate.effective_base_url,
                 "gate_api_key_status": _mask_secret(gate_key),
                 "gate_api_secret_status": _mask_secret(gate_sec),
                 "gate_live_ready": bool(gate_key.strip() and gate_sec.strip()),

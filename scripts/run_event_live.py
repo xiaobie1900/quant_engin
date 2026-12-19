@@ -44,7 +44,9 @@ def main() -> None:
     parser.add_argument("--params-json", type=str, default=None, help="Path to EventStrategyConfig JSON snapshot")
     parser.add_argument("--window-minutes", type=int, default=None, choices=[5, 15], help="Override event window (5 or 15)")
     parser.add_argument("--equity", type=str, default="1000", help="Shadow / live reference equity in USDT")
-    parser.add_argument("--live", action="store_true", default=False, help="Enable live Gate API v4 order submission (requires QE_GATE__API_KEY/SECRET)")
+    parser.add_argument("--live", action="store_true", default=False, help="Enable Gate API v4 order submission (Testnet or Mainnet)")
+    parser.add_argument("--testnet", action="store_true", default=False, help="Force Gate Testnet (api-testnet.gateapi.io) when --live is set")
+    parser.add_argument("--mainnet", action="store_true", default=False, help="Force Gate Mainnet (api.gateio.ws) when --live is set")
     parser.add_argument("--once", action="store_true", default=False, help="Evaluate the latest completed window once and exit")
     parser.add_argument("--config", type=str, default=None)
     args = parser.parse_args()
@@ -57,12 +59,16 @@ def main() -> None:
     if args.window_minutes is not None:
         ev_cfg = ev_cfg.model_copy(update={"window_minutes": args.window_minutes})
 
-    creds = GateApiCredentials(
-        api_key=os.getenv("QE_GATE__API_KEY", ""),
-        api_secret=os.getenv("QE_GATE__API_SECRET", ""),
-    )
+    use_testnet_override: bool | None = None
+    if args.testnet:
+        use_testnet_override = True
+    elif args.mainnet:
+        use_testnet_override = False
+    creds = GateApiCredentials.from_gate_config(app_cfg.gate, use_testnet_override=use_testnet_override)
     dry_run = (not args.live) or not (creds.api_key and creds.api_secret)
-    env_mode = EnvMode.DEMO if dry_run else EnvMode.MAINNET
+    # Shadow Dry-Run and Gate Testnet both write to event_demo.db (continuous); only Gate Mainnet writes to event_mainnet.db
+    env_mode = EnvMode.DEMO if (dry_run or creds.use_testnet) else EnvMode.MAINNET
+    mode_label = "DRY_RUN_SHADOW" if dry_run else ("GATE_TESTNET_V4" if creds.use_testnet else "GATE_MAINNET_V4")
     session_id = f"ec_{env_mode.value.lower()}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
     # DEMO/MAINNET store uses continuous monotonic timeline (no session-level isolation)
     event_store = EventSQLiteStore(app_cfg.storage.event_db_path_for(env_mode), env_mode=env_mode)
@@ -70,7 +76,7 @@ def main() -> None:
         EventRunRecord(
             run_id=session_id,
             env_mode=env_mode,
-            name=f"ec_v1 {ev_cfg.window_minutes}m {'Shadow' if dry_run else 'Gate Live'}",
+            name=f"ec_v1 {ev_cfg.window_minutes}m {mode_label}",
             horizon_mode=f"{ev_cfg.window_minutes}m",
             symbols=ev_cfg.symbols,
             settlement_track=ev_cfg.settlement_track.value,
@@ -89,7 +95,7 @@ def main() -> None:
     account = EventRiskAccountState(equity=Decimal(args.equity), peak_equity=Decimal(args.equity))
 
     print(
-        f"[run_event_live] Started ec_v1 | run_id={session_id} | Mode={'DRY_RUN_SHADOW' if dry_run else 'LIVE_GATE_V4'} "
+        f"[run_event_live] Started ec_v1 | run_id={session_id} | Mode={mode_label} | Endpoint={creds.effective_base_url} "
         f"| Horizon={ev_cfg.window_minutes}m | Track={ev_cfg.settlement_track.value} "
         f"| Policy={ev_cfg.execution_mode.value} | Symbols={ev_cfg.symbols}"
     )

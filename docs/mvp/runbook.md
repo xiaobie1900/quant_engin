@@ -21,8 +21,9 @@
 | `QE_NOTIFIER__FEISHU_WEBHOOK_URL` | 否 | 空 | 飞书机器人 Webhook 地址 |
 | `QE_NOTIFIER__TELEGRAM_BOT_TOKEN` | 否 | 空 | Telegram Bot Token |
 | `QE_NOTIFIER__TELEGRAM_CHAT_ID` | 否 | 空 | Telegram 接收消息的 Chat ID |
-| `QE_GATE__API_KEY` | Gate 实盘必填 | 空 | Gate.io API v4 Key（`ec_v1` 事件合约/CrossEx 预测市场实盘下单，Dry-Run 模拟盘可留空） |
-| `QE_GATE__API_SECRET` | Gate 实盘必填 | 空 | Gate.io API v4 Secret |
+| `QE_GATE__USE_TESTNET` | 否 | `true` | `true` 走 Gate Testnet 模拟盘（`api-testnet.gateapi.io`），`false` 走 Gate 主网（`api.gateio.ws`） |
+| `QE_GATE__API_KEY` | Gate 实盘/Testnet 必填 | 空 | Gate.io API v4 Key（Dry-Run 模拟盘可留空） |
+| `QE_GATE__API_SECRET` | Gate 实盘/Testnet 必填 | 空 | Gate.io API v4 Secret |
 
 > [!NOTE]
 > 币安合约接口（`fapi.binance.com` / `demo-fapi.binance.com`）需使用 **台湾 / 日本 / 韩国** 等非受限地区节点。
@@ -215,7 +216,7 @@
 | `sync_event_data.py --symbols / --days / --markets / --concurrency` | `ETH,BTC,SOL,BNB,XRP,DOGE` / `150` / `spot,perp` / `8` | 拉取含 `taker_buy_base_vol` 与 `trade_count` 的 1m 现货/永续数据 |
 | `run_event_backtest.py --window-minutes / --track / --mode / --sizing / --taker / --days / --no-save-db` | `15` / `SPOT_INDEX` / `anchor_5050_hold` / `controlled_ladder` / `false` / `30` / `false` | 运行单周期事件合约回测、默认按 `run_id` 写入 `event_backtest.db` 并输出裸等额 EV、胜率、MaxDD 与 MC95 |
 | `evolve_event_strategy.py --window-minutes / --track / --trials / --holdout-days` | `5` / `SPOT_INDEX` / `80` / `30` | 严格隔离前 120 天 DEV 与后 30 天封存 Holdout 的 4 阶段演进脚本 |
-| `run_event_live.py --window-minutes / --params-json / --equity / --live / --once` | `15` / 空 / `1000` / `false` / `false` | 实时定时拉取最新 1m 数据、滚动拟合概率集成、写入连续实录库（`event_demo.db` / `event_mainnet.db`）并输出/提交交易指令 |
+| `run_event_live.py --window-minutes / --params-json / --equity / --live / --testnet / --mainnet / --once` | `15` / 空 / `1000` / `false` / 跟随配置 / `false` / `false` | 实时拉取 1m 数据、滚动拟合概率集成、写入连续实录库（Shadow 与 Testnet 写 `event_demo.db`，仅 Mainnet 写 `event_mainnet.db`）并提交 Gate API v4 指令 |
 
 ---
 

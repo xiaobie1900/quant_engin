@@ -21,7 +21,7 @@ function updateTopbarEcPill(st) {
   const pill = document.getElementById("topbar-ec-live-pill");
   if (!pill) return;
   if (st && st.running) {
-    const modeLabel = st.live ? "GATE-LIVE" : "SHADOW";
+    const modeLabel = st.mode === "mainnet" ? "GATE-MAINNET" : st.mode === "testnet" ? "GATE-TESTNET" : "SHADOW";
     pill.className = "status-pill live-online";
     pill.innerHTML = `<span class="pulse-dot green"></span><span>EC事件盘: 运行中 (${modeLabel})</span>`;
   } else {
@@ -77,9 +77,10 @@ function renderConnSteps(steps = null) {
   const host = document.getElementById("ec-ops-conn-steps");
   if (!host) return;
   const list = steps || [
-    { step: 1, name: "Gate API v4 凭证检查", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 1, name: "Gate API v4 凭证与目标环境检查", status: "PENDING", detail: "等待检测", duration_ms: null },
     { step: 2, name: "1m 现货+永续双源微观结构拉取", status: "PENDING", detail: "等待检测", duration_ms: null },
-    { step: 3, name: "Gate Shadow 盘口报价与签名器初始化", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 3, name: "Gate API v4 公共行情连通性", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 4, name: "Gate API v4 HMAC-SHA512 私有鉴权", status: "PENDING", detail: "等待检测", duration_ms: null },
   ];
   host.innerHTML = list
     .map(
@@ -113,8 +114,9 @@ function renderEcLiveStatus(st) {
   if (startBtn) startBtn.disabled = !!st.running;
   if (stopBtn) stopBtn.disabled = !st.running;
   if (metaLine) {
+    const modeTxt = st.mode === "mainnet" ? "GATE-MAINNET" : st.mode === "testnet" ? "GATE-TESTNET" : "SHADOW";
     metaLine.textContent = st.running
-      ? `模式: ${st.live ? "GATE-LIVE" : "SHADOW"} · 周期: ${st.window_minutes}m · 权益: ${st.equity}U · 写入连续实录库`
+      ? `模式: ${modeTxt} · 周期: ${st.window_minutes}m · 权益: ${st.equity}U · 写入连续实录库`
       : "事件合约实时引擎未启动（可与永续模拟盘并行运行）";
   }
 }
@@ -161,11 +163,14 @@ function renderEventEnvCard(meta) {
   const env = meta.environment || {};
   const risk = meta.champion_preset?.shared_risk || {};
   const dbs = meta.db_paths || {};
+  const gateEnvBadge = env.gate_use_testnet
+    ? `<span class="badge APPROVED">TESTNET 模拟盘</span>`
+    : `<span class="badge FAIL">MAINNET 实盘</span>`;
 
   host.innerHTML = `
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
-      <div class="metric-box"><div class="k">Gate API Key</div><div class="mono" style="font-size:12px;margin-top:4px;">${escHtml(env.gate_api_key_status || "未配置")}</div></div>
-      <div class="metric-box"><div class="k">Gate API Secret</div><div class="mono" style="font-size:12px;margin-top:4px;">${escHtml(env.gate_api_secret_status || "未配置")}</div></div>
+      <div class="metric-box"><div class="k">Gate 目标环境 (QE_GATE__USE_TESTNET)</div><div class="mono" style="font-size:11.5px;margin-top:4px;">${gateEnvBadge}<div class="muted" style="font-size:10.5px;margin-top:3px;">${escHtml(env.gate_endpoint || "-")}</div></div></div>
+      <div class="metric-box"><div class="k">Gate API Key / Secret</div><div class="mono" style="font-size:11.5px;margin-top:4px;">${escHtml(env.gate_api_key_status || "未配置")}<div class="muted" style="font-size:10.5px;margin-top:2px;">${escHtml(env.gate_api_secret_status || "未配置")}</div></div></div>
       <div class="metric-box"><div class="k">飞书 / Telegram 推送</div><div class="mono" style="font-size:12px;margin-top:4px;">${escHtml(env.feishu_status || "未配置")} / ${escHtml(env.telegram_status || "未配置")}</div></div>
       <div class="metric-box"><div class="k">事件独立数据库（物理隔离）</div><div class="mono muted" style="font-size:10.5px;margin-top:4px;">BT: ${escHtml(dbs.BACKTEST || "-")}<br/>DEMO/LIVE: 连续实录无会话割裂</div></div>
     </div>
@@ -207,7 +212,7 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
       <div class="card">
         <div class="card-header">
           <div class="card-title">🩺 Gate API v4 & 1m 双源连通性检测</div>
-          <button class="btn btn-sm btn-primary" id="ec-ops-run-conn">▶ 运行 3 步检测</button>
+          <button class="btn btn-sm btn-primary" id="ec-ops-run-conn">▶ 运行 4 步检测</button>
         </div>
         <div class="card-body" id="ec-ops-conn-steps"></div>
       </div>
@@ -219,13 +224,14 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
             <span>📡 事件合约实时引擎控制台 (ec_v1)</span>
             <span class="badge ARCHIVED" id="ec-ops-live-badge">STOPPED</span>
           </div>
-          <button class="btn btn-sm" id="ec-ops-jump-cont">📊 查看 Shadow 连续实录</button>
+          <button class="btn btn-sm" id="ec-ops-jump-cont">📊 查看连续实录</button>
         </div>
         <div class="card-body">
           <div class="form-row-2" style="margin-bottom:8px;">
             <select id="ec-ops-live-mode">
-              <option value="shadow" selected>Shadow Dry-Run (写入 event_demo.db)</option>
-              <option value="live">Gate API v4 实盘 (写入 event_mainnet.db)</option>
+              <option value="testnet" ${eventMeta?.environment?.gate_live_ready ? "selected" : ""}>Gate Testnet 模拟盘 (api-testnet → event_demo.db)</option>
+              <option value="shadow" ${eventMeta?.environment?.gate_live_ready ? "" : "selected"}>Shadow Dry-Run (本地零发单 → event_demo.db)</option>
+              <option value="mainnet">Gate Mainnet 实盘 (api.gateio.ws → event_mainnet.db)</option>
             </select>
             <select id="ec-ops-live-win">
               <option value="15" selected>周期: 15m 事件合约</option>
@@ -271,25 +277,25 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
       trackJob(snap, {
         onDone: (finalSnap) => {
           connBtn.disabled = false;
-          connBtn.textContent = "▶ 运行 3 步检测";
+          connBtn.textContent = "▶ 运行 4 步检测";
           if (finalSnap.result?.steps) renderConnSteps(finalSnap.result.steps);
         },
       });
     } catch (err) {
       connBtn.disabled = false;
-      connBtn.textContent = "▶ 运行 3 步检测";
+      connBtn.textContent = "▶ 运行 4 步检测";
       showToast(`检测提交失败: ${err.message}`, "error");
     }
   });
 
   document.getElementById("ec-ops-live-start")?.addEventListener("click", async () => {
-    const isLive = document.getElementById("ec-ops-live-mode")?.value === "live";
+    const mode = document.getElementById("ec-ops-live-mode")?.value || "shadow";
     const win = Number(document.getElementById("ec-ops-live-win")?.value) || 15;
     const eq = Number(document.getElementById("ec-ops-live-equity")?.value) || 1000;
     try {
       const box = document.getElementById("ec-ops-live-log-box");
       if (box) box.innerHTML = "";
-      const st = await apiPost("/api/event/live/start", { live: isLive, window_minutes: win, equity: eq });
+      const st = await apiPost("/api/event/live/start", { mode, live: mode !== "shadow", window_minutes: win, equity: eq });
       renderEcLiveStatus(st);
       if (st.cli_command) setActiveCli(st.cli_command);
       connectEcLiveStream();
@@ -310,8 +316,8 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
   });
 
   document.getElementById("ec-ops-jump-cont")?.addEventListener("click", () => {
-    const isLive = document.getElementById("ec-ops-live-mode")?.value === "live";
-    if (jumpToReviewFn) jumpToReviewFn(null, isLive ? "MAINNET" : "DEMO");
+    const mode = document.getElementById("ec-ops-live-mode")?.value || "shadow";
+    if (jumpToReviewFn) jumpToReviewFn(null, mode === "mainnet" ? "MAINNET" : "DEMO");
   });
 
   refreshEventLiveStatus();
