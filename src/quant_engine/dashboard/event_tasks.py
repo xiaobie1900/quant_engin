@@ -453,14 +453,16 @@ def submit_event_backtest_job(
                 min_prob_win=Decimal(str(req.min_prob_5m)),
                 min_ev_per_share=Decimal(str(req.min_ev)),
                 base_stake_pct=Decimal(str(req.stake_pct_5m)),
-                max_concurrent_positions=req.max_concurrent_5m,
+                max_concurrent_correlated=req.max_concurrent_5m,
                 daily_loss_limit_pct=Decimal(str(req.daily_loss_limit_pct)),
-                drawdown_half_size_pct=Decimal(str(req.dd_half_size_pct)),
+                drawdown_halve_threshold_pct=Decimal(str(req.dd_half_size_pct)),
                 enabled_factors=CHAMPION_5M_FACTORS if req.use_champion_preset else EventStrategyConfig().enabled_factors,
-                logistic_l2_reg=100.0 if req.use_champion_preset else 20.0,
-                ensemble_weights=(1.0, 0.0, 0.0) if req.use_champion_preset else (0.65, 0.25, 0.10),
+                l2_reg=100.0 if req.use_champion_preset else 60.0,
+                weight_logistic=1.0 if req.use_champion_preset else 0.65,
+                weight_gated=0.0 if req.use_champion_preset else 0.25,
+                weight_gbdt=0.0 if req.use_champion_preset else 0.10,
                 train_lookback_windows=12960,
-                retrain_every_windows=576,
+                retrain_interval_windows=576,
             )
             cfg_15m = EventStrategyConfig(
                 symbols=tuple(ds_15m.keys()),
@@ -473,24 +475,27 @@ def submit_event_backtest_job(
                 min_prob_win=Decimal(str(req.min_prob_15m)),
                 min_ev_per_share=Decimal(str(req.min_ev)),
                 base_stake_pct=Decimal(str(req.stake_pct_15m)),
-                max_concurrent_positions=req.max_concurrent_15m,
+                max_concurrent_correlated=req.max_concurrent_15m,
                 daily_loss_limit_pct=Decimal(str(req.daily_loss_limit_pct)),
-                drawdown_half_size_pct=Decimal(str(req.dd_half_size_pct)),
+                drawdown_halve_threshold_pct=Decimal(str(req.dd_half_size_pct)),
                 enabled_factors=CHAMPION_15M_FACTORS if req.use_champion_preset else EventStrategyConfig().enabled_factors,
-                ensemble_weights=(0.65, 0.25, 0.10),
+                weight_logistic=0.65,
+                weight_gated=0.25,
+                weight_gbdt=0.10,
                 train_lookback_windows=4320,
-                retrain_every_windows=192,
+                retrain_interval_windows=192,
             )
             max_ts = min(int(ds_5m[s].window_start_ts[-1]) for s in ds_5m)
             start_ts = max_ts - req.days * 86_400_000
             log(f"启动 5m+15m 双周期同账户因果回测 ({req.days}d)...", "INFO")
             runner = MultiHorizonEventRunner(
-                horizon_configs=[("5m", cfg_5m), ("15m", cfg_15m)],
+                horizon_configs=[cfg_5m, cfg_15m],
                 initial_equity=init_eq,
-                shared_daily_loss_limit_pct=Decimal(str(req.daily_loss_limit_pct)),
-                shared_dd_half_size_pct=Decimal(str(req.dd_half_size_pct)),
+                global_daily_loss_limit_pct=Decimal(str(req.daily_loss_limit_pct)),
+                global_drawdown_halve_pct=Decimal(str(req.dd_half_size_pct)),
+                global_max_open_risk_pct=Decimal("0.048"),
             )
-            report = runner.run({"5m": ds_5m, "15m": ds_15m}, eval_start_ts=start_ts, eval_end_ts=max_ts)
+            report = runner.run([ds_5m, ds_15m], eval_start_ts=start_ts, eval_end_ts=max_ts)
             used_symbols = tuple(ds_5m.keys())
         else:
             win_min = 5 if req.horizon_mode == "5m" else 15
@@ -509,18 +514,20 @@ def submit_event_backtest_job(
                 min_prob_win=Decimal(str(req.min_prob_5m if win_min == 5 else req.min_prob_15m)),
                 min_ev_per_share=Decimal(str(req.min_ev)),
                 base_stake_pct=Decimal(str(req.stake_pct_5m if win_min == 5 else req.stake_pct_15m)),
-                max_concurrent_positions=req.max_concurrent_5m if win_min == 5 else req.max_concurrent_15m,
+                max_concurrent_correlated=req.max_concurrent_5m if win_min == 5 else req.max_concurrent_15m,
                 daily_loss_limit_pct=Decimal(str(req.daily_loss_limit_pct)),
-                drawdown_half_size_pct=Decimal(str(req.dd_half_size_pct)),
+                drawdown_halve_threshold_pct=Decimal(str(req.dd_half_size_pct)),
                 enabled_factors=(
                     (CHAMPION_5M_FACTORS if win_min == 5 else CHAMPION_15M_FACTORS)
                     if req.use_champion_preset
                     else EventStrategyConfig().enabled_factors
                 ),
-                logistic_l2_reg=100.0 if (req.use_champion_preset and win_min == 5) else 20.0,
-                ensemble_weights=(1.0, 0.0, 0.0) if (req.use_champion_preset and win_min == 5) else (0.65, 0.25, 0.10),
+                l2_reg=100.0 if (req.use_champion_preset and win_min == 5) else 60.0,
+                weight_logistic=1.0 if (req.use_champion_preset and win_min == 5) else 0.65,
+                weight_gated=0.0 if (req.use_champion_preset and win_min == 5) else 0.25,
+                weight_gbdt=0.0 if (req.use_champion_preset and win_min == 5) else 0.10,
                 train_lookback_windows=12960 if win_min == 5 else 4320,
-                retrain_every_windows=576 if win_min == 5 else 192,
+                retrain_interval_windows=576 if win_min == 5 else 192,
             )
             max_ts = min(int(ds[s].window_start_ts[-1]) for s in ds)
             start_ts = max_ts - req.days * 86_400_000
