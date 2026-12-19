@@ -356,7 +356,9 @@ def submit_event_data_sync_job(
     cli = build_event_data_sync_cli(req)
     title = f"事件合约 1m 数据同步 ({len(req.symbols)} 币种 / {req.days}d)"
 
-    def _worker(job: Any, log: Callable[[str, str], None], set_progress: Callable[[int], None]) -> dict[str, Any]:
+    def _worker(job: Any) -> dict[str, Any]:
+        log = lambda msg, level="INFO": task_manager._append_log(job, msg, level=level)
+        set_progress = lambda pct: task_manager._set_progress(job, pct)
         store = EventParquetStore(Path(app_config.storage.parquet_dir) / "event_1m")
         fetcher = RichKlineFetcher(proxy_config=app_config.proxy, concurrency=req.concurrency)
         now_ms = _now_ms()
@@ -402,7 +404,9 @@ def submit_event_backtest_job(
     cli = build_event_backtest_cli(req)
     title = f"事件合约回测 · {req.horizon_mode} ({req.days}d)"
 
-    def _worker(job: Any, log: Callable[[str, str], None], set_progress: Callable[[int], None]) -> dict[str, Any]:
+    def _worker(job: Any) -> dict[str, Any]:
+        log = lambda msg, level="INFO": task_manager._append_log(job, msg, level=level)
+        set_progress = lambda pct: task_manager._set_progress(job, pct)
         pq_store = EventParquetStore(Path(app_config.storage.parquet_dir) / "event_1m")
         ext = EventFactorExtractor()
         syms = tuple(req.symbols)
@@ -579,7 +583,9 @@ def submit_event_evolution_job(
         else f"事件合约 {req.window_minutes}m Purged WFO 演进 ({req.trials} trials)"
     )
 
-    def _worker(job: Any, log: Callable[[str, str], None], set_progress: Callable[[int], None]) -> dict[str, Any]:
+    def _worker(job: Any) -> dict[str, Any]:
+        log = lambda msg, level="INFO": task_manager._append_log(job, msg, level=level)
+        set_progress = lambda pct: task_manager._set_progress(job, pct)
         if req.mode == "dual_horizon":
             cmd = [sys.executable, "-u", str(project_root / "scripts" / "evolve_dual_horizon.py")]
             report_path = project_root / "data" / "compare" / "event_opt" / "dual_horizon_champion_report.json"
@@ -702,7 +708,9 @@ def submit_event_connectivity_job(
     cli = ".\\.venv\\Scripts\\python.exe scripts/run_event_live.py --once"
     title = "Gate API v4 & 1m 富数据连通性检测"
 
-    def _worker(job: Any, log: Callable[[str, str], None], set_progress: Callable[[int], None]) -> dict[str, Any]:
+    def _worker(job: Any) -> dict[str, Any]:
+        log = lambda msg, level="INFO": task_manager._append_log(job, msg, level=level)
+        set_progress = lambda pct: task_manager._set_progress(job, pct)
         steps: list[dict[str, Any]] = []
 
         # Step 1: Check credentials

@@ -165,7 +165,10 @@ def test_dashboard_excludes_ec_v1_from_pa_and_serves_event_apis(tmp_path: Path) 
     )
     demo_store.close()
 
-    app = create_app(pa_dbs, app_config=AppConfig(), event_db_paths=ec_dbs)
+    from quant_engine.config import StorageConfig
+
+    test_cfg = AppConfig(storage=StorageConfig(parquet_dir=tmp_path / "empty_parquet"))
+    app = create_app(pa_dbs, app_config=test_cfg, event_db_paths=ec_dbs)
     with TestClient(app) as client:
         # 1. PA workbench meta must NOT include ec_v1
         pa_meta = client.get("/api/workbench/meta")
@@ -211,3 +214,23 @@ def test_dashboard_excludes_ec_v1_from_pa_and_serves_event_apis(tmp_path: Path) 
         ec_live = client.get("/api/event/live/status")
         assert ec_live.status_code == 200
         assert ec_live.json()["running"] is False
+
+        # 6. Verify event async job worker signature matches WorkbenchTaskManager._spawn_job(job)
+        import time
+
+        job_resp = client.post(
+            "/api/event/jobs/backtest",
+            json={"horizon_mode": "15m", "symbols": ["BTCUSDT"], "days": 5, "save_db": False},
+        )
+        assert job_resp.status_code == 200
+        job_id = job_resp.json()["job_id"]
+        final_snap = None
+        for _ in range(50):
+            s = client.get(f"/api/jobs/{job_id}").json()
+            if s["status"] in ("SUCCEEDED", "FAILED", "CANCELLED"):
+                final_snap = s
+                break
+            time.sleep(0.05)
+        assert final_snap is not None
+        # Should never fail with TypeError (worker signature mismatch)
+        assert not (final_snap.get("error") or "").startswith("TypeError:")
