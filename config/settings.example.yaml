@@ -429,3 +429,62 @@ strategy:
         max_fee_to_risk_ratio: "0.15"
       params: {}
       symbols: {}
+
+    # ==========================================================================
+    # 策略四：ec_v1（Gate.io 5m+15m 双周期多因子加密货币事件合约策略）
+    # 说明：已通过 150 天 6 币种滚动 WFO 与最后 30 天封存盲测（全额 Taker 含 1-tick 滑点
+    #       $0.5275/张下：Holdout 30d +237.38%，MaxDD 17.45%，MC95 24.49%，BareEV +11.67%）
+    # ==========================================================================
+    "ec_v1":
+      risk:
+        risk_per_trade_pct: "0.011"
+        max_portfolio_risk_pct: "0.048"
+        max_correlated_risk_pct: "0.048"
+        max_positions_per_symbol: 1
+        allow_hedge: false
+        min_stop_loss_pct: "0.0025"
+        min_rr_ratio: "1.0"
+        daily_loss_limit_pct: "0.05"
+        max_consecutive_losses: 6
+        max_leverage: "1"
+        max_signal_staleness_ms: 10000
+        max_fee_to_risk_ratio: "0.15"
+      params:
+        window_minutes: 5
+        settlement_track: "SPOT_INDEX"
+        execution_mode: "anchor_5050_hold"   # 4 冗余模式可热切: anchor_5050_hold | dynamic_edge_hold | intra_window_swing | hybrid_ensemble
+        sizing_mode: "fixed_pct"             # 3 仓位模式可热切: fixed_pct | fractional_kelly | controlled_ladder
+        use_maker_entry: false               # 默认按保守 Taker 全额费率 (0.07*p*(1-p)) 核算
+        taker_half_spread: "0.01"
+        taker_fee_coeff: "0.07"
+        min_prob_win: "0.585"
+        min_ev_per_share: "0.010"
+        min_model_agreement: "0.35"
+        base_stake_pct: "0.011"
+        max_stake_pct: "0.013"
+        max_concurrent_correlated: 3
+        max_window_portfolio_risk_pct: "0.048"
+        daily_loss_limit_pct: "0.05"
+        drawdown_halve_threshold_pct: "0.09"
+        pool_symbols_for_training: true
+        train_lookback_windows: 12960        # 45 天 * 288 窗/天
+        retrain_interval_windows: 576        # 每 2 天滚动重训
+        l2_reg: 100.0
+        weight_logistic: 1.0
+        weight_gated: 0.0
+        weight_gbdt: 0.0
+        calibration_method: "platt"
+        dual_horizon_15m:
+          window_minutes: 15
+          min_prob_win: "0.605"
+          min_model_agreement: "0.45"
+          base_stake_pct: "0.020"
+          max_stake_pct: "0.023"
+          max_concurrent_correlated: 2
+          train_lookback_windows: 4320       # 45 天 * 96 窗/天
+          retrain_interval_windows: 192
+          l2_reg: 80.0
+          weight_logistic: 0.65
+          weight_gated: 0.25
+          weight_gbdt: 0.10
+      symbols: {}

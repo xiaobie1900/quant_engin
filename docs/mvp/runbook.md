@@ -21,6 +21,8 @@
 | `QE_NOTIFIER__FEISHU_WEBHOOK_URL` | 否 | 空 | 飞书机器人 Webhook 地址 |
 | `QE_NOTIFIER__TELEGRAM_BOT_TOKEN` | 否 | 空 | Telegram Bot Token |
 | `QE_NOTIFIER__TELEGRAM_CHAT_ID` | 否 | 空 | Telegram 接收消息的 Chat ID |
+| `QE_GATE__API_KEY` | Gate 实盘必填 | 空 | Gate.io API v4 Key（`ec_v1` 事件合约/CrossEx 预测市场实盘下单，Dry-Run 模拟盘可留空） |
+| `QE_GATE__API_SECRET` | Gate 实盘必填 | 空 | Gate.io API v4 Secret |
 
 > [!NOTE]
 > 币安合约接口（`fapi.binance.com` / `demo-fapi.binance.com`）需使用 **台湾 / 日本 / 韩国** 等非受限地区节点。
@@ -183,6 +185,34 @@
 # 5. 封存 25% Holdout 一次性验收（受 holdout_audit.jsonl 最多 2 次硬锁约束）
 .\.venv\Scripts\python.exe scripts/optimize_pa_v2_1_btc.py --phase holdout
 ```
+
+## 2.7 加密货币事件合约策略（`ec_v1` · Gate `5m+15m` 双周期）
+
+覆盖 1m 现货/永续富微观结构数据同步、单周期回测、Optuna Purged WFO 演进、双周期冠军封存盲测与实时 Shadow Dry-Run / Gate API v4 运行：
+
+```powershell
+# 1. 同步 6 币种 150 天 1m 现货+永续双源数据至 data/parquet/event_1m/
+.\.venv\Scripts\python.exe scripts/sync_event_data.py --days 150 --concurrency 4
+
+# 2. 单周期事件合约回测（支持 --taker / --maker、--track SPOT_INDEX|TWAP_60S、--mode 4 套冗余模式）
+.\.venv\Scripts\python.exe scripts/run_event_backtest.py --taker --track SPOT_INDEX --mode anchor_5050_hold --days 30
+
+# 3. 单周期 20 因子诊断与 Optuna Purged WFO 演进 + 封存 30 天盲测
+.\.venv\Scripts\python.exe scripts/evolve_event_strategy.py --window-minutes 5 --track SPOT_INDEX --trials 60
+
+# 4. 5m+15m 双周期冠军组合 DEV 筛选与封存 30 天盲测验收（输出 data/compare/event_opt/dual_horizon_champion_report.json）
+.\.venv\Scripts\python.exe scripts/evolve_dual_horizon.py
+
+# 5. 启动实时 Shadow Dry-Run 模拟盘与飞书/Telegram 信号推送（不传 --live 默认零资金模拟；传入 --live 且配置 QE_GATE__API_KEY/SECRET 后切换 Gate API v4）
+.\.venv\Scripts\python.exe scripts/run_event_live.py --once
+```
+
+| 脚本与核心参数 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `sync_event_data.py --symbols / --days / --markets / --concurrency` | `ETH,BTC,SOL,BNB,XRP,DOGE` / `150` / `spot,perp` / `8` | 拉取含 `taker_buy_base_vol` 与 `trade_count` 的 1m 现货/永续数据 |
+| `run_event_backtest.py --track / --mode / --sizing / --taker / --days` | `SPOT_INDEX` / `anchor_5050_hold` / `controlled_ladder` / `false` / `30` | 运行单周期事件合约回测并输出裸等额 EV、胜率、MaxDD 与 MC95 |
+| `evolve_event_strategy.py --window-minutes / --track / --trials / --holdout-days` | `5` / `SPOT_INDEX` / `80` / `30` | 严格隔离前 120 天 DEV 与后 30 天封存 Holdout 的 4 阶段演进脚本 |
+| `run_event_live.py --params-json / --equity / --live / --once` | 空 / `1000` / `false` / `false` | 实时定时拉取最新 1m 数据、滚动拟合概率集成并输出/提交交易指令 |
 
 ---
 

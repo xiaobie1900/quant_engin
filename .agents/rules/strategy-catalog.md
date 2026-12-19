@@ -77,3 +77,35 @@ description: Quant Engine 全部已实现策略引擎（pa_v1_mvp / pa_v2 / pa_v
 > **当前已落地的实盘/回测激活快照**（见 `config/settings.example.yaml` 与 `src/quant_engine/config.py`）：
 > - `pa_v2.1:BTCUSDT`：执行周期 `1h`，开启 `H2_L2_EMA`、`FIRST_EMA_GAP`、`BREAKOUT_PULLBACK`、`FAILED_BREAKOUT`、`TR_FADE`、`DOUBLE_TOP_BOTTOM`、`TR_BREAKOUT` 7 个 Setup；采用 `entry_order_mode=market_close`、`min_sl_atr=3.20`、`opposing_cap_mode=off`、`swing_exit_mode=fixed_tp`（2.2R/2.0R 固定 Maker 止盈，禁用过早保本与强反转离场）与保守 1.0% 单笔风控。
 > - `pa_v2.1:ETHUSDT`：执行周期 `30m`，开启 `H2_L2_EMA`、`FAILED_BREAKOUT`、`WEDGE_REVERSAL`、`DOUBLE_TOP_BOTTOM`、`MTR` 5 个 Setup。
+
+---
+
+## 四、`ec_v1`（v1.0 · Gate.io `5m+15m` 双周期多因子加密货币事件合约引擎）
+
+- **产品定位与费率契约**：面向 Gate.io 原生 USDT 订单簿二元事件合约（份额价 `0.01~0.99 USDT`，到期获胜兑付 `1.00 USDT`、失败归零），覆盖 `ETHUSDT`、`BTCUSDT`、`SOLUSDT`、`BNBUSDT`、`XRPUSDT`、`DOGEUSDT` 共 6 大主流加密标的。核心数学契约由 `GateEventFeeModel` 精确刻画：**Maker 费率 `0%`、到期结算费率 `0%`、Taker 费率 `qty * 0.07 * p * (1 - p)`**（在 `p = 0.50` 时每份收 `0.0175 USDT`），支持 `SPOT_INDEX`（Chainlink Top-of-Book 现货中间价）与 `TWAP_60S`（Chainlink 60s TWAP）双结算轨道。
+- **核心流水线架构**（`src/quant_engine/strategy/event_contract/`）：
+  - **严格因果特征层**（`factors.py`，`EventFactorExtractor`）：基于 1m 现货 + 永续双源富数据（含真实 `taker_buy_base_vol` 与 `trade_count`）提取 5 大簇共 **20 个零前视因子**：
+    - 簇 A（跨市场期现价格发现）：`F01_twap_spot_lead_basis`、`F02_perp_spot_basis_z60`、`F03_perp_spot_basis_z240`、`F04_perp_spot_basis_vel_3m`、`F05_perp_minus_spot_ret_5m`
+    - 簇 B（多尺度均值回归与挤压）：`F06_spot_mr_15m_norm`、`F07_spot_mr_30m_norm`、`F08_spot_mr_60m_norm`、`F09_mtf_ema_ribbon_alignment`、`F10_vwap_sigma_deviation`、`F11_bb_kc_squeeze_momentum`
+    - 簇 C（主动订单流与短周期衰竭）：`F12_true_ofi_perp_minus_spot`、`F13_whale_trade_size_shock`、`F14_connors_rsi_exhaustion`
+    - 簇 D（波动率体制与近邻模拟）：`F15_har_rv_and_vr_regime`、`F16_lorentzian_knn_prob`（严格历史窗口洛伦兹距离 k-NN）
+    - 簇 E（1m 基差跳变与跨品种领先）：`F17_basis_d1_shock`、`F18_mkt_mr_30m_consensus`、`F19_idio_mr_30m_residual`、`F20_btc_lead_basis_and_ret3m`
+  - **跨品种池化校准概率层**（`probability.py`，`EventProbabilityEnsemble`）：纯 NumPy 实现 L2 逻辑回归（IRLS）+ 体制门控交互模型 + 浅层正则化 GBDT，采用严格隔离的滚动 Purged WFO 训练窗口（45 天池化 6 币种、2 窗隔离带、每 2 天滚动重训）与末尾 20% 样本外 Platt / Isotonic 概率校准；在 `TWAP_60S` 与盘中分钟采用 BSM 数字期权公允价 $\Phi(d_2)$ + 残差方向 logit 融合。
+  - **4 套可热切换冗余执行模式**（`policies.py`，`EventExecutionMode`）：
+
+| # | 执行模式 (`EventExecutionMode`) | 核心交易与出场逻辑 | 适用场景 |
+|---|---|---|---|
+| 1 | `anchor_5050_hold`（**默认冠军模式**） | 锚定 `50:50` 赔率区（`0.47~0.53`），在模型校准胜率 $\ge \text{min\_prob\_win}$ 且净 EV 达标时开仓并持有至到期结算（规避提前平仓二次点差与 Taker 磨损）。 | 主力 `5m` / `15m` 高周转正期望复利 |
+| 2 | `dynamic_edge_hold` | 在全赔率区间（`0.28~0.72`）实时计算净数学期望 $\hat{P} - p_{\text{eff}} \ge \text{min\_ev}$，捕捉折价或动量延续机会并持有到期。 | `TWAP_60S` 非 0.50 开盘价或盘中折价狙击 |
+| 3 | `intra_window_swing` | 盘中概率错配入场并附加显式 `early_tp_price` / `early_sl_price`，在到期前于订单簿提前平仓。 | 备用波段模式（需低点差盘口） |
+| 4 | `hybrid_ensemble` | 开盘 50:50 主仓（附极端黑天鹅提前止损保护）叠加盘中折价二次狙击。 | 备用混合冗余模式 |
+
+  - **风控与双周期同步引擎**（`risk/event_gate.py` + `backtest/event_runner.py`）：`EventRiskGate` 支持 `fixed_pct` / `fractional_kelly` / `controlled_ladder`（硬封顶最多 2 阶、严禁无限马丁、恢复阶抬高胜率门槛、连亏触发冷却窗）及日内硬熔断、回撤半仓保护与同窗口并发限额；`MultiHorizonEventRunner` 在同一账户时钟上同步驱动 `5m + 15m` 双周期（严格 Phase 1 全量入场审批 -> Phase 2 到期时间戳结算，零窗口内泄露）。
+
+> **已通过 150 天 6 币种滚动 WFO 与最后 30 天封存盲测的实盘冠军快照（`DUAL_FIX_11_20_c3b`，见 `config/settings.example.yaml`）**：
+> - **`5m` 引擎**：`f17_btc_log_100`（17 正交因子含 `F17` 1m 基差跳变与 `F20` BTC 领先，纯 L2 逻辑回归 `l2_reg=100` + Platt），`anchor_5050_hold`，`min_prob_win=0.585`，固定仓位 `1.1%`，同窗并发上限 `3`。
+> - **`15m` 引擎**：`f16_ens_65_25_10`（16 正交因子，0.65 Logistic + 0.25 Gated + 0.10 GBDT + Platt），`anchor_5050_hold`，`min_prob_win=0.605`，固定仓位 `2.0%`，同窗并发上限 `2`。
+> - **共享风控护栏**：日内硬熔断 `-5.0%`、回撤 `≥9.0%` 自动半仓、全局在途风险上限 `4.8%`（零马丁、零倍投）。
+> - **最后 30 天封存盲测实绩**（100% 保证成交全额 Gate Taker 费率，零 Maker 乐观假设）：
+>   - 超保守压力测试（含额外 1-tick 滑点，成本 `0.5275 USDT/张`）：`1,213` 笔、`WR=58.20%`（`15m` 胜率 `62.50%`、`5m` 胜率 `57.87%`，6 币种全部盈利）、裸等额 EV `+11.67%`、**30 日净收益 `+237.38%`**、**MaxDD `17.45%`**、**MC95 `24.49%`**（全部 4 项验收红线通过）。
+>   - Gate 实时盘口 Taker（成本 `0.5175 USDT/张`）：**30 日净收益 `+272.86%`**、裸 EV `+13.33%`、**MaxDD `17.01%`**、**MC95 `23.99%`**。

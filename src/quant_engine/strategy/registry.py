@@ -226,8 +226,21 @@ def _create_pa_v2_1_lazy(
     return PaV21Engine(symbol=symbol, exec_tf=exec_tf, ctx_tf=None, params=params)
 
 
-# Default process-wide registry with pa_v1_mvp, pa_v2, and pa_v2.1 registered.
+def _create_ec_v1_lazy(
+    *,
+    symbol: str,
+    exec_tf: Timeframe = Timeframe.M1,
+    ctx_tf: Timeframe | None = None,
+    params: dict[str, Any] | None = None,
+) -> StrategyEngineProtocol:
+    from quant_engine.strategy.event_contract.engine import EventContractEngine
+
+    return EventContractEngine(symbol=symbol, exec_tf=exec_tf, ctx_tf=None, params=params)
+
+
+# Default process-wide registry with pa_v1_mvp, pa_v2, pa_v2.1, and ec_v1 registered.
 default_strategy_registry = StrategyRegistry()
 default_strategy_registry.register("pa_v1_mvp", _create_pa_v1_mvp)
 default_strategy_registry.register("pa_v2", _create_pa_v2_lazy)
 default_strategy_registry.register("pa_v2.1", _create_pa_v2_1_lazy)
+default_strategy_registry.register("ec_v1", _create_ec_v1_lazy)

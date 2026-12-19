@@ -12,6 +12,7 @@
   - [1.2 策略 Setup 与场景速查](#12-策略-setup-与场景速查)
   - [1.3 订单执行、仓位管理与风控术语](#13-订单执行仓位管理与风控术语)
   - [1.4 回测评估与进化系统术语](#14-回测评估与进化系统术语)
+  - [1.5 加密货币事件合约（Event Contract）核心术语](#15-加密货币事件合约event-contract核心术语)
 - [第二部分：策略参数详解（按策略分组）](#第二部分策略参数详解按策略分组)
   - [2.1 参数继承与覆盖优先级](#21-参数继承与覆盖优先级)
   - [2.2 公共风控参数（`RiskConfig` / `PortfolioRiskGate`）](#22-公共风控参数riskconfig--portfolioriskgate)
@@ -29,6 +30,7 @@
     - [2.4.3 入场与止损参数](#243-入场与止损参数)
     - [2.4.4 止盈、保本、追踪与退出控制参数](#244-止盈保本追踪与退出控制参数)
   - [2.5 策略三：`pa_v1_mvp`（MVP 5m+1H 基线策略）](#25-策略三pa_v1_mvp-mvp-5m1h-基线策略)
+  - [2.6 策略四：`ec_v1`（Gate.io `5m+15m` 双周期事件合约策略）](#26-策略四ec_v1gateio-5m15m-双周期事件合约策略)
 
 ---
 
@@ -188,6 +190,22 @@
 | **IS / OOS** | 样本内 / 样本外 | In-Sample（训练集，如前 70% 数据用于调参）与 Out-of-Sample（测试集，后 30% 数据用于检验过拟合）。 |
 | **WFO** | 滚动前向优化 | Walk-Forward Optimization，将数据切分为多折滚动做 IS 优化 + OOS 验证，检验参数跨周期稳健性。 |
 | **Drift Severity** | 策略漂移告警等级 | 监控实盘/近期表现相对基准是否退化：`GREEN`（正常）、`YELLOW`（预警）、`RED`（严重漂移）。 |
+| **MC95 MaxDD** | 蒙特卡洛 95 分位最大回撤 | 对已结算交易收益率序列执行 1,000 次自助重采样（Bootstrap），取最差 5% 路径的最大回撤值，衡量尾部连亏风险。 |
+
+---
+
+## 1.5 加密货币事件合约（Event Contract）核心术语
+
+| 术语 / 枚举值 | 中文名 | 含义与计算方式 |
+| :--- | :--- | :--- |
+| **Event Contract** | 二元事件合约 | 针对标的资产在固定时间窗口（如 Gate `5m` / `15m`）到期时的涨跌方向进行交易的无杠杆概率衍生品，获胜每份兑付 `1.00 USDT`，失败归 `0 USDT`。 |
+| **CLOB Probability Pricing** | 订单簿概率定价 | Gate 事件合约无固定赔率，看涨（Up）/ 看跌（Down）份额在 `0.01~0.99 USDT` 间由真实订单簿撮合，价格即市场隐含概率。 |
+| **Gate Event Fee Formula** | Gate 事件合约费率公式 | Maker 限价挂单费率 `0%`、到期结算费率 `0%`；Taker 吃单费率 `qty × 0.07 × p × (1 - p)`（`p=0.50` 时为 `0.0175 USDT/张`）。 |
+| **`SPOT_INDEX` / `TWAP_60S`** | 双结算基准轨道 | Gate 提供 Chainlink Top-of-Book 现货中间价（`SPOT_INDEX`）与 Chainlink 60s 时间加权均价（`TWAP_60S`，平局判涨）两套结算基准。 |
+| **Bare Equal-Stake EV** | 裸等额数学期望 | 剥离仓位放大/阶梯复利效应后，每投入 `1 USDT` 本金的平均净收益率；用于验证底层因子在零仓位技巧下具备真实正期望。 |
+| **Brier Score / ECE** | 布莱尔分数 / 期望校准误差 | 衡量概率预测模型准确度与校准度的指标：$\text{Brier} = \frac{1}{N}\sum(\hat{p}_i - y_i)^2$（随机基线 `0.25`，越低越好）；ECE 为分箱预测概率与真实胜率的加权绝对偏差。 |
+| **Purged WFO** | 隔离带滚动前进优化 | 训练集与验证/测试窗口之间强制插入 `purge_windows` 隔离带，杜绝相邻窗口重叠导致的序列信息泄露。 |
+| **Dual-Horizon (`5m+15m`)** | 双周期事件合约组合 | 在同一账户与共享风控护栏下并行运行 `5m` 高频基差引擎与 `15m` 高胜率集成引擎，通过时间尺度分散大幅提高夏普比率并压低 MC95 回撤。 |
 
 ---
 
@@ -425,3 +443,34 @@
 | **`BREAKOUT_AIL`** | `MARKET`（连续 2 根同向 5m K，TTL=1） | `min(近3根极值 ± 0.3×ATR5, 收盘 ± 1.5×ATR5)` | `TARGET_THEN_TRAIL`：参考目标 `2.0R`，`1.0R` 触发追踪，分批 `50%` |
 | **`TREND_PULLBACK`** | `STOP_MARKET`（回踩 EMA20 ± `0.3×ATR5` 吞没反转 K 极值外 1 tick，TTL=3） | `min(近4根极值 ± 0.2×ATR5, 入场 ± 1.2×ATR5)` | `TARGET_THEN_TRAIL`：参考目标 `2.0R`，`1.0R` 触发追踪，分批 `50%` |
 | **`RANGE_SWEEP`** | `STOP_MARKET`（假突破 1H KeyZone 后收回，信号 K 极值外 1 tick，TTL=3） | `min(信号K极值 ± 1 tick, 入场 ± 1.2×ATR5)` | `FIXED_LIMIT_TP`：全仓固定 `1.8R` 限价止盈 |
+
+---
+
+## 2.6 策略四：`ec_v1`（Gate.io `5m+15m` 双周期事件合约策略）
+
+- **策略 ID**：`ec_v1`（配置类 `EventStrategyConfig`，定义于 [config.py](../src/quant_engine/strategy/event_contract/config.py)）
+- **核心参数详解**：
+
+| 参数名 | 类型 | 默认值 | 冠军快照（`5m` / `15m`） | 含义 |
+| :--- | :--- | :--- | :--- | :--- |
+| `window_minutes` | int | `15` | `5` / `15` | 固定时钟事件窗口时长（分钟，支持 Gate 原生 `5m` 与 `15m`）。 |
+| `settlement_track` | EventSettlementTrack | `SPOT_INDEX` | `SPOT_INDEX` | 结算基准轨道：`SPOT_INDEX`（现货最优买卖中间价）或 `TWAP_60S`（Chainlink 60s TWAP）。 |
+| `execution_mode` | EventExecutionMode | `anchor_5050_hold` | `anchor_5050_hold` | 4 套可热切换冗余执行模式：`anchor_5050_hold` / `dynamic_edge_hold` / `intra_window_swing` / `hybrid_ensemble`。 |
+| `sizing_mode` | EventSizingMode | `controlled_ladder` | `fixed_pct` | 3 套可热切换仓位模式：`fixed_pct`（固定比例）/ `fractional_kelly`（分数凯利）/ `controlled_ladder`（硬封顶 ≤2 阶受控阶梯）。 |
+| `use_maker_entry` | bool | `false` | `false` | `false` 按保守保证成交 Taker（含 `0.07*p*(1-p)` 费率与点差）模拟；`true` 按 0% Maker 限价单模拟（含逆向选择触价成交校验）。 |
+| `taker_half_spread` / `taker_fee_coeff` | Decimal | `0.01` / `0.07` | `0.01` / `0.07` | Taker 吃单半点差缓冲与 Gate 官方动态 Taker 费率系数。 |
+| `min_prob_win` | Decimal | `0.575` | `0.585` / `0.605` | 开仓所需的最低模型校准胜率门槛。 |
+| `min_ev_per_share` | Decimal | `0.030` | `0.010` / `0.010` | 每份合约扣除费率后的最低净数学期望要求（USDT/张）。 |
+| `min_model_agreement` | Decimal | `0.50` | `0.35` / `0.45` | 多模型子预测方向共识度最低门槛。 |
+| `pool_symbols_for_training` | bool | `true` | `true` | 是否开启跨 6 币种池化因果训练（样本量扩大 6 倍，大幅降低尾部概率估计方差）。 |
+| `train_lookback_windows` | int | `4320` | `12960` / `4320` | 每次滚动训练向前回看的单币种历史窗口数（45 天）。 |
+| `retrain_interval_windows` | int | `96` | `576` / `192` | 滚动重训间隔窗口数（每 2 天重训一次）。 |
+| `purge_windows` | int | `2` | `2` | 训练集与评估/实盘间的隔离带窗口数，防序列泄露。 |
+| `l2_reg` | float | `60.0` | `100.0` / `80.0` | L2 逻辑回归正则化强度。 |
+| `weight_logistic` / `weight_gated` / `weight_gbdt` | float | `0.65` / `0.25` / `0.10` | `1.0/0/0` (`5m`) · `0.65/0.25/0.10` (`15m`) | 三类概率子模型在 log-odds 空间的融合权重。 |
+| `calibration_method` | str | `"platt"` | `"platt"` | 样本外概率校准方式：`platt` / `isotonic` / `none`。 |
+| `base_stake_pct` / `max_stake_pct` | Decimal | `0.025` / `0.065` | `0.011/0.013` (`5m`) · `0.020/0.023` (`15m`) | 单笔基础与最高本金投入占账户权益比例。 |
+| `ladder_max_steps` / `ladder_min_prob_boost` | int / Decimal | `2` / `0.010` | `0`（冠军零倍投） | 受控阶梯恢复仓硬上限（代码级强制 ≤2，杜绝马丁）及恢复阶附加胜率门槛。 |
+| `max_concurrent_correlated` | int | `1` | `3` (`5m`) / `2` (`15m`) | 同一时间窗口内允许同时开仓的高相关币种数量上限。 |
+| `max_window_portfolio_risk_pct` | Decimal | `0.07` | `0.048` | 全局同窗口 / 在途总本金风险敞口上限。 |
+| `daily_loss_limit_pct` / `drawdown_halve_threshold_pct` | Decimal | `0.09` / `0.14` | `0.05` / `0.09` | UTC 日内亏损硬熔断阈值与触发自动半仓保护的账户回撤阈值。 |

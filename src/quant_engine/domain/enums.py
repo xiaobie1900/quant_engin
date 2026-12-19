@@ -34,6 +34,7 @@ class AssetClass(StrEnum):
     """Cross-asset classification for 3-layer parameter inheritance."""
 
     CRYPTO_PERP = "CRYPTO_PERP"
+    CRYPTO_EVENT = "CRYPTO_EVENT"
     US_EQUITY = "US_EQUITY"
     PRECIOUS_METAL = "PRECIOUS_METAL"
     ENERGY_FUTURES = "ENERGY_FUTURES"

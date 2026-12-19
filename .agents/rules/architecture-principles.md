@@ -77,15 +77,15 @@ description: Quant Engine 核心架构原则、模块边界、事件主链路及
 
 | 目录 / 模块 | 核心类 / 文件 | 职责说明 |
 |---|---|---|
-| `src/quant_engine/domain/` | `enums.py`, `models.py` | 不可变领域契约：`Bar`、`InstrumentSpec`、`FeeProfile`、`PriceZone`、`EntrySpec`、`ExitPolicySpec`、`TradePlan`、`PlanRationale`、`OrderSpec`、`FillEvent`、`PositionContext`、`TradeRecord`、`RunRecord`、`ExperimentRecord`、`ParamVersionRecord` 等。 |
+| `src/quant_engine/domain/` | `enums.py`, `models.py`, `event_models.py` | 不可变领域契约：`Bar`、`InstrumentSpec`、`FeeProfile`、`PriceZone`、`EntrySpec`、`ExitPolicySpec`、`TradePlan`、`PlanRationale`、`OrderSpec`、`FillEvent`、`TradeRecord`、`RunRecord`、`ExperimentRecord`、`ParamVersionRecord`，以及事件合约契约 `RichBar`、`GateEventFeeModel`、`EventOrderBookQuote`、`EventSignalPlan`、`EventTradeRecord` 等。 |
 | `src/quant_engine/config.py` | `AppConfig`, `StrategyProfileConfig`, `StrategyEntryConfig`, `RiskConfig`, `StorageConfig`, `ProxyConfig` | 配置优先级：`init > OS Env (QE_*) > .env > YAML`。采用 **策略中心化分块结构（风控 : 策略 : 个股 = 1 : 1 : N）**：在 `strategy.strategies.<strategy_id>` 下统一分块维护 `risk`（1:1 策略风控）、`params`（策略参数）、`profiles`（三档预设）与 `symbols`（1:N 个股配置，含 `exec_tf`/`risk`/`params`），并继承 `strategy.base_params`（1×N 底层共享参数）与全局 `risk_presets`。 |
-| `src/quant_engine/strategy/` | `registry.py`, `ports.py`, `multi_resampler.py`, `resampler.py`, `indicators.py`, `htf_context.py`, `scenarios/`, `pa_v2/`, `pa_v2_1/` | 策略注册表、策略-风控/OMS 端口协议、多周期无前视偏差重采样器（统一由 5m 基准 K 线合成目标周期）、滚动 EMA/ATR 及三大策略实现。 |
-| `src/quant_engine/risk/` | `portfolio_gate.py` (`PortfolioRiskGate`) | **6 阶段硬风控门控**：1) 信号去重与 Webhook 过期校验；2) 账户权益与日内熔断（日亏上限/连亏熔断）；3) 最小止损距离 + Phase 2 摩擦成本比校验（`fee_to_risk_ratio <= max_fee_to_risk_ratio`）；4) 基于 `OpposingLevelProvider`（或计划 TP）的最小盈亏比空间校验；5) 基于单笔风险百分比与最大杠杆的仓位计算及 `step_size`/`min_notional` 规整；6) 单标的持仓数、禁对冲、组合总风险与相关性分组风险上限。 |
+| `src/quant_engine/strategy/` | `registry.py`, `ports.py`, `multi_resampler.py`, `resampler.py`, `indicators.py`, `htf_context.py`, `scenarios/`, `pa_v2/`, `pa_v2_1/`, `event_contract/` | 策略注册表、策略-风控/OMS 端口协议、多周期无前视偏差重采样器、滚动 EMA/ATR、三大价格行为策略及 `ec_v1` 多因子概率事件合约引擎。 |
+| `src/quant_engine/risk/` | `portfolio_gate.py` (`PortfolioRiskGate`), `event_gate.py` (`EventRiskGate`) | **6 阶段永续合约硬风控门控**（去重、熔断、费损比、阻力空间、仓位与相关性上限）；以及**事件合约风控门控 `EventRiskGate`**（支持固定比例/分数凯利/硬封顶≤2阶受控阶梯仓位、同窗口相关性并发锁、回撤自动半仓与日内熔断）。 |
 | `src/quant_engine/oms/` | `position_sm.py` (`PositionManager`), `reconciliation.py` (`ReconciliationEngine`) | 多持仓状态机（`IDLE -> PENDING_ENTRY -> OPEN_INITIAL -> OPEN_TRAILING -> CLOSING -> CLOSED`），管理入场 TTL/失位撤单、原生止损/止盈单、保本（BE）与分批止盈、结构跟踪止损、MFE/MAE 统计，并支持每根收盘 K 线回调策略侧 `PositionAdvisor`；`ReconciliationEngine` 负责启动与 WS 断线重连时的 4 类账本对账（Cases A/B/C/D：幽灵仓接管、离线平仓补结算、缺失止损补挂、陈旧挂单清理）。 |
-| `src/quant_engine/backtest/` | `runner.py` (`BacktestRunner`, `BacktestReport`) | 历史事件回放引擎，支持保守同 K 线撮合开关 `conservative_same_bar`（入场同根 5m K 线仅允许保护性止损成交、禁止乐观 LIMIT 止盈）与永续合约 8h 资金费率扣减，输出按 `scenario` 与 `close_reason` 双维度归因的统计报告（胜率、期望 R、最大回撤 R、MFE 捕获率、同 K 线撮合歧义计数、资金费率成本等）。 |
+| `src/quant_engine/backtest/` | `runner.py` (`BacktestRunner`, `BacktestReport`), `event_runner.py` (`EventBacktestRunner`, `MultiHorizonEventRunner`) | 永续历史事件回放引擎（支持保守同 K 线撮合与资金费率），以及**事件合约单周期/双周期（`5m+15m`）因果回测引擎**（精确模拟 Gate `0% Maker / 0.07·p·(1-p) Taker` 费率、BSM 公允盘口报价、Phase 1 入场与 Phase 2 到期结算隔离、裸等额 EV 与千次蒙特卡洛 MC95 审计）。 |
 | `src/quant_engine/live/` | `engine.py` (`LiveTradingEngine`) | 实盘/模拟盘运行主循环：历史预热 -> 启动对账 -> 订阅 Binance Mainnet 5m K 线 WS -> 重采样驱动策略 -> 风控与 OMS -> 执行器下单（支持 `dry_run`）。 |
-| `src/quant_engine/adapters/` | `execution_base.py`, `paper_executor.py`, `binance_demo.py`, `binance_history.py`, `binance_ws.py`, `network.py`, `notifier.py` | 交易所与模拟撮合适配器。`PaperExecutor` 模拟 `MARKET`/`STOP_MARKET`/`LIMIT` 成交与 Maker/Taker 费率及滑点；`BinanceDemoExecutor` 对接 Binance Demo/Mainnet FAPI；`notifier` 支持控制台、飞书与 Telegram 告警。 |
-| `src/quant_engine/storage/` | `sqlite_store.py` (`SQLiteStore`), `parquet_store.py` (`ParquetStore`) | **环境物理隔离**：`data/backtest.db`、`data/demo.db`、`data/mainnet.db` 分库存储，表内通过 `run_id` 与 `env_mode` 隔离（涵盖 `runs`, `bars_snapshot`, `context_snapshots`, `signals`, `orders`, `fills`, `trades`, `experiments`, `param_versions`）；`ParquetStore` 缓存历史原始 K 线。 |
+| `src/quant_engine/adapters/` | `execution_base.py`, `paper_executor.py`, `binance_demo.py`, `binance_history.py`, `binance_ws.py`, `rich_kline_fetcher.py`, `gate_event.py`, `network.py`, `notifier.py` | 交易所与模拟撮合适配器。包含永续合约适配、现货+永续双源 1m 主动订单流拉取器 `RichKlineFetcher`，以及 Gate 事件合约 Shadow Dry-Run 与 API v4 HMAC-SHA512 签名执行器 `GateEventExecutor`。 |
+| `src/quant_engine/storage/` | `sqlite_store.py` (`SQLiteStore`), `parquet_store.py` (`ParquetStore`), `event_parquet_store.py` (`EventParquetStore`) | **环境物理隔离**：`data/backtest.db`、`data/demo.db`、`data/mainnet.db` 分库存储；`ParquetStore` 缓存 5m 历史 K 线，`EventParquetStore` 缓存 `data/parquet/event_1m/` 下的 1m 现货/永续富微观结构数据（含 `taker_buy_base_vol`、`trade_count`）。 |
 | `src/quant_engine/evolution/` | `curator.py`, `optimizer.py`, `gates.py`, `drift_monitor.py` | 自动演化与防过拟合闭环：`DatasetCurator`（7 天滚动窗口 4 态行情切片：`RECENT_ADAPTIVE` / `REGIME_BALANCED` / `CUSTOM_SLICE`）-> `EvolutionOptimizer`（Stage 1 Setup 消融 + Stage 2 Optuna TPE 滚动 WFO，支持多进程并行）-> `PromotionGate`（4 关晋级门禁：OOS 最小交易笔数、OOS/IS 衰减比、参数高原稳定性扰动、1000 次蒙特卡洛 95 分位最大回撤）-> `DriftMonitor`（滚动期望 R、负向 CUSUM、MFE 捕获率、回撤与 Regime Shift 监控，输出 GREEN/YELLOW/RED）。 |
 | `src/quant_engine/dashboard/` | `app.py`, `schemas.py`, `tasks.py`, `static/*` | FastAPI + TradingView Lightweight Charts 构成的 **Quant Engine Studio**：集 K 线/信号/交易/决策理由复盘、异步回测与数据同步、演化实验与参数版本管理（`CANDIDATE / SHADOW / ACTIVE / ARCHIVED`）、模拟盘守护进程启停于一体。 |
 
@@ -116,7 +116,7 @@ MultiTimeframeResampler (按 strategy.required_timeframes() 合成 exec_tf / ctx
 - **策略引擎协议**（`src/quant_engine/strategy/registry.py`）：所有策略均实现 `StrategyEngineProtocol`，暴露 `strategy_id`、`strategy_version`、`exec_tf`、`ctx_tf`、`required_timeframes()`、`on_context_bar()`、`on_exec_bar()`、`build_snapshot()`，以及两个可选端口属性：
   - `opposing_level_provider: OpposingLevelProvider | None`（供 `PortfolioRiskGate` Stage 4 测量前方阻力空间）
   - `position_advisor: PositionAdvisor | None`（供 `PositionManager` 在每根执行 K 线收盘时获取策略侧主动持仓管理指令：`TIGHTEN_STOP` / `EXIT_NOW` / `MOVE_TO_BE` / `TRAIL_TO`）
-- **全局注册表**：`default_strategy_registry` 当前已注册 3 套策略引擎，支持无缝共存与 A/B 对比。
+- **全局注册表**：`default_strategy_registry` 当前已注册 4 套策略引擎，支持无缝共存与 A/B 对比。
 
 ### 3.2 已实现策略总览对比
 
@@ -124,7 +124,8 @@ MultiTimeframeResampler (按 strategy.required_timeframes() 合成 exec_tf / ctx
 |---|---|---|---|---|---|---|
 | `pa_v1_mvp` | `PaV1MvpEngine` (`strategy/registry.py` + `htf_context.py` + `scenarios/`) | 多周期（默认 `5m+1h`） | 1H `KeyZoneRegistry`（Swing + S/R Flip）+ 4 态 `MarketRegime` | **3** 个 Scenario | 无（依赖 OMS 默认规则） | MVP 零回归基准策略 |
 | `pa_v2` | `PaV2Engine` (`strategy/pa_v2/`) | 多周期（默认 `15m+1h`） | HTF `StructureTracker`（BOS/CHoCH）+ 4 态 `MarketCycle` + 增强关键区（Swing/PDH-PDL/PWH-PWL）+ L3 `SignalBarScorer` | **4** 个 Setup | 无（使用 OMS Phase 2 结构跟踪止损与限价分批止盈） | Phase 2 多周期结构化 PA 引擎 |
-| `pa_v2.1` | `PaV21Engine` (`strategy/pa_v2_1/`) | **纯单周期**（锁定 `ctx_tf=None`；配置快照默认 BTC `1h` / ETH `30m`） | L0 K 线解剖 + L1 单周期上下文（含可选同周期慢 EMA 与 `prev_tr` 防前视快照）+ L2 Always-In & 5 态 `BrooksCycle` + L3 `BarCounter` (H1-H3/L1-L3) + L5 净交易者方程与可配置入场/出场模式 | **11** 个 Brooks Setup | **有**（`PaV21PositionAdvisor`，L6 主动管理，支持 Minor Swing / ATR / EMA 追踪） | **当前主力演化策略**（Al Brooks 纯单周期重构版） |
+| `pa_v2.1` | `PaV21Engine` (`strategy/pa_v2_1/`) | **纯单周期**（锁定 `ctx_tf=None`；配置快照默认 BTC `1h` / ETH `30m`） | L0 K 线解剖 + L1 单周期上下文（含可选同周期慢 EMA 与 `prev_tr` 防前视快照）+ L2 Always-In & 5 态 `BrooksCycle` + L3 `BarCounter` (H1-H3/L1-L3) + L5 净交易者方程与可配置入场/出场模式 | **11** 个 Brooks Setup | **有**（`PaV21PositionAdvisor`，L6 主动管理，支持 Minor Swing / ATR / EMA 追踪） | **永续合约主力策略**（Al Brooks 纯单周期重构版） |
+| `ec_v1` | `EventContractEngine` (`strategy/event_contract/`) | **1m 基准 -> `5m+15m` 双周期事件窗**（`AssetClass.CRYPTO_EVENT`） | 4 大正交簇 20 因子无前视微观结构特征 + 跨品种池化滚动 Purged WFO 校准概率集成（L2 Logistic / Gated / GBDT + Platt）+ BSM 数字期权公允定价 | **4** 套可热切换冗余执行模式（`ANCHOR_5050_HOLD` 等） | 独立 `EventRiskGate`（固定/凯利/≤2阶受控阶梯 + 日熔断 + 回撤半仓） | **加密货币事件合约主力策略**（面向 Gate 5m/15m 订单簿二元事件合约） |
 
 > 各策略与全部子策略（Scenario / Setup）的触发条件、风控规则与激活快照已拆分至独立规则文档：`.agents/rules/strategy-catalog.md`。
 
@@ -139,4 +140,5 @@ MultiTimeframeResampler (按 strategy.required_timeframes() 合成 exec_tf / ctx
   - `scripts/diagnose_pa_v2_1.py`：输出 `pa_v2.1` 全链路信号漏斗与离线 ZigZag 错失行情覆盖率诊断（仅离线分析，不作为策略输入）。
   - `scripts/run_dashboard.py`：启动 Quant Engine Studio Web 工作台（默认端口 `8000`）。
   - `scripts/compare_branches.py` / `scripts/smoke_demo_order.py`：策略/分支对比报告与 Demo 下单冒烟测试。
+  - `scripts/sync_event_data.py` / `scripts/run_event_backtest.py` / `scripts/evolve_event_strategy.py` / `scripts/evolve_dual_horizon.py` / `scripts/run_event_live.py`：事件合约 1m 双源数据同步、单/双周期因果回测、Optuna Purged WFO 进化验收与实时 Shadow Dry-Run / Gate API v4 引擎。
 - **测试套件（`tests/`）**：涵盖基础设施、重采样、HTF 上下文、风控门控、OMS 状态机与对账、存储隔离、PA v2、PA v2.1（L0-L6、演化与修复回归）、回测引擎、Binance 适配、DriftMonitor 与 Workbench API。每次代码修改后均应运行 `pytest` 确保全量通过。
