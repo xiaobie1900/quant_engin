@@ -230,8 +230,8 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
         <div class="card-body">
           <div class="form-row-2" style="margin-bottom:8px;">
             <select id="ec-ops-live-mode">
-              <option value="testnet" ${eventMeta?.environment?.gate_live_ready ? "selected" : ""}>Gate Testnet 模拟盘 (api-testnet → event_demo.db)</option>
-              <option value="shadow" ${eventMeta?.environment?.gate_live_ready ? "" : "selected"}>Shadow Dry-Run (本地零发单 → event_demo.db)</option>
+              <option value="shadow" selected>🏆 Shadow 模拟盘 (零资金 + 到期自动结算 → event_demo.db)</option>
+              <option value="testnet">Gate Testnet 联调 (注: Gate 测试网暂无事件合约路由)</option>
               <option value="mainnet">Gate Mainnet 实盘 (api.gateio.ws → event_mainnet.db)</option>
             </select>
             <select id="ec-ops-live-win">
@@ -292,7 +292,7 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
   });
 
   function syncEcLiveHint() {
-    const mode = document.getElementById("ec-ops-live-mode")?.value || "testnet";
+    const mode = document.getElementById("ec-ops-live-mode")?.value || "shadow";
     const hm = document.getElementById("ec-ops-live-win")?.value || "dual_5m_15m";
     const eq = Number(document.getElementById("ec-ops-live-equity")?.value) || 1000;
     const hintEl = document.getElementById("ec-ops-param-hint");

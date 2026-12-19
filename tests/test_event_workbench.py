@@ -234,3 +234,94 @@ def test_dashboard_excludes_ec_v1_from_pa_and_serves_event_apis(tmp_path: Path) 
         assert final_snap is not None
         # Should never fail with TypeError (worker signature mismatch)
         assert not (final_snap.get("error") or "").startswith("TypeError:")
+
+
+def test_shadow_auto_settlement_and_continuous_equity_recovery(tmp_path: Path) -> None:
+    import sys
+
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+
+    from run_event_live import _restore_continuous_account, settle_shadow_position
+    from quant_engine.domain.event_models import EventSignalPlan
+    from quant_engine.risk.event_gate import EventRiskAccountState, EventRiskGate
+    from quant_engine.strategy.event_contract.config import EventStrategyConfig
+
+    demo_store = EventSQLiteStore(tmp_path / "event_demo.db", env_mode=EnvMode.DEMO)
+    try:
+        cfg = EventStrategyConfig(window_minutes=5)
+        gate = EventRiskGate(cfg)
+        account = EventRiskAccountState(equity=Decimal("1000.00"), peak_equity=Decimal("1000.00"))
+
+        def _make_pos(sig_id: str, start_ts: int, start_px: float) -> dict:
+            plan = EventSignalPlan(
+                signal_id=sig_id,
+                symbol="BTCUSDT",
+                window_start_ts=start_ts,
+                window_end_ts=start_ts + 300_000,
+                ts_event=start_ts,
+                minute_in_window=0,
+                outcome=EventOutcome.UP,
+                execution_mode=EventExecutionMode.ANCHOR_5050_HOLD,
+                settlement_track=EventSettlementTrack.SPOT_INDEX,
+                is_maker_entry=False,
+                limit_price=Decimal("0.51"),
+                model_prob_win=Decimal("0.60"),
+                market_implied_prob=Decimal("0.51"),
+                net_ev_per_share=Decimal("0.07"),
+                confidence_agreement=Decimal("1.00"),
+            )
+            return {
+                "plan": plan,
+                "horizon_tag": "5m",
+                "window_end_ts": plan.window_end_ts,
+                "entry_price": Decimal("0.51"),
+                "shares": Decimal("20"),
+                "stake_usdt": Decimal("10.20"),
+                "entry_fee_usdt": Decimal("0.35"),
+                "ladder_step": 0,
+                "start_spot_price": start_px,
+            }
+
+        # 1. EXPIRY_WIN
+        rec_win = settle_shadow_position(
+            _make_pos("s_win", 1_700_000_000_000, 90000.0),
+            end_spot_price=90050.0,
+            account=account,
+            risk_gate=gate,
+        )
+        assert rec_win.close_reason is EventCloseReason.EXPIRY_WIN
+        assert rec_win.net_pnl_usdt == Decimal("9.45")
+        assert account.equity == Decimal("1009.45")
+        demo_store.save_trades("sess_1", [rec_win])
+
+        # 2. EXPIRY_LOSS
+        rec_loss = settle_shadow_position(
+            _make_pos("s_loss", 1_700_000_300_000, 90050.0),
+            end_spot_price=89990.0,
+            account=account,
+            risk_gate=gate,
+        )
+        assert rec_loss.close_reason is EventCloseReason.EXPIRY_LOSS
+        assert rec_loss.net_pnl_usdt == Decimal("-10.55")
+        assert account.equity == Decimal("998.90")
+        demo_store.save_trades("sess_1", [rec_loss])
+
+        # 3. EXPIRY_TIE_HALF
+        rec_tie = settle_shadow_position(
+            _make_pos("s_tie", 1_700_000_600_000, 89990.0),
+            end_spot_price=89990.0,
+            account=account,
+            risk_gate=gate,
+        )
+        assert rec_tie.close_reason is EventCloseReason.EXPIRY_TIE_HALF
+        assert rec_tie.exit_price == Decimal("0.50")
+        demo_store.save_trades("sess_1", [rec_tie])
+
+        # 4. Restart recovery restores latest equity & peak watermark seamlessly
+        restored = _restore_continuous_account(demo_store, Decimal("1000.00"))
+        assert restored.equity == rec_tie.equity_after
+        assert restored.peak_equity == Decimal("1009.45")
+    finally:
+        demo_store.close()

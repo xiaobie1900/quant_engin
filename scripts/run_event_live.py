@@ -30,7 +30,15 @@ from quant_engine.adapters.rich_kline_fetcher import RichKlineFetcher
 from quant_engine.config import AppConfig
 from quant_engine.dashboard.event_tasks import CHAMPION_5M_FACTORS, CHAMPION_15M_FACTORS
 from quant_engine.domain.enums import EnvMode
-from quant_engine.domain.event_models import EventSettlementTrack
+from quant_engine.domain.event_models import (
+    CENT,
+    EventCloseReason,
+    EventOutcome,
+    EventSettlementTrack,
+    EventTradeRecord,
+    ONE,
+    ZERO,
+)
 from quant_engine.risk.event_gate import EventRiskAccountState, EventRiskGate
 from quant_engine.storage.event_sqlite_store import (
     EventRunRecord,
@@ -56,6 +64,110 @@ def _to_np(rows: list[Any]) -> dict[str, np.ndarray]:
         "taker_buy_base_vol": np.array([float(r[9]) for r in rows], dtype=np.float64),
         "taker_buy_quote_vol": np.array([float(r[10]) for r in rows], dtype=np.float64),
     }
+
+
+def _lookup_spot_price_at(spot_np: dict[str, np.ndarray], target_ts_ms: int, track: EventSettlementTrack) -> float | None:
+    """Resolve exact 1m spot settlement/start price for a window boundary timestamp (UTC ms)."""
+    ts_close = spot_np.get("ts_close")
+    if ts_close is None or len(ts_close) == 0:
+        return None
+    # Match the last 1m bar whose close <= target_ts_ms (within 2 minutes tolerance)
+    idxs = np.nonzero(ts_close <= target_ts_ms)[0]
+    if len(idxs) == 0:
+        return None
+    idx = int(idxs[-1])
+    if target_ts_ms - int(ts_close[idx]) > 180_000:
+        return None
+    if track is EventSettlementTrack.TWAP_60S:
+        return float(
+            (spot_np["open"][idx] + spot_np["high"][idx] + spot_np["low"][idx] + spot_np["close"][idx]) * 0.25
+        )
+    return float(spot_np["close"][idx])
+
+
+def settle_shadow_position(
+    pos: dict[str, Any],
+    *,
+    end_spot_price: float,
+    account: EventRiskAccountState,
+    risk_gate: EventRiskGate,
+) -> EventTradeRecord:
+    """Settle a due Shadow Dry-Run position using exact Gate binary payout rules and update account."""
+    plan = pos["plan"]
+    shares: Decimal = pos["shares"]
+    entry_price: Decimal = pos["entry_price"]
+    stake_usdt: Decimal = pos["stake_usdt"]
+    entry_fee: Decimal = pos["entry_fee_usdt"]
+    start_spot: float = pos["start_spot_price"]
+    ladder_step: int = pos["ladder_step"]
+    h_tag: str = pos["horizon_tag"]
+
+    if plan.settlement_track is EventSettlementTrack.SPOT_INDEX and end_spot_price == start_spot:
+        exit_price = Decimal("0.50")
+        close_reason = EventCloseReason.EXPIRY_TIE_HALF
+    else:
+        settled_up = (
+            (end_spot_price >= start_spot)
+            if plan.settlement_track is EventSettlementTrack.TWAP_60S
+            else (end_spot_price > start_spot)
+        )
+        won = (plan.outcome is EventOutcome.UP and settled_up) or (
+            plan.outcome is EventOutcome.DOWN and not settled_up
+        )
+        exit_price = ONE if won else ZERO
+        close_reason = EventCloseReason.EXPIRY_WIN if won else EventCloseReason.EXPIRY_LOSS
+
+    gross_pnl = ((exit_price - entry_price) * shares).quantize(CENT)
+    net_pnl = (gross_pnl - entry_fee).quantize(CENT)
+    roi = (net_pnl / stake_usdt) if stake_usdt > ZERO else ZERO
+    risk_gate.on_trade_settled(account, net_pnl, ladder_step)
+
+    return EventTradeRecord(
+        trade_id=plan.signal_id,
+        symbol=plan.symbol,
+        window_start_ts=plan.window_start_ts,
+        window_end_ts=plan.window_end_ts,
+        entry_ts=plan.ts_event,
+        exit_ts=plan.window_end_ts,
+        minute_in_window=plan.minute_in_window,
+        outcome=plan.outcome,
+        execution_mode=plan.execution_mode,
+        settlement_track=plan.settlement_track,
+        is_maker_entry=plan.is_maker_entry,
+        entry_price=entry_price,
+        exit_price=exit_price,
+        shares=shares,
+        stake_usdt=stake_usdt,
+        entry_fee_usdt=entry_fee,
+        exit_fee_usdt=ZERO,
+        gross_pnl_usdt=gross_pnl,
+        net_pnl_usdt=net_pnl,
+        roi_on_stake=roi,
+        model_prob_win=plan.model_prob_win,
+        net_ev_predicted=plan.net_ev_per_share,
+        ladder_step=ladder_step,
+        close_reason=close_reason,
+        equity_after=account.equity,
+        regime_tag=h_tag,
+        metadata={
+            "shadow_settled": True,
+            "start_spot_price": round(start_spot, 6),
+            "end_spot_price": round(end_spot_price, 6),
+        },
+    )
+
+
+def _restore_continuous_account(
+    event_store: EventSQLiteStore,
+    fallback_equity: Decimal,
+) -> EventRiskAccountState:
+    """Restore latest continuous equity & peak watermark from event_demo.db / event_mainnet.db."""
+    past = event_store.list_trades()
+    if not past:
+        return EventRiskAccountState(equity=fallback_equity, peak_equity=fallback_equity)
+    latest_eq = past[-1].equity_after
+    peak_eq = max([fallback_equity] + [t.equity_after for t in past])
+    return EventRiskAccountState(equity=latest_eq, peak_equity=peak_eq)
 
 
 def _load_champion_horizon_configs(
@@ -153,11 +265,13 @@ def main() -> None:
     extractor = EventFactorExtractor()
     risk_gates = {h: EventRiskGate(c) for h, c in horizon_list}
     notifier = build_notifier(app_cfg.notifier, app_cfg.proxy)
-    account = EventRiskAccountState(equity=Decimal(args.equity), peak_equity=Decimal(args.equity))
+    account = _restore_continuous_account(event_store, Decimal(args.equity))
+    open_shadow_positions: list[dict[str, Any]] = []
 
     print(
         f"[run_event_live] Started ec_v1 | run_id={session_id} | Mode={mode_label} | Endpoint={creds.effective_base_url} "
-        f"| Horizon={horizon_mode} | Track={primary_cfg.settlement_track.value} | Policy={primary_cfg.execution_mode.value}",
+        f"| Horizon={horizon_mode} | Track={primary_cfg.settlement_track.value} | Policy={primary_cfg.execution_mode.value} "
+        f"| Equity={account.equity:.2f}U (Peak={account.peak_equity:.2f}U)",
         flush=True,
     )
     for h_tag, h_cfg in horizon_list:
@@ -215,6 +329,43 @@ def main() -> None:
                         raw_cache[sym] = (_to_np(spot_rows), _to_np(perp_rows))
                 except Exception as exc:
                     print(f"  [ERR] Fetch 1m {sym}: {exc}", flush=True)
+
+            # Phase 1: Settle all due Shadow Dry-Run positions BEFORE opening new trades (zero leakage)
+            if dry_run and open_shadow_positions:
+                still_open: list[dict[str, Any]] = []
+                for pos in open_shadow_positions:
+                    if pos["window_end_ts"] > cur_boundary:
+                        still_open.append(pos)
+                        continue
+                    sym_p = pos["plan"].symbol
+                    spot_pair = raw_cache.get(sym_p)
+                    end_px = (
+                        _lookup_spot_price_at(spot_pair[0], pos["window_end_ts"], pos["plan"].settlement_track)
+                        if spot_pair
+                        else None
+                    )
+                    if end_px is None:
+                        # Keep open one extra tick if latest 1m candle hasn't arrived yet
+                        if cur_boundary - pos["window_end_ts"] <= 300_000:
+                            still_open.append(pos)
+                        else:
+                            print(f"  [WARN] Missing settlement 1m bar for {sym_p} ({pos['horizon_tag']}), dropped.", flush=True)
+                        continue
+                    settled_rec = settle_shadow_position(
+                        pos,
+                        end_spot_price=end_px,
+                        account=account,
+                        risk_gate=risk_gates[pos["horizon_tag"]],
+                    )
+                    event_store.save_trades(session_id, [settled_rec], session_id=session_id)
+                    settle_msg = (
+                        f"[SETTLE {pos['horizon_tag']}] {sym_p} {settled_rec.outcome.value} | "
+                        f"spot {pos['start_spot_price']:.4f} -> {end_px:.4f} | {settled_rec.close_reason.value} | "
+                        f"net={settled_rec.net_pnl_usdt:+.2f}U | eq={settled_rec.equity_after:.2f}U"
+                    )
+                    print(f"  {settle_msg}", flush=True)
+                    notifier.send(f"ec_v1 {mode_label} 结算", settle_msg)
+                open_shadow_positions = still_open
 
             for h_tag, h_cfg in due_horizons:
                 w_ms = h_cfg.window_minutes * 60_000
@@ -303,6 +454,30 @@ def main() -> None:
                             )
                             if approval.approved:
                                 res = executor.place_event_order(plan, approval.shares, dry_run=dry_run)
+                                if dry_run:
+                                    start_spot_px = (
+                                        float(ds.spot_ohlc4[last_idx])
+                                        if h_cfg.settlement_track is EventSettlementTrack.TWAP_60S
+                                        else float(ds.spot_close[last_idx])
+                                    )
+                                    est_fee = eng.fee_model.order_fee(
+                                        plan.limit_price,
+                                        approval.shares,
+                                        is_maker=plan.is_maker_entry,
+                                    )
+                                    open_shadow_positions.append(
+                                        {
+                                            "plan": plan,
+                                            "horizon_tag": h_tag,
+                                            "window_end_ts": plan.window_end_ts,
+                                            "entry_price": plan.limit_price,
+                                            "shares": approval.shares,
+                                            "stake_usdt": approval.stake_usdt,
+                                            "entry_fee_usdt": est_fee,
+                                            "ladder_step": approval.ladder_step,
+                                            "start_spot_price": start_spot_px,
+                                        }
+                                    )
                                 msg = (
                                     f"{sym} {h_tag} {plan.outcome.value} "
                                     f"@ {plan.limit_price} x {approval.shares}张 ({approval.stake_usdt}U) | {plan.rationale_summary}"
