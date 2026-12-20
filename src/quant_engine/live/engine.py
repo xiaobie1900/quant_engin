@@ -133,8 +133,9 @@ class LiveTradingEngine:
                     params_json=json.dumps(
                         {
                             "strategy_id": strategy_id,
-                            "exec_tf": exec_tf.value,
-                            "ctx_tf": ctx_tf.value if ctx_tf is not None else None,
+                            "exec_tf": exec_tf.value if exec_tf is not None else None,
+                            "exec_tfs_by_symbol": {s: tf.value for s, tf in self._exec_tfs_by_symbol.items()},
+                            "ctx_tf": self._ctx_tf.value if self._ctx_tf is not None else None,
                             "timeframe_label": self._tf_label,
                             "risk_level": self._risk_level,
                             "strategy_level": self._strategy_level,

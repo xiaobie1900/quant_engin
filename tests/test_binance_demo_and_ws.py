@@ -72,3 +72,33 @@ def test_notifier_payload_builders() -> None:
     tg = TelegramNotifier.build_payload("12345", "告警", "测试内容", "INFO")
     assert tg["chat_id"] == "12345"
     assert "[INFO] 告警" in tg["text"]
+
+
+def test_live_engine_handles_none_exec_tf_and_records_per_symbol_tfs(tmp_path) -> None:
+    import json
+
+    from quant_engine.adapters.paper_executor import PaperExecutor
+    from quant_engine.config import AppConfig
+    from quant_engine.live.engine import LiveTradingEngine
+    from quant_engine.storage.sqlite_store import SQLiteStore
+
+    cfg = AppConfig()
+    store = SQLiteStore(tmp_path / "demo.db")
+    try:
+        engine = LiveTradingEngine(
+            config=cfg,
+            executor=PaperExecutor(cfg.instrument_map()),
+            store=store,
+            dry_run=True,
+            strategy_id="pa_v2.1",
+            exec_tf=None,
+            ctx_tf=Timeframe.H1,
+        )
+        run = store.get_run(engine.run_id)
+        assert run is not None
+        params = json.loads(run.params_json)
+        assert params["exec_tf"] is None
+        assert params["ctx_tf"] is None
+        assert set(params["exec_tfs_by_symbol"].keys()) == set(cfg.instrument_map().keys())
+    finally:
+        store.close()
