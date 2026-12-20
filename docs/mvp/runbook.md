@@ -41,7 +41,7 @@
   - 永续合约库：`backtest_db_path`（`data/backtest.db`，按 `run_id` 会话隔离）、`demo_db_path`（`data/demo.db`）、`mainnet_db_path`（`data/mainnet.db`）
   - 事件合约库：`event_backtest_db_path`（`data/event_backtest.db`，按 `run_id` 会话隔离）、`event_demo_db_path`（`data/event_demo.db`，连续实录不按会话隔离）、`event_mainnet_db_path`（`data/event_mainnet.db`，连续实录不按会话隔离）
   - 行情缓存：`parquet_dir`（默认 `data/parquet`，永续 5m K 线与事件合约 `event_1m/` 双源 1m 数据）
-  - 轮转日志：`log_dir`（默认 `logs`）、`log_max_bytes`（默认 `10MB`，写满自动切换新文件）、`log_backup_count`（默认保留 `10` 个备份）。文件以第一条日志写入的本地时间命名（`<YYYYMMDD_HHMMSS>_demo.log` / `mainnet.log`），永续落盘至 `logs/perpetual/`，事件落盘至 `logs/event_contract/`
+  - 轮转日志：`log_dir`（默认 `logs`）、`log_max_bytes`（默认 `10MB`，**优先追加当前未满文件，写满自动切换新文件**）、`log_backup_count`（默认保留 `10` 个备份）。文件以 `<NNN>_<YYYYMMDD_HHMMSS>_demo.log` / `mainnet.log` 命名（`NNN` 为 `001`~`999` 循环自增序号，经 `.log_seq_<env>` 持久化，1000 内循环），永续落盘至 `logs/perpetual/`，事件落盘至 `logs/event_contract/`
 - **`risk` 与 `risk_presets`**：账户级 6 道硬风控与 `conservative` / `moderate` / `aggressive` 三档预设（详细字段见 [glossary_and_strategy_params.md](../glossary_and_strategy_params.md)）
 - **`strategy`**：策略中心化分块结构（`strategy.strategies.<strategy_id>` 下统一维护 `risk`、`params`、`profiles`、`symbols`），包含 `pa_v2.1`（主力）、`pa_v2`、`pa_v1_mvp` 与 `ec_v1` 冠军参数快照
 - **`symbols`**：永续交易对合约规格（`tick_size`、`step_size`、`min_notional`、`correlation_group`、`asset_class`）

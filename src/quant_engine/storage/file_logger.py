@@ -1,13 +1,16 @@
-"""Timestamp-prefixed size-rotating file logger for perpetual (PA) and event contract (EC) engines.
+"""Append-first, sequence-numbered, size-rotating file logger for PA and EC engines.
 
 Writes stdout/stderr transparently to both the original stream (preserving dashboard SSE
 streaming and console output) and a size-bounded rotating file handler under isolated folders:
-  - Perpetual contracts : `<log_dir>/perpetual/<YYYYMMDD_HHMMSS>_demo.log` | `mainnet.log`
-  - Event contracts     : `<log_dir>/event_contract/<YYYYMMDD_HHMMSS>_demo.log` | `mainnet.log`
+  - Perpetual contracts : `<log_dir>/perpetual/<NNN>_<YYYYMMDD_HHMMSS>_demo.log` | `mainnet.log`
+  - Event contracts     : `<log_dir>/event_contract/<NNN>_<YYYYMMDD_HHMMSS>_demo.log` | `mainnet.log`
 
-Each log file is named with the exact UTC+8 creation timestamp of its first written log line.
-When the active file reaches `max_bytes` (default 10 MB), it closes and switches to a brand-new
-file named after the new file's first log timestamp, pruning oldest files beyond `backup_count`.
+Behavior:
+  - On process startup (first log write), reuses and appends to the latest active log file
+    for the same product line & environment as long as it has not reached `max_bytes` (default 10 MB).
+  - When a file reaches `max_bytes`, rolls over to a new file with an auto-incrementing 3-digit
+    sequence prefix that cycles within `001`..`999` (persisted via `.log_seq_<env>`).
+  - Oldest files beyond `backup_count + 1` are pruned in chronological order (safe across 999 -> 001 wrap).
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import logging
 from pathlib import Path
+import re
 import sys
 import threading
 from typing import Literal, TextIO
@@ -23,6 +27,7 @@ from quant_engine.domain.enums import EnvMode
 
 ProductLineLiteral = Literal["perpetual", "event_contract"]
 CST = timezone(timedelta(hours=8))
+LOG_SEQ_MAX = 999  # Cycle 001..999 (always 3 digits, bounded under 1000)
 
 
 class _CSTFormatter(logging.Formatter):
@@ -34,7 +39,7 @@ class _CSTFormatter(logging.Formatter):
 
 
 class TimestampSizeRotatingHandler(logging.Handler):
-    """Size-bounded file handler whose filename prefix is the first-write timestamp (`YYYYMMDD_HHMMSS`)."""
+    """Append-first size-rotating handler with cycling 3-digit sequence prefix (`001`..`999`)."""
 
     def __init__(
         self,
@@ -55,26 +60,96 @@ class TimestampSizeRotatingHandler(logging.Handler):
         self._stream: TextIO | None = None
         self._current_path: Path | None = None
         self._current_size: int = 0
+        self._seq_file = self._dir / f".log_seq_{env_name}"
+        self._seq_re = re.compile(
+            rf"^(?P<seq>\d{{3}})_(?P<ts>\d{{8}}_\d{{6}})(?:_(?P<dup>\d{{2}}))?_{re.escape(env_name)}\.log$"
+        )
+        self._legacy_re = re.compile(
+            rf"^(?P<ts>\d{{8}}_\d{{6}})(?:_(?P<dup>\d{{2}}))?_{re.escape(env_name)}\.log$"
+        )
 
     @property
     def current_path(self) -> Path | None:
         return self._current_path
 
-    def _next_log_path(self, ts_epoch: float) -> Path:
+    def _file_sort_key(self, path: Path, last_seq: int = 0) -> tuple[str, int, int, int]:
+        """Sort strictly chronologically so pruning & reuse stay accurate across 999 -> 001 wrap."""
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        m = self._seq_re.match(path.name)
+        if m:
+            dup = int(m.group("dup")) if m.group("dup") else 0
+            seq = int(m.group("seq"))
+            seq_rank = ((seq - (last_seq + 1)) % LOG_SEQ_MAX) if last_seq else seq
+            return (m.group("ts"), dup, mtime_ns, seq_rank)
+        ml = self._legacy_re.match(path.name)
+        if ml:
+            dup = int(ml.group("dup")) if ml.group("dup") else 0
+            return (ml.group("ts"), dup, mtime_ns, -1)
+        return ("", 0, mtime_ns, -1)
+
+    def _list_seq_files(self, last_seq: int | None = None) -> list[Path]:
+        if last_seq is None:
+            last_seq = self._peek_seq_file()
+        return sorted(
+            (p for p in self._dir.glob(f"*_{self._env_name}.log") if self._seq_re.match(p.name)),
+            key=lambda p: self._file_sort_key(p, last_seq),
+        )
+
+    def _list_all_env_files(self) -> list[Path]:
+        last_seq = self._peek_seq_file()
+        return sorted(
+            (
+                p
+                for p in self._dir.glob(f"*_{self._env_name}.log")
+                if self._seq_re.match(p.name) or self._legacy_re.match(p.name)
+            ),
+            key=lambda p: self._file_sort_key(p, last_seq),
+        )
+
+    def _peek_seq_file(self) -> int:
+        if self._seq_file.exists():
+            try:
+                val = int(self._seq_file.read_text(encoding="utf-8").strip())
+                if 1 <= val <= LOG_SEQ_MAX:
+                    return val
+            except Exception:
+                pass
+        return 0
+
+    def _read_last_seq(self) -> int:
+        val = self._peek_seq_file()
+        if val:
+            return val
+        # Seed from newest seq-prefixed file if state file is missing
+        seq_files = self._list_seq_files(last_seq=0)
+        if seq_files:
+            m = self._seq_re.match(seq_files[-1].name)
+            if m:
+                return max(1, min(LOG_SEQ_MAX, int(m.group("seq"))))
+        return 0
+
+    def _write_last_seq(self, seq: int) -> None:
+        try:
+            self._seq_file.write_text(str(seq), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _next_log_path(self, ts_epoch: float) -> tuple[int, Path]:
+        next_seq = (self._read_last_seq() % LOG_SEQ_MAX) + 1
         stamp = datetime.fromtimestamp(ts_epoch, tz=CST).strftime("%Y%m%d_%H%M%S")
-        candidate = self._dir / f"{stamp}_{self._env_name}.log"
+        candidate = self._dir / f"{next_seq:03d}_{stamp}_{self._env_name}.log"
         suffix = 1
         while candidate.exists():
-            candidate = self._dir / f"{stamp}_{suffix:02d}_{self._env_name}.log"
+            candidate = self._dir / f"{next_seq:03d}_{stamp}_{suffix:02d}_{self._env_name}.log"
             suffix += 1
-        return candidate
+        return next_seq, candidate
 
     def _prune_old_files(self) -> None:
         max_files = self._backup_count + 1
-        existing = sorted(
-            self._dir.glob(f"*_{self._env_name}.log"),
-            key=lambda p: p.name,
-        )
+        existing = self._list_all_env_files()
         while len(existing) > max_files:
             oldest = existing.pop(0)
             if self._current_path is not None and oldest == self._current_path:
@@ -84,6 +159,23 @@ class TimestampSizeRotatingHandler(logging.Handler):
             except OSError:
                 pass
 
+    def _try_resume_latest_file(self, incoming_bytes: int) -> bool:
+        """Reopen the latest seq-prefixed log file in append mode if it fits within max_bytes."""
+        seq_files = self._list_seq_files()
+        if not seq_files:
+            return False
+        latest = seq_files[-1]
+        try:
+            size = latest.stat().st_size
+        except OSError:
+            return False
+        if size > 0 and size + incoming_bytes > self._max_bytes:
+            return False
+        self._current_path = latest
+        self._stream = latest.open("a", encoding=self._encoding)
+        self._current_size = size
+        return True
+
     def _open_new_file(self, ts_epoch: float) -> None:
         if self._stream is not None:
             try:
@@ -92,18 +184,21 @@ class TimestampSizeRotatingHandler(logging.Handler):
             except Exception:
                 pass
             self._stream = None
-        self._current_path = self._next_log_path(ts_epoch)
+        next_seq, new_path = self._next_log_path(ts_epoch)
+        self._current_path = new_path
         self._stream = self._current_path.open("a", encoding=self._encoding)
         self._current_size = 0
+        self._write_last_seq(next_seq)
         self._prune_old_files()
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
             msg = self.format(record) + "\n"
             msg_bytes = len(msg.encode(self._encoding, errors="replace"))
-            if self._stream is None or (
-                self._current_size > 0 and self._current_size + msg_bytes > self._max_bytes
-            ):
+            if self._stream is None:
+                if not self._try_resume_latest_file(msg_bytes):
+                    self._open_new_file(record.created)
+            elif self._current_size > 0 and self._current_size + msg_bytes > self._max_bytes:
                 self._open_new_file(record.created)
             assert self._stream is not None
             self._stream.write(msg)
@@ -209,7 +304,7 @@ class ProcessFileLogHandle:
         """Return active log file path once created, or directory pattern before first write."""
         if self._handler.current_path is not None:
             return self._handler.current_path
-        return self.log_dir / f"<YYYYMMDD_HHMMSS>_{self._env_name}.log"
+        return self.log_dir / f"<NNN>_<YYYYMMDD_HHMMSS>_{self._env_name}.log"
 
     def close(self) -> None:
         if self._closed:
@@ -247,7 +342,9 @@ def install_process_file_logger(
     """Install a timestamp-prefixed size-rotating file logger mirroring sys.stdout and sys.stderr.
 
     Files are lazily created on the first written log line with filename
-    `<YYYYMMDD_HHMMSS>_<demo|mainnet>.log` inside `<log_dir>/<product_line>/`.
+    `<NNN>_<YYYYMMDD_HHMMSS>_<demo|mainnet>.log` (NNN cycles 001..999) inside
+    `<log_dir>/<product_line>/`. Subsequent restarts append to the latest active
+    file until it reaches `max_bytes`.
     """
     target_dir = resolve_engine_log_dir(log_dir, product_line)
     env_name = "mainnet" if env_mode is EnvMode.MAINNET else "demo"
