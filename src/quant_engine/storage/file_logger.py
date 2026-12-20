@@ -1,18 +1,19 @@
-"""Rotating file logger for perpetual (PA) and event contract (EC) live/demo engines.
+"""Timestamp-prefixed size-rotating file logger for perpetual (PA) and event contract (EC) engines.
 
 Writes stdout/stderr transparently to both the original stream (preserving dashboard SSE
-streaming and console output) and a size-bounded RotatingFileHandler under isolated folders:
-  - Perpetual contracts : `<log_dir>/perpetual/demo.log` | `mainnet.log`
-  - Event contracts     : `<log_dir>/event_contract/demo.log` | `mainnet.log`
-When a file reaches `max_bytes` (default 10 MB), it automatically rolls over to `.1`, `.2`,
-..., up to `backup_count` files.
+streaming and console output) and a size-bounded rotating file handler under isolated folders:
+  - Perpetual contracts : `<log_dir>/perpetual/<YYYYMMDD_HHMMSS>_demo.log` | `mainnet.log`
+  - Event contracts     : `<log_dir>/event_contract/<YYYYMMDD_HHMMSS>_demo.log` | `mainnet.log`
+
+Each log file is named with the exact UTC+8 creation timestamp of its first written log line.
+When the active file reaches `max_bytes` (default 10 MB), it closes and switches to a brand-new
+file named after the new file's first log timestamp, pruning oldest files beyond `backup_count`.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 import logging
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import sys
 import threading
@@ -22,6 +23,110 @@ from quant_engine.domain.enums import EnvMode
 
 ProductLineLiteral = Literal["perpetual", "event_contract"]
 CST = timezone(timedelta(hours=8))
+
+
+class _CSTFormatter(logging.Formatter):
+    """Formatter emitting local UTC+8 timestamps for easy operational correlation."""
+
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
+        dt = datetime.fromtimestamp(record.created, tz=CST)
+        return dt.strftime(datefmt or "%Y-%m-%d %H:%M:%S")
+
+
+class TimestampSizeRotatingHandler(logging.Handler):
+    """Size-bounded file handler whose filename prefix is the first-write timestamp (`YYYYMMDD_HHMMSS`)."""
+
+    def __init__(
+        self,
+        log_dir: Path,
+        env_name: str,
+        *,
+        max_bytes: int = 10 * 1024 * 1024,
+        backup_count: int = 10,
+        encoding: str = "utf-8",
+    ) -> None:
+        super().__init__()
+        self._dir = log_dir
+        self._dir.mkdir(parents=True, exist_ok=True)
+        self._env_name = env_name
+        self._max_bytes = max(1024, int(max_bytes))
+        self._backup_count = max(1, int(backup_count))
+        self._encoding = encoding
+        self._stream: TextIO | None = None
+        self._current_path: Path | None = None
+        self._current_size: int = 0
+
+    @property
+    def current_path(self) -> Path | None:
+        return self._current_path
+
+    def _next_log_path(self, ts_epoch: float) -> Path:
+        stamp = datetime.fromtimestamp(ts_epoch, tz=CST).strftime("%Y%m%d_%H%M%S")
+        candidate = self._dir / f"{stamp}_{self._env_name}.log"
+        suffix = 1
+        while candidate.exists():
+            candidate = self._dir / f"{stamp}_{suffix:02d}_{self._env_name}.log"
+            suffix += 1
+        return candidate
+
+    def _prune_old_files(self) -> None:
+        max_files = self._backup_count + 1
+        existing = sorted(
+            self._dir.glob(f"*_{self._env_name}.log"),
+            key=lambda p: p.name,
+        )
+        while len(existing) > max_files:
+            oldest = existing.pop(0)
+            if self._current_path is not None and oldest == self._current_path:
+                continue
+            try:
+                oldest.unlink()
+            except OSError:
+                pass
+
+    def _open_new_file(self, ts_epoch: float) -> None:
+        if self._stream is not None:
+            try:
+                self._stream.flush()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+        self._current_path = self._next_log_path(ts_epoch)
+        self._stream = self._current_path.open("a", encoding=self._encoding)
+        self._current_size = 0
+        self._prune_old_files()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = self.format(record) + "\n"
+            msg_bytes = len(msg.encode(self._encoding, errors="replace"))
+            if self._stream is None or (
+                self._current_size > 0 and self._current_size + msg_bytes > self._max_bytes
+            ):
+                self._open_new_file(record.created)
+            assert self._stream is not None
+            self._stream.write(msg)
+            self._stream.flush()
+            self._current_size += msg_bytes
+        except Exception:
+            self.handleError(record)
+
+    def flush(self) -> None:
+        if self._stream is not None:
+            try:
+                self._stream.flush()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        try:
+            if self._stream is not None:
+                self._stream.flush()
+                self._stream.close()
+                self._stream = None
+        finally:
+            super().close()
 
 
 class _RotatingTeeStream:
@@ -80,15 +185,17 @@ class ProcessFileLogHandle:
 
     def __init__(
         self,
-        log_path: Path,
+        log_dir: Path,
+        env_name: str,
         logger: logging.Logger,
-        handler: RotatingFileHandler,
+        handler: TimestampSizeRotatingHandler,
         orig_stdout: TextIO,
         orig_stderr: TextIO,
         tee_stdout: _RotatingTeeStream,
         tee_stderr: _RotatingTeeStream,
     ) -> None:
-        self.log_path = log_path
+        self.log_dir = log_dir
+        self._env_name = env_name
         self._logger = logger
         self._handler = handler
         self._orig_stdout = orig_stdout
@@ -96,6 +203,13 @@ class ProcessFileLogHandle:
         self._tee_stdout = tee_stdout
         self._tee_stderr = tee_stderr
         self._closed = False
+
+    @property
+    def log_path(self) -> Path:
+        """Return active log file path once created, or directory pattern before first write."""
+        if self._handler.current_path is not None:
+            return self._handler.current_path
+        return self.log_dir / f"<YYYYMMDD_HHMMSS>_{self._env_name}.log"
 
     def close(self) -> None:
         if self._closed:
@@ -114,22 +228,12 @@ class ProcessFileLogHandle:
         self._handler.close()
 
 
-class _CSTFormatter(logging.Formatter):
-    """Formatter emitting local UTC+8 timestamps for easy operational correlation."""
-
-    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
-        dt = datetime.fromtimestamp(record.created, tz=CST)
-        return dt.strftime(datefmt or "%Y-%m-%d %H:%M:%S")
-
-
-def resolve_engine_log_path(
+def resolve_engine_log_dir(
     log_dir: Path | str,
     product_line: ProductLineLiteral,
-    env_mode: EnvMode,
 ) -> Path:
-    """Resolve isolated log file path by product line (perpetual vs event_contract) and env."""
-    env_name = "mainnet" if env_mode is EnvMode.MAINNET else "demo"
-    return Path(log_dir) / product_line / f"{env_name}.log"
+    """Resolve isolated log directory by product line (perpetual vs event_contract)."""
+    return Path(log_dir) / product_line
 
 
 def install_process_file_logger(
@@ -140,30 +244,25 @@ def install_process_file_logger(
     max_bytes: int = 10 * 1024 * 1024,
     backup_count: int = 10,
 ) -> ProcessFileLogHandle:
-    """Install a size-rotating file logger mirroring sys.stdout and sys.stderr.
+    """Install a timestamp-prefixed size-rotating file logger mirroring sys.stdout and sys.stderr.
 
-    Args:
-        product_line: `"perpetual"` or `"event_contract"` (stored in separate subdirectories).
-        env_mode: `EnvMode.DEMO` (`demo.log`) or `EnvMode.MAINNET` (`mainnet.log`).
-        log_dir: Root directory for runtime logs (default `"logs"`).
-        max_bytes: Maximum size per log file in bytes before rolling over (default 10 MB).
-        backup_count: Maximum number of rotated backup files to retain (default 10).
+    Files are lazily created on the first written log line with filename
+    `<YYYYMMDD_HHMMSS>_<demo|mainnet>.log` inside `<log_dir>/<product_line>/`.
     """
-    log_path = resolve_engine_log_path(log_dir, product_line, env_mode)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    target_dir = resolve_engine_log_dir(log_dir, product_line)
+    env_name = "mainnet" if env_mode is EnvMode.MAINNET else "demo"
 
-    logger_name = f"quant_engine.runtime.{product_line}.{env_mode.value.lower()}.{id(log_path)}"
+    logger_name = f"quant_engine.runtime.{product_line}.{env_name}.{id(target_dir)}.{threading.get_ident()}"
     logger = logging.getLogger(logger_name)
     logger.setLevel(logging.INFO)
     logger.propagate = False
 
-    handler = RotatingFileHandler(
-        filename=str(log_path),
-        mode="a",
-        maxBytes=max(1024, int(max_bytes)),
-        backupCount=max(1, int(backup_count)),
+    handler = TimestampSizeRotatingHandler(
+        log_dir=target_dir,
+        env_name=env_name,
+        max_bytes=max_bytes,
+        backup_count=backup_count,
         encoding="utf-8",
-        delay=False,
     )
     handler.setFormatter(_CSTFormatter("[%(asctime)s] [%(levelname)s] %(message)s"))
     logger.addHandler(handler)
@@ -177,7 +276,8 @@ def install_process_file_logger(
     sys.stderr = tee_stderr  # type: ignore[assignment]
 
     return ProcessFileLogHandle(
-        log_path=log_path,
+        log_dir=target_dir,
+        env_name=env_name,
         logger=logger,
         handler=handler,
         orig_stdout=orig_stdout,
