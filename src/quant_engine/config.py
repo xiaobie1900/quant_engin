@@ -98,6 +98,9 @@ class StorageConfig(BaseModel):
     event_demo_db_path: Path = Path("data/event_demo.db")
     event_mainnet_db_path: Path = Path("data/event_mainnet.db")
     parquet_dir: Path = Path("data/parquet")
+    log_dir: Path = Path("logs")
+    log_max_bytes: int = 10 * 1024 * 1024  # 10 MB per rotating log file
+    log_backup_count: int = 10  # Retain up to 10 rotated backup files per env
 
     def db_path_for(self, env_mode: EnvMode) -> Path:
         if env_mode is EnvMode.BACKTEST:

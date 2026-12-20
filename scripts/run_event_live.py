@@ -45,6 +45,7 @@ from quant_engine.storage.event_sqlite_store import (
     EventSignalAuditRecord,
     EventSQLiteStore,
 )
+from quant_engine.storage.file_logger import install_process_file_logger
 from quant_engine.strategy.event_contract.config import EventStrategyConfig
 from quant_engine.strategy.event_contract.engine import EventContractEngine
 from quant_engine.strategy.event_contract.factors import EventFactorExtractor
@@ -243,6 +244,18 @@ def main() -> None:
     env_mode = EnvMode.DEMO if (dry_run or creds.use_testnet) else EnvMode.MAINNET
     mode_label = "DRY_RUN_SHADOW" if dry_run else ("GATE_TESTNET_V4" if creds.use_testnet else "GATE_MAINNET_V4")
     session_id = f"ec_{env_mode.value.lower()}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+    log_handle = install_process_file_logger(
+        "event_contract",
+        env_mode,
+        log_dir=app_cfg.storage.log_dir,
+        max_bytes=app_cfg.storage.log_max_bytes,
+        backup_count=app_cfg.storage.log_backup_count,
+    )
+    print(
+        f"[LOG] 事件合约本地轮转日志: {log_handle.log_path} "
+        f"(单文件上限 {app_cfg.storage.log_max_bytes / (1024 * 1024):.1f}MB, 最多保留 {app_cfg.storage.log_backup_count} 个备份)",
+        flush=True,
+    )
 
     event_store = EventSQLiteStore(app_cfg.storage.event_db_path_for(env_mode), env_mode=env_mode)
     event_store.save_run(
@@ -491,6 +504,7 @@ def main() -> None:
                 break
     finally:
         event_store.close()
+        log_handle.close()
 
 
 if __name__ == "__main__":

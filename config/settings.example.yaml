@@ -28,6 +28,9 @@ storage:
   event_demo_db_path: "data/event_demo.db"
   event_mainnet_db_path: "data/event_mainnet.db"
   parquet_dir: "data/parquet"
+  log_dir: "logs"
+  log_max_bytes: 10485760   # 单个日志文件上限 10MB，满了自动轮转新文件
+  log_backup_count: 10      # 每个环境最多保留 10 个历史滚动文件
 
 symbols:
   - symbol: "BTCUSDT"

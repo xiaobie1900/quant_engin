@@ -39,6 +39,7 @@
   - `event_demo_db_path`：事件合约 Shadow 模拟盘专用 SQLite 库（默认 `data/event_demo.db`，连续实录不按会话隔离）
   - `event_mainnet_db_path`：事件合约 Gate 实盘专用 SQLite 库（默认 `data/event_mainnet.db`，连续实录不按会话隔离）
   - `parquet_dir`：历史 5m K 线与 `event_1m/` 双源 1m 数据缓存目录（默认 `data/parquet`）
+  - `log_dir` / `log_max_bytes` / `log_backup_count`：本地运行日志根目录（默认 `logs`）、单文件容量上限（默认 `10MB`，满即自动轮转）与最大保留备份数（默认 `10`）。永续合约落盘至 `logs/perpetual/demo.log` 或 `mainnet.log`，事件合约独立落盘至 `logs/event_contract/demo.log` 或 `mainnet.log`
 - **`risk` 与 `risk_presets`**：
   - `risk_per_trade_pct`：单笔止损风险占权益比例（默认 `0.01`，即 `1%`）
   - `max_portfolio_risk_pct`：全账户总在途风险上限（默认 `0.025`，即 `2.5%`）

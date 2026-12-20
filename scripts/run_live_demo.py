@@ -9,6 +9,7 @@ from quant_engine.adapters.notifier import build_notifier
 from quant_engine.config import AppConfig
 from quant_engine.domain.enums import EnvMode, Timeframe
 from quant_engine.live.engine import LiveTradingEngine
+from quant_engine.storage.file_logger import install_process_file_logger
 from quant_engine.storage.parquet_store import ParquetBarStore
 from quant_engine.storage.sqlite_store import SQLiteStore
 from quant_engine.strategy.scenarios.breakout_ail import BreakoutAILScenario
@@ -48,6 +49,18 @@ async def _run() -> None:
     cfg = AppConfig.from_yaml(args.config)
     strategy_id = args.strategy or cfg.strategy.default_strategy_id
     env_mode = EnvMode.DEMO if cfg.binance.use_demo else EnvMode.MAINNET
+    log_handle = install_process_file_logger(
+        "perpetual",
+        env_mode,
+        log_dir=cfg.storage.log_dir,
+        max_bytes=cfg.storage.log_max_bytes,
+        backup_count=cfg.storage.log_backup_count,
+    )
+    print(
+        f"[LOG] 永续合约本地轮转日志: {log_handle.log_path} "
+        f"(单文件上限 {cfg.storage.log_max_bytes / (1024 * 1024):.1f}MB, 最多保留 {cfg.storage.log_backup_count} 个备份)",
+        flush=True,
+    )
     store = SQLiteStore(cfg.storage.db_path_for(env_mode))
     notifier = build_notifier(cfg.notifier, cfg.proxy)
     executor = BinanceDemoExecutor(cfg.binance, cfg.proxy)
@@ -96,6 +109,7 @@ async def _run() -> None:
         await engine.run_forever()
     finally:
         store.close()
+        log_handle.close()
 
 
 if __name__ == "__main__":
