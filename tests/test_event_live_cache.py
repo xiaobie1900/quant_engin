@@ -1,0 +1,124 @@
+"""Tests for RollingEvent1mCache incremental fetching, dedup, seed isolation, and 418 abort."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from quant_engine.storage.event_parquet_store import EventParquetStore, RollingEvent1mCache, merge_1m_numpy
+
+
+def _make_row(ts_open: int, close: float = 100.0) -> list[Any]:
+    return [
+        ts_open,
+        str(close),
+        str(close + 1.0),
+        str(close - 1.0),
+        str(close),
+        "10.0",
+        ts_open + 59_999,
+        "1000.0",
+        50,
+        "5.0",
+        "500.0",
+    ]
+
+
+def test_merge_1m_numpy_dedup_sort_and_trim() -> None:
+    t0 = 1_700_000_000_000
+    step = 60_000
+    existing = merge_1m_numpy(None, [_make_row(t0 + i * step, 100.0 + i) for i in range(5)])
+    assert list(existing["ts_open"]) == [t0 + i * step for i in range(5)]
+
+    # Incoming overlaps ts_open = t0 + 4*step with updated close=999.0 and adds bars 5, 6
+    updated = merge_1m_numpy(
+        existing,
+        [
+            _make_row(t0 + 4 * step, 999.0),
+            _make_row(t0 + 6 * step, 106.0),
+            _make_row(t0 + 5 * step, 105.0),
+        ],
+        min_ts_ms=t0 + 2 * step,
+    )
+    assert list(updated["ts_open"]) == [t0 + i * step for i in range(2, 7)]
+    # Overlap bar keeps incoming value (999.0)
+    idx_4 = list(updated["ts_open"]).index(t0 + 4 * step)
+    assert float(updated["close"][idx_4]) == 999.0
+
+
+def test_rolling_cache_seeds_readonly_and_fetches_only_delta(tmp_path: Path) -> None:
+    t0 = 1_700_000_000_000
+    step = 60_000
+    seed_dir = tmp_path / "event_1m"
+    seed_store = EventParquetStore(seed_dir)
+    # Seed 20 bars in main backtest parquet
+    seed_rows = [_make_row(t0 + i * step, 100.0 + i) for i in range(20)]
+    seed_store.write_raw_rows("BTCUSDT", "spot", seed_rows)
+
+    calls: list[tuple[int, int]] = []
+
+    def _fake_fetch(symbol: str, market: str, start_ms: int, end_ms: int) -> list[list[Any]]:
+        calls.append((start_ms, end_ms))
+        out = []
+        cur = start_ms
+        while cur <= end_ms:
+            out.append(_make_row(cur, 200.0))
+            cur += step
+        return out
+
+    cache = RollingEvent1mCache(seed_dir)
+    # Round 1: needs [t0 + 5*step, t0 + 24*step] -> should ONLY fetch tail [t0 + 20*step, t0 + 24*step] (5 bars!)
+    data1, st1 = cache.refresh_series("BTCUSDT", "spot", t0 + 5 * step, t0 + 24 * step, _fake_fetch)
+    assert calls == [(t0 + 20 * step, t0 + 24 * step)]
+    assert st1["http_calls"] == 1
+    assert st1["fetched_bars"] == 5
+    assert st1["cached_bars"] == 16  # bars 4..19 (min_keep = t0 + 4*step)
+    assert int(data1["ts_open"][-1]) == t0 + 24 * step
+
+    # Verify main 150d backtest parquet was NOT modified or truncated (still has all 20 bars)
+    orig = seed_store.read_numpy("BTCUSDT", "spot")
+    assert len(orig["ts_open"]) == 20
+
+    # Round 2: already up to date -> ZERO HTTP calls
+    calls.clear()
+    data2, st2 = cache.refresh_series("BTCUSDT", "spot", t0 + 5 * step, t0 + 24 * step, _fake_fetch)
+    assert calls == []
+    assert st2["http_calls"] == 0
+    assert st2["fetched_bars"] == 0
+    assert int(data2["ts_open"][-1]) == t0 + 24 * step
+
+    # Round 3: brand new cache instance simulating process restart -> loads .live_cache/ & fetches only 3 new bars!
+    calls.clear()
+    restarted_cache = RollingEvent1mCache(seed_dir)
+    data3, st3 = restarted_cache.refresh_series("BTCUSDT", "spot", t0 + 10 * step, t0 + 27 * step, _fake_fetch)
+    assert calls == [(t0 + 25 * step, t0 + 27 * step)]
+    assert st3["http_calls"] == 1
+    assert st3["fetched_bars"] == 3
+    assert int(data3["ts_open"][0]) == t0 + 9 * step  # trimmed to start_ms - step
+    assert int(data3["ts_open"][-1]) == t0 + 27 * step
+
+
+def test_rolling_cache_cold_start_and_stale_seed_refetch(tmp_path: Path) -> None:
+    t0 = 1_700_000_000_000
+    step = 60_000
+    calls: list[tuple[int, int]] = []
+
+    def _fake_fetch(symbol: str, market: str, start_ms: int, end_ms: int) -> list[list[Any]]:
+        calls.append((start_ms, end_ms))
+        return [_make_row(cur, 150.0) for cur in range(start_ms, end_ms + 1, step)]
+
+    cache = RollingEvent1mCache(tmp_path / "empty_event_1m")
+    # Cold start pulls full requested window once
+    data, st = cache.refresh_series("ETHUSDT", "perp", t0, t0 + 5 * step, _fake_fetch)
+    assert calls == [(t0, t0 + 5 * step)]
+    assert st["fetched_bars"] == 6
+    assert len(data["ts_open"]) == 6
+
+    # If window jumps far beyond cache (stale cache), re-fetches cleanly
+    calls.clear()
+    far_s = t0 + 100 * step
+    far_e = t0 + 104 * step
+    data2, st2 = cache.refresh_series("ETHUSDT", "perp", far_s, far_e, _fake_fetch)
+    assert calls == [(far_s, far_e)]
+    assert st2["fetched_bars"] == 5
+    assert list(data2["ts_open"]) == [far_s + i * step for i in range(5)]

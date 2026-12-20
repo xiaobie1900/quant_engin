@@ -277,7 +277,7 @@
 
 ### 3.4 模拟盘（Shadow / Testnet）与 Gate 实盘（`scripts/run_event_live.py`）
 
-默认加载 `config/settings.example.yaml` 中的冠军 `DUAL_FIX_11_20_c3b` 参数同步运行 `5m + 15m` 双周期（支持单周期 `5m`/`15m`）。Shadow 模拟盘自动执行到期结算、连续权益恢复并写入 `data/event_demo.db`；运行日志独立轮转落盘至 `logs/event_contract/`：
+默认加载 `config/settings.example.yaml` 中的冠军 `DUAL_FIX_11_20_c3b` 参数同步运行 `5m + 15m` 双周期（支持单周期 `5m`/`15m`）。内置 `RollingEvent1mCache` 自动从本地 `data/parquet/event_1m/` 只读预热并在 `.live_cache/` 中持久化 10 天滚动窗口，每 5m 仅增量拉取最新几根 1m K 线（命中 HTTP 418 封禁立即中止当轮剩余拉取）。Shadow 模拟盘自动执行到期结算、连续权益恢复并写入 `data/event_demo.db`；运行日志独立轮转落盘至 `logs/event_contract/`：
 
 ```powershell
 # 1. Shadow 模拟盘（默认冠军 5m+15m 双周期，零资金 + 到期自动结算 + 写入 event_demo.db）

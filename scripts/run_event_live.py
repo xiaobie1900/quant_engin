@@ -27,7 +27,7 @@ if str(ROOT / "src") not in sys.path:
 from quant_engine.adapters.connectivity import format_preflight_failure_text, run_preflight_check
 from quant_engine.adapters.gate_event import GateApiCredentials, GateEventExecutor
 from quant_engine.adapters.notifier import build_notifier
-from quant_engine.adapters.rich_kline_fetcher import RichKlineFetcher
+from quant_engine.adapters.rich_kline_fetcher import BinanceIpBannedError, RichKlineFetcher
 from quant_engine.config import AppConfig
 from quant_engine.dashboard.event_tasks import CHAMPION_5M_FACTORS, CHAMPION_15M_FACTORS
 from quant_engine.domain.enums import EnvMode
@@ -41,6 +41,7 @@ from quant_engine.domain.event_models import (
     ZERO,
 )
 from quant_engine.risk.event_gate import EventRiskAccountState, EventRiskGate
+from quant_engine.storage.event_parquet_store import RollingEvent1mCache, rows_to_1m_numpy
 from quant_engine.storage.event_sqlite_store import (
     EventRunRecord,
     EventSignalAuditRecord,
@@ -53,19 +54,7 @@ from quant_engine.strategy.event_contract.factors import EventFactorExtractor
 
 
 def _to_np(rows: list[Any]) -> dict[str, np.ndarray]:
-    return {
-        "ts_open": np.array([int(r[0]) for r in rows], dtype=np.int64),
-        "ts_close": np.array([int(r[6]) for r in rows], dtype=np.int64),
-        "open": np.array([float(r[1]) for r in rows], dtype=np.float64),
-        "high": np.array([float(r[2]) for r in rows], dtype=np.float64),
-        "low": np.array([float(r[3]) for r in rows], dtype=np.float64),
-        "close": np.array([float(r[4]) for r in rows], dtype=np.float64),
-        "volume": np.array([float(r[5]) for r in rows], dtype=np.float64),
-        "quote_volume": np.array([float(r[7]) for r in rows], dtype=np.float64),
-        "trade_count": np.array([int(r[8]) for r in rows], dtype=np.int64),
-        "taker_buy_base_vol": np.array([float(r[9]) for r in rows], dtype=np.float64),
-        "taker_buy_quote_vol": np.array([float(r[10]) for r in rows], dtype=np.float64),
-    }
+    return rows_to_1m_numpy(rows)
 
 
 def _lookup_spot_price_at(spot_np: dict[str, np.ndarray], target_ts_ms: int, track: EventSettlementTrack) -> float | None:
@@ -295,7 +284,8 @@ def main() -> None:
     )
 
     executor = GateEventExecutor(credentials=creds, proxy_config=app_cfg.proxy)
-    fetcher = RichKlineFetcher(proxy_config=app_cfg.proxy, concurrency=4)
+    fetcher = RichKlineFetcher(proxy_config=app_cfg.proxy, concurrency=2)
+    rolling_cache = RollingEvent1mCache(Path(app_cfg.storage.parquet_dir) / "event_1m")
     extractor = EventFactorExtractor()
     risk_gates = {h: EventRiskGate(c) for h, c in horizon_list}
     notifier = build_notifier(app_cfg.notifier, app_cfg.proxy)
@@ -346,25 +336,58 @@ def main() -> None:
                 flush=True,
             )
 
-            # Fetch 1m spot+perp once for all symbols (covers max lookback needed across active horizons)
+            # Incremental 1m spot+perp update: seeds from local parquet & fetches only missing delta bars.
+            # Reduces 5m round volume from ~150 HTTP calls (10d full pull) down to ~12 tiny calls (~5 bars each).
             max_lookback_min = max(
                 max(h_cfg.train_lookback_windows + 200, 1200) * h_cfg.window_minutes
                 for _, h_cfg in due_horizons
             )
-            # Cap live HTTP pull to 10 days (14,400 1m bars) for fast boundary evaluation when no local cache merge
             lookback_ms = min(max_lookback_min * 60_000, 10 * 86_400_000)
             start_ms = cur_boundary - lookback_ms
             end_ms = cur_boundary - 60_000
 
+            t_fetch = time.perf_counter()
+            total_calls = 0
+            total_fetched = 0
+            total_cached = 0
+            banned_abort = False
             raw_cache: dict[str, tuple[dict[str, np.ndarray], dict[str, np.ndarray]]] = {}
             for sym in all_symbols:
+                if banned_abort:
+                    # Keep any already-cached history for settlement without hitting the banned IP again
+                    s_mem = rolling_cache.get_cached(sym, "spot")
+                    p_mem = rolling_cache.get_cached(sym, "perp")
+                    if s_mem and p_mem and len(s_mem.get("ts_open", ())) >= 500 and len(p_mem.get("ts_open", ())) >= 500:
+                        raw_cache[sym] = (s_mem, p_mem)
+                    continue
                 try:
-                    spot_rows = fetcher.fetch_1m_range(sym, "spot", start_ms, end_ms)
-                    perp_rows = fetcher.fetch_1m_range(sym, "perp", start_ms, end_ms)
-                    if len(spot_rows) >= 500 and len(perp_rows) >= 500:
-                        raw_cache[sym] = (_to_np(spot_rows), _to_np(perp_rows))
+                    spot_np, st_s = rolling_cache.refresh_series(sym, "spot", start_ms, end_ms, fetcher.fetch_1m_range)
+                    perp_np, st_p = rolling_cache.refresh_series(sym, "perp", start_ms, end_ms, fetcher.fetch_1m_range)
+                    total_calls += st_s["http_calls"] + st_p["http_calls"]
+                    total_fetched += st_s["fetched_bars"] + st_p["fetched_bars"]
+                    total_cached += st_s["cached_bars"] + st_p["cached_bars"]
+                    if spot_np and perp_np and len(spot_np["ts_open"]) >= 500 and len(perp_np["ts_open"]) >= 500:
+                        raw_cache[sym] = (spot_np, perp_np)
+                    if st_s["http_calls"] or st_p["http_calls"]:
+                        time.sleep(0.05)
+                except BinanceIpBannedError as exc:
+                    print(f"  [BAN] {sym} 命中币安 HTTP 418 封禁，立即中止本轮剩余 HTTP 拉取: {exc}", flush=True)
+                    banned_abort = True
+                    s_mem = rolling_cache.get_cached(sym, "spot")
+                    p_mem = rolling_cache.get_cached(sym, "perp")
+                    if s_mem and p_mem and len(s_mem.get("ts_open", ())) >= 500 and len(p_mem.get("ts_open", ())) >= 500:
+                        raw_cache[sym] = (s_mem, p_mem)
                 except Exception as exc:
                     print(f"  [ERR] Fetch 1m {sym}: {exc}", flush=True)
+                    s_mem = rolling_cache.get_cached(sym, "spot")
+                    p_mem = rolling_cache.get_cached(sym, "perp")
+                    if s_mem and p_mem and len(s_mem.get("ts_open", ())) >= 500 and len(p_mem.get("ts_open", ())) >= 500:
+                        raw_cache[sym] = (s_mem, p_mem)
+            print(
+                f"  [CACHE] 1m 增量更新完成: 范围调用 {total_calls} 次 (新增 {total_fetched} 根) | "
+                f"命中缓存 {total_cached:,} 根 | 耗时 {time.perf_counter() - t_fetch:.2f}s",
+                flush=True,
+            )
 
             # Phase 1: Settle all due Shadow Dry-Run positions BEFORE opening new trades (zero leakage)
             if dry_run and open_shadow_positions:

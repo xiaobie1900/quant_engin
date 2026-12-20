@@ -10,6 +10,10 @@ from quant_engine.adapters.network import HttpClientFactory
 from quant_engine.config import ProxyConfig
 
 
+class BinanceIpBannedError(RuntimeError):
+    """Raised immediately on HTTP 418 IP ban so callers stop issuing further requests."""
+
+
 class RichKlineFetcher:
     """Fetches public 1m klines (with taker buy volume & trade count) from Binance Spot & Perp."""
 
@@ -53,7 +57,7 @@ class RichKlineFetcher:
                     last_status = resp.status_code
                     if resp.status_code == 418:
                         reason, suggestion = diagnose_http_status(418, resp.text, str(resp.request.url))
-                        raise RuntimeError(f"{reason} | 建议: {suggestion}")
+                        raise BinanceIpBannedError(f"{reason} | 建议: {suggestion}")
                     if resp.status_code in self.RETRYABLE:
                         retry_after = float(resp.headers.get("Retry-After", "0") or 0)
                         wait_s = max(retry_after, min(1.0 * (1.8 ** (attempt - 1)), 20.0))
