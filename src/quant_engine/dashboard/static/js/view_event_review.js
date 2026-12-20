@@ -4,7 +4,7 @@
  * - DEMO / MAINNET: continuous monotonic timeline (`event_demo.db` / `event_mainnet.db`), NO session split
  */
 
-import { apiGet, escHtml, fmtTs, showToast } from "./jobs.js";
+import { apiGet, escHtml, fmtTs, fmtTsUtc, showToast } from "./jobs.js";
 
 let currentEnv = "BACKTEST";
 let currentRunId = "";
@@ -149,7 +149,7 @@ function renderAuditTable() {
       <table>
         <thead>
           <tr>
-            <th>窗口开始 (UTC)</th><th>币种</th><th>周期</th><th>方向</th>
+            <th>窗口开始 (北京时间)</th><th>币种</th><th>周期</th><th>方向</th>
             <th>预测胜率</th><th>买入价</th><th>结算价</th><th>投入 (U)</th>
             <th>手续费</th><th>净盈亏</th><th>ROI</th><th>结算原因</th><th>权益</th>
           </tr>
@@ -161,7 +161,7 @@ function renderAuditTable() {
                   .map((t, idx) => {
                     const pnl = Number(t.net_pnl_usdt);
                     return `<tr class="ec-trade-row" data-idx="${idx}" style="cursor:pointer;">
-                      <td class="mono">${fmtTs(t.window_start_ts)}</td>
+                      <td class="mono" title="${escHtml(fmtTsUtc(t.window_start_ts))}">${fmtTs(t.window_start_ts)}</td>
                       <td class="mono" style="font-weight:600;">${escHtml(t.symbol)}</td>
                       <td><span class="badge BACKTEST">${escHtml(t.horizon_tag)}</span></td>
                       <td><span class="badge ${t.outcome === "UP" ? "APPROVED" : "FAIL"}">${escHtml(t.outcome)}</span></td>
@@ -196,7 +196,7 @@ function renderAuditTable() {
     host.innerHTML = `
       <table>
         <thead>
-          <tr><th>时间 (UTC)</th><th>币种</th><th>周期</th><th>方向</th><th>模型胜率</th><th>盘口隐含</th><th>净EV</th><th>决策</th><th>原因 / 摘要</th></tr>
+          <tr><th>时间 (北京时间)</th><th>币种</th><th>周期</th><th>方向</th><th>模型胜率</th><th>盘口隐含</th><th>净EV</th><th>决策</th><th>原因 / 摘要</th></tr>
         </thead>
         <tbody>
           ${
@@ -204,7 +204,7 @@ function renderAuditTable() {
               ? rows
                   .map(
                     (s) => `<tr>
-                      <td class="mono">${fmtTs(s.ts_event)}</td>
+                      <td class="mono" title="${escHtml(fmtTsUtc(s.ts_event))}">${fmtTs(s.ts_event)}</td>
                       <td class="mono" style="font-weight:600;">${escHtml(s.symbol)}</td>
                       <td><span class="badge BACKTEST">${escHtml(s.horizon_tag)}</span></td>
                       <td><span class="badge ${s.outcome === "UP" ? "APPROVED" : "FAIL"}">${escHtml(s.outcome)}</span></td>

@@ -4,6 +4,7 @@
  */
 
 import { apiGet, apiPost, escHtml, fmtClock, fmtTs, setActiveCli, showToast, trackJob } from "./jobs.js";
+import { clearPreflightBanner, renderNetworkReport, renderPreflightFailureBanner, runNetworkCheck } from "./network_check.js";
 
 let jumpToReviewFn = null;
 let ecLiveES = null;
@@ -55,7 +56,7 @@ function renderEventParquetCard(list) {
     </div>
     <div class="table-wrap" style="border:1px solid var(--border-subtle);border-radius:6px;">
       <table>
-        <thead><tr><th>币种</th><th>1m 现货</th><th>1m 永续</th><th>最新 UTC</th><th>滞后</th></tr></thead>
+        <thead><tr><th>币种</th><th>1m 现货</th><th>1m 永续</th><th>最新时间 (北京时间)</th><th>滞后</th></tr></thead>
         <tbody>${rows || '<tr><td colspan="5" class="muted">暂无 1m 缓存</td></tr>'}</tbody>
       </table>
     </div>
@@ -77,10 +78,15 @@ function renderConnSteps(steps = null) {
   const host = document.getElementById("ec-ops-conn-steps");
   if (!host) return;
   const list = steps || [
-    { step: 1, name: "Gate API v4 凭证与目标环境检查", status: "PENDING", detail: "等待检测", duration_ms: null },
-    { step: 2, name: "1m 现货+永续双源微观结构拉取", status: "PENDING", detail: "等待检测", duration_ms: null },
-    { step: 3, name: "Gate API v4 公共行情连通性", status: "PENDING", detail: "等待检测", duration_ms: null },
-    { step: 4, name: "Gate API v4 HMAC-SHA512 私有鉴权", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 1, name: "代理模式与出口 IP", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 2, name: "币安现货主网 REST (1m 现货源)", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 3, name: "币安永续主网 REST (PA回补 & EC 1m永续源)", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 4, name: "币安永续主网 WebSocket 行情流", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 5, name: "币安模拟合约 REST 与时钟同步", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 6, name: "币安合约私有鉴权", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 7, name: "Gate API v4 测试网 REST", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 8, name: "Gate API v4 主网 REST", status: "PENDING", detail: "等待检测", duration_ms: null },
+    { step: 9, name: "Gate API v4 HMAC-SHA512 私有鉴权", status: "PENDING", detail: "等待检测", duration_ms: null },
   ];
   host.innerHTML = list
     .map(
@@ -209,11 +215,11 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
         <div class="card-body" id="ec-ops-pq-body"></div>
       </div>
 
-      <!-- Card 2: Gate & 1m Connectivity -->
+      <!-- Card 2: Full PA + EC Network & Market Data Connectivity -->
       <div class="card">
         <div class="card-header">
-          <div class="card-title">🩺 Gate API v4 & 1m 双源连通性检测</div>
-          <button class="btn btn-sm btn-primary" id="ec-ops-run-conn">▶ 运行 4 步检测</button>
+          <div class="card-title">🌐 全链路网络与行情连通性检测（PA + EC）</div>
+          <button class="btn btn-sm btn-primary" id="ec-ops-run-conn">▶ 运行全链路检测</button>
         </div>
         <div class="card-body" id="ec-ops-conn-steps"></div>
       </div>
@@ -248,6 +254,7 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
               <button class="btn btn-danger" id="ec-ops-live-stop" disabled style="flex:1;">■ 停止引擎</button>
             </div>
           </div>
+          <div id="ec-ops-live-preflight-alert" style="display:none;"></div>
           <div class="muted mono" style="font-size:11px;margin-bottom:6px;" id="ec-ops-live-meta">事件合约实时引擎未启动</div>
           <div class="live-log-box" id="ec-ops-live-log-box"></div>
         </div>
@@ -272,22 +279,28 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
 
   const connBtn = document.getElementById("ec-ops-run-conn");
   connBtn?.addEventListener("click", async () => {
+    const stepsHost = document.getElementById("ec-ops-conn-steps");
     connBtn.disabled = true;
     connBtn.textContent = "⏳ 检测中...";
-    renderConnSteps();
+    if (stepsHost) {
+      stepsHost.innerHTML = `<div class="empty-state" style="padding:28px;">⏳ 正在并行检测 9 项链路（出口 IP / 币安现货+永续+WS+模拟合约 / Gate 测试网+主网+鉴权）...</div>`;
+    }
     try {
-      const snap = await apiPost("/api/event/jobs/connectivity", {});
-      trackJob(snap, {
-        onDone: (finalSnap) => {
-          connBtn.disabled = false;
-          connBtn.textContent = "▶ 运行 4 步检测";
-          if (finalSnap.result?.steps) renderConnSteps(finalSnap.result.steps);
-        },
-      });
+      const report = await runNetworkCheck();
+      renderNetworkReport(stepsHost, report);
+      setActiveCli(".\\.venv\\Scripts\\python.exe scripts/check_network.py");
+      showToast(
+        report.overall_status === "OK"
+          ? "全链路网络检测全部通过"
+          : `检测完成：状态 ${report.overall_status}，请查看原因与建议`,
+        report.overall_status === "OK" ? "success" : "info"
+      );
     } catch (err) {
+      renderConnSteps();
+      showToast(`检测失败: ${err.message}`, "error");
+    } finally {
       connBtn.disabled = false;
-      connBtn.textContent = "▶ 运行 4 步检测";
-      showToast(`检测提交失败: ${err.message}`, "error");
+      connBtn.textContent = "▶ 运行全链路检测";
     }
   });
 
@@ -319,7 +332,9 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
     const mode = document.getElementById("ec-ops-live-mode")?.value || "shadow";
     const hm = document.getElementById("ec-ops-live-win")?.value || "dual_5m_15m";
     const eq = Number(document.getElementById("ec-ops-live-equity")?.value) || 1000;
+    const alertEl = document.getElementById("ec-ops-live-preflight-alert");
     try {
+      clearPreflightBanner(alertEl);
       const box = document.getElementById("ec-ops-live-log-box");
       if (box) box.innerHTML = "";
       const st = await apiPost("/api/event/live/start", { mode, live: mode !== "shadow", horizon_mode: hm, equity: eq });
@@ -328,7 +343,8 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
       connectEcLiveStream();
       showToast("事件合约实时引擎已启动", "success");
     } catch (err) {
-      showToast(`启动失败: ${err.message}`, "error");
+      renderPreflightFailureBanner(alertEl, err);
+      showToast(`启动已阻止: ${err.status === 503 ? "网络与行情体检未通过" : err.message}`, "error");
     }
   });
 

@@ -4,6 +4,7 @@
 
 import { apiGet, initJobsDrawer, showToast } from "./jobs.js";
 import { initTheme } from "./theme.js";
+import { initNetworkCheckModal } from "./network_check.js";
 import { initBacktestView, onBacktestViewActivated } from "./view_backtest.js";
 import { initChartView, openRunInChart, refreshChartView } from "./view_chart.js";
 import { initEventBacktestView, onEventBacktestActivated } from "./view_event_backtest.js";
@@ -82,6 +83,7 @@ async function jumpToEventReview(runId, envMode = "BACKTEST") {
 async function bootstrap() {
   initTheme();
   initJobsDrawer();
+  initNetworkCheckModal();
 
   // Sidebar collapse toggle
   const sidebar = document.getElementById("app-sidebar");

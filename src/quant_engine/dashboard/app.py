@@ -5,12 +5,17 @@ import json
 from decimal import Decimal
 import os
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from quant_engine.adapters.connectivity import (
+    format_preflight_failure_text,
+    run_network_diagnostics,
+    run_preflight_check,
+)
 from quant_engine.config import RISK_LEVEL_META, RISK_LEVEL_ORDER, AppConfig
 from quant_engine.strategy.pa_v2_1.config import PA_V21_PROFILE_META, PA_V21_PROFILE_ORDER
 from quant_engine.dashboard.event_tasks import (
@@ -156,6 +161,8 @@ def create_app(
     live_controller: LiveDaemonController | None = None,
     event_db_paths: dict[EnvMode, Path | str] | None = None,
     event_live_controller: EventLiveDaemonController | None = None,
+    network_checker: Callable[..., Any] | None = None,
+    preflight_checker: Callable[..., Any] | None = None,
 ) -> FastAPI:
     """Create the FastAPI Quant Engine Studio app with backward-compatible read APIs."""
     cfg = app_config or AppConfig()
@@ -723,12 +730,36 @@ def create_app(
                 }
         raise HTTPException(status_code=404, detail=f"ParamVersion not found: {version_id}")
 
+    @app.post("/api/network/check")
+    def run_full_network_check() -> dict[str, Any]:
+        """Run unified PA + EC network, proxy, exit IP, WS, and auth diagnostics."""
+        checker = network_checker or run_network_diagnostics
+        report = checker(cfg)
+        return report.to_dict() if hasattr(report, "to_dict") else report
+
     @app.get("/api/live/status")
     def get_live_status() -> dict[str, Any]:
         return daemon.status()
 
     @app.post("/api/live/start")
-    def start_live_daemon(req: LiveDaemonStartRequest) -> dict[str, Any]:
+    def start_live_daemon(req: LiveDaemonStartRequest) -> Any:
+        if not req.skip_preflight:
+            target = "pa_dry_run" if req.dry_run else ("pa_demo" if cfg.binance.use_demo else "pa_mainnet")
+            checker = preflight_checker or run_preflight_check
+            ok, report, blockers = checker(cfg, target)
+            if not ok:
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "detail": {
+                            "code": "PREFLIGHT_FAILED",
+                            "target": target,
+                            "message": format_preflight_failure_text(target, report, blockers),
+                            "preflight": report.to_dict(),
+                            "blockers": [b.to_dict() for b in blockers],
+                        }
+                    },
+                )
         try:
             return daemon.start(req)
         except RuntimeError as exc:
@@ -1157,7 +1188,25 @@ def create_app(
         return event_daemon.status()
 
     @app.post("/api/event/live/start")
-    def start_event_live_daemon(req: EventLiveDaemonStartRequest) -> dict[str, Any]:
+    def start_event_live_daemon(req: EventLiveDaemonStartRequest) -> Any:
+        if not req.skip_preflight:
+            mode = req.mode or "shadow"
+            target = "ec_shadow" if mode == "shadow" else ("ec_testnet" if mode == "testnet" else "ec_mainnet")
+            checker = preflight_checker or run_preflight_check
+            ok, report, blockers = checker(cfg, target)
+            if not ok:
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "detail": {
+                            "code": "PREFLIGHT_FAILED",
+                            "target": target,
+                            "message": format_preflight_failure_text(target, report, blockers),
+                            "preflight": report.to_dict(),
+                            "blockers": [b.to_dict() for b in blockers],
+                        }
+                    },
+                )
         try:
             return event_daemon.start(req)
         except RuntimeError as exc:

@@ -52,6 +52,7 @@ class BacktestJobRequest(BaseModel):
     initial_equity: float = Field(default=10000.0, gt=0, le=10_000_000.0)
     risk_level: RiskLevelLiteral | None = None
     strategy_level: RiskLevelLiteral | None = None
+    skip_preflight: bool = False
 
     @field_validator("symbols")
     @classmethod
@@ -177,6 +178,7 @@ class LiveDaemonStartRequest(BaseModel):
     ctx_tf: CtxTimeframeLiteral | None = "1h"
     risk_level: RiskLevelLiteral | None = None
     strategy_level: RiskLevelLiteral | None = None
+    skip_preflight: bool = False
 
     @model_validator(mode="after")
     def _normalize_single_tf(self) -> "LiveDaemonStartRequest":
@@ -267,6 +269,7 @@ class EventLiveDaemonStartRequest(BaseModel):
     window_minutes: Literal[5, 15] | None = None
     equity: float = Field(default=1000.0, gt=0, le=10_000_000.0)
     params_json: str | None = None
+    skip_preflight: bool = False
 
     @model_validator(mode="after")
     def _normalize_mode(self) -> "EventLiveDaemonStartRequest":

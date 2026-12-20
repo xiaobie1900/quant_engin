@@ -5,6 +5,7 @@ from typing import Any
 
 import httpx
 
+from quant_engine.adapters.connectivity import diagnose_http_status
 from quant_engine.adapters.network import HttpClientFactory
 from quant_engine.config import ProxyConfig
 
@@ -14,7 +15,8 @@ class RichKlineFetcher:
 
     SPOT_BASE_URL = "https://api.binance.com"
     PERP_BASE_URL = "https://fapi.binance.com"
-    RETRYABLE = {418, 429, 500, 502, 503, 504}
+    # Never retry HTTP 418 (IP ban) — retrying hammers the banned IP and extends the ban duration.
+    RETRYABLE = {429, 500, 502, 503, 504}
 
     def __init__(
         self,
@@ -49,6 +51,9 @@ class RichKlineFetcher:
                 try:
                     resp = await client.get(endpoint, params=params)
                     last_status = resp.status_code
+                    if resp.status_code == 418:
+                        reason, suggestion = diagnose_http_status(418, resp.text, str(resp.request.url))
+                        raise RuntimeError(f"{reason} | 建议: {suggestion}")
                     if resp.status_code in self.RETRYABLE:
                         retry_after = float(resp.headers.get("Retry-After", "0") or 0)
                         wait_s = max(retry_after, min(1.0 * (1.8 ** (attempt - 1)), 20.0))

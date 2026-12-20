@@ -10,10 +10,18 @@ export function escHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
-export function fmtTs(ms) {
+export function fmtTsUtc(ms) {
   if (!ms) return "-";
   const d = new Date(ms);
   return d.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+}
+
+// Display Beijing time (UTC+8 / CST) consistently across dashboard tables & tooltips,
+// while SQLite & API payloads keep canonical UTC epoch milliseconds for K-line alignment.
+export function fmtTs(ms) {
+  if (!ms) return "-";
+  const cst = new Date(ms + 8 * 3600_000);
+  return cst.toISOString().replace("T", " ").slice(0, 16) + " CST";
 }
 
 export function fmtClock(ms) {
@@ -77,15 +85,21 @@ export async function apiPost(url, body = {}) {
   });
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
+    let data = null;
     try {
-      const data = await res.json();
+      data = await res.json();
       if (Array.isArray(data.detail)) {
         detail = data.detail.map((e) => e.msg || JSON.stringify(e)).join("; ");
+      } else if (data.detail && typeof data.detail === "object") {
+        detail = data.detail.message || JSON.stringify(data.detail);
       } else {
         detail = data.detail || detail;
       }
     } catch (_) {}
-    throw new Error(detail);
+    const err = new Error(detail);
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return res.json();
 }

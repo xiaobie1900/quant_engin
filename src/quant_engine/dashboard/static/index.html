@@ -41,6 +41,11 @@
           <span>EC事件盘: 离线</span>
         </button>
 
+        <button class="status-pill" id="topbar-net-pill" title="检测永续合约 (PA) 与事件合约 (EC) 全链路网络、代理、IP 封禁及鉴权状态">
+          <span class="pulse-dot"></span>
+          <span>网络体检</span>
+        </button>
+
         <button class="btn btn-sm" id="topbar-copy-cli" title="复制当前视图等效 CLI 命令">
           ⌘ 复制 CLI
         </button>
@@ -244,6 +249,22 @@
         <div class="drawer-log-pane" id="drawer-log-pane"></div>
       </div>
     </footer>
+  </div>
+
+  <!-- Network Diagnostics Modal (Shared PA + EC) -->
+  <div class="modal-backdrop" id="network-check-modal">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div class="card-title">🌐 全链路网络与行情连通性体检（永续 PA + 事件 EC）</div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="btn btn-sm btn-primary" id="net-modal-rerun">↻ 重新检测</button>
+          <button class="btn btn-sm" id="net-modal-close">✕ 关闭</button>
+        </div>
+      </div>
+      <div class="modal-body" id="net-modal-body">
+        <div class="empty-state" style="padding:32px;">点击右上角“重新检测”开始体检</div>
+      </div>
+    </div>
   </div>
 
   <div class="toast-container" id="toast-container"></div>

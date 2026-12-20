@@ -10,7 +10,7 @@ Supports:
 """
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
+from quant_engine.adapters.connectivity import format_preflight_failure_text, run_preflight_check
 from quant_engine.adapters.gate_event import GateApiCredentials, GateEventExecutor
 from quant_engine.adapters.notifier import build_notifier
 from quant_engine.adapters.rich_kline_fetcher import RichKlineFetcher
@@ -227,6 +228,12 @@ def main() -> None:
     parser.add_argument("--testnet", action="store_true", default=False, help="Force Gate Testnet (api-testnet.gateapi.io)")
     parser.add_argument("--mainnet", action="store_true", default=False, help="Force Gate Mainnet (api.gateio.ws)")
     parser.add_argument("--once", action="store_true", default=False, help="Evaluate the latest completed boundary once and exit")
+    parser.add_argument(
+        "--skip-preflight",
+        action="store_true",
+        default=False,
+        help="Skip startup network & market-data connectivity preflight check",
+    )
     args = parser.parse_args()
 
     app_cfg = AppConfig.from_yaml(args.config) if args.config else AppConfig()
@@ -243,6 +250,20 @@ def main() -> None:
     dry_run = (not args.live) or not (creds.api_key and creds.api_secret)
     env_mode = EnvMode.DEMO if (dry_run or creds.use_testnet) else EnvMode.MAINNET
     mode_label = "DRY_RUN_SHADOW" if dry_run else ("GATE_TESTNET_V4" if creds.use_testnet else "GATE_MAINNET_V4")
+    if not args.skip_preflight:
+        preflight_target = (
+            "ec_shadow" if dry_run else ("ec_testnet" if creds.use_testnet else "ec_mainnet")
+        )
+        ok, report, blockers = run_preflight_check(app_cfg, preflight_target)  # type: ignore[arg-type]
+        if not ok:
+            print(format_preflight_failure_text(preflight_target, report, blockers), flush=True)
+            sys.exit(2)
+        print(
+            f"[PREFLIGHT] 网络与行情体检通过 ({preflight_target}"
+            + (f" | 出口IP={report.exit_ip}" if report.exit_ip else "")
+            + ")",
+            flush=True,
+        )
     session_id = f"ec_{env_mode.value.lower()}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
     log_handle = install_process_file_logger(
         "event_contract",
@@ -312,7 +333,9 @@ def main() -> None:
                 continue
 
             last_processed_boundary = cur_boundary
-            ts_label = datetime.fromtimestamp(cur_boundary / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            cst_tz = timezone(timedelta(hours=8))
+            dt_utc = datetime.fromtimestamp(cur_boundary / 1000.0, tz=timezone.utc)
+            ts_label = f"{dt_utc.astimezone(cst_tz).strftime('%Y-%m-%d %H:%M CST')} ({dt_utc.strftime('%H:%M UTC')})"
             due_horizons = [
                 (h_tag, h_cfg)
                 for h_tag, h_cfg in horizon_list

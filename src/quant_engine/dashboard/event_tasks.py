@@ -716,119 +716,43 @@ def submit_event_connectivity_job(
     task_manager: Any,
     app_config: AppConfig,
 ) -> JobSnapshot:
-    cli = ".\\.venv\\Scripts\\python.exe scripts/run_event_live.py --once"
-    title = "Gate API v4 (Testnet/Mainnet) & 1m 富数据 4 步连通性检测"
+    cli = ".\\.venv\\Scripts\\python.exe scripts/check_network.py"
+    title = "全链路网络与行情连通性检测（永续 PA + 事件 EC）"
 
     def _worker(job: Any) -> dict[str, Any]:
+        from quant_engine.adapters.connectivity import run_network_diagnostics
+
         log = lambda msg, level="INFO": task_manager._append_log(job, msg, level=level)
         set_progress = lambda pct: task_manager._set_progress(job, pct)
+        log("开始执行全链路网络体检（出口 IP / 币安现货+永续+WS+模拟合约 / Gate 测试网+主网+鉴权）...", "INFO")
+        set_progress(20)
+        report = run_network_diagnostics(app_config)
         steps: list[dict[str, Any]] = []
-
-        # Step 1: Check GateConfig credentials & target environment
-        t0 = _now_ms()
-        creds = GateApiCredentials.from_gate_config(app_config.gate)
-        has_creds = bool(creds.api_key and creds.api_secret)
-        env_label = "TESTNET 模拟盘" if creds.use_testnet else "MAINNET 实盘"
-        steps.append(
-            {
-                "step": 1,
-                "name": f"Gate API v4 凭证与目标环境 ({env_label})",
-                "status": "OK" if has_creds else "WARN",
-                "detail": (
-                    f"{creds.effective_base_url} | Key ****{creds.api_key[-4:]}"
-                    if has_creds
-                    else f"{creds.effective_base_url} | 未配置 Key（仅可运行 Shadow Dry-Run）"
-                ),
-                "duration_ms": _now_ms() - t0,
-            }
-        )
-        log(f"[Step 1] Gate 目标={env_label} ({creds.effective_base_url}) | Key={'已配置' if has_creds else '未配置'}", "INFO")
-        set_progress(25)
-
-        # Step 2: Test Binance 1m Spot+Perp rich kline reachability
-        t1 = _now_ms()
-        try:
-            fetcher = RichKlineFetcher(proxy_config=app_config.proxy, concurrency=2)
-            now_ms = _now_ms()
-            spot_rows = fetcher.fetch_1m_range("BTCUSDT", "spot", now_ms - 10 * 60_000, now_ms)
-            perp_rows = fetcher.fetch_1m_range("BTCUSDT", "perp", now_ms - 10 * 60_000, now_ms)
-            ok_1m = len(spot_rows) > 0 and len(perp_rows) > 0
+        for idx, it in enumerate(report.items, start=1):
+            detail = it.detail
+            if it.error_reason:
+                detail = f"{it.error_reason}"
             steps.append(
                 {
-                    "step": 2,
-                    "name": "1m 现货+永续双源微观结构拉取",
-                    "status": "OK" if ok_1m else "FAIL",
-                    "detail": f"BTCUSDT 近10m 现货 {len(spot_rows)} 根 / 永续 {len(perp_rows)} 根",
-                    "duration_ms": _now_ms() - t1,
+                    "step": idx,
+                    "key": it.key,
+                    "scope": it.scope,
+                    "name": it.name,
+                    "url": it.url,
+                    "status": it.status,
+                    "http_status": it.http_status,
+                    "detail": detail,
+                    "error_reason": it.error_reason,
+                    "suggestion": it.suggestion,
+                    "duration_ms": it.duration_ms,
                 }
             )
-            log(f"[Step 2] 1m 双源拉取检测完成: spot={len(spot_rows)}, perp={len(perp_rows)}", "INFO")
-        except Exception as exc:
-            steps.append(
-                {
-                    "step": 2,
-                    "name": "1m 现货+永续双源微观结构拉取",
-                    "status": "FAIL",
-                    "detail": str(exc),
-                    "duration_ms": _now_ms() - t1,
-                }
-            )
-        set_progress(50)
-
-        # Step 3: Gate v4 public ticker connectivity
-        t2 = _now_ms()
-        executor = GateEventExecutor(credentials=creds, proxy_config=app_config.proxy)
-        try:
-            ticker = executor.fetch_gate_spot_ticker("ETH_USDT")
-            last_px = ticker.get("last") or ticker.get("highest_bid") or "-"
-            steps.append(
-                {
-                    "step": 3,
-                    "name": "Gate API v4 公共行情连通性",
-                    "status": "OK" if ticker else "FAIL",
-                    "detail": f"{creds.effective_base_url} | ETH_USDT 最新价: {last_px}",
-                    "duration_ms": _now_ms() - t2,
-                }
-            )
-            log(f"[Step 3] Gate 公共行情连通: ETH_USDT={last_px}", "INFO")
-        except Exception as exc:
-            steps.append(
-                {
-                    "step": 3,
-                    "name": "Gate API v4 公共行情连通性",
-                    "status": "FAIL",
-                    "detail": str(exc),
-                    "duration_ms": _now_ms() - t2,
-                }
-            )
-        set_progress(75)
-
-        # Step 4: Gate API v4 HMAC-SHA512 private auth verification
-        t3 = _now_ms()
-        if has_creds:
-            auth_res = executor.verify_private_auth()
-            steps.append(
-                {
-                    "step": 4,
-                    "name": "Gate API v4 HMAC-SHA512 私有鉴权",
-                    "status": "OK" if auth_res["ok"] else "FAIL",
-                    "detail": auth_res["detail"],
-                    "duration_ms": _now_ms() - t3,
-                }
-            )
-            log(f"[Step 4] Gate 私有鉴权: {auth_res['detail']}", "INFO" if auth_res["ok"] else "WARN")
-        else:
-            steps.append(
-                {
-                    "step": 4,
-                    "name": "Gate API v4 HMAC-SHA512 私有鉴权",
-                    "status": "WARN",
-                    "detail": "跳过（未配置 Gate API Key，可先使用 Shadow Dry-Run）",
-                    "duration_ms": _now_ms() - t3,
-                }
-            )
+            lvl = "ERROR" if it.status == "FAIL" else ("WARN" if it.status == "WARN" else "INFO")
+            log(f"[{it.status}] {it.name} | {detail}", lvl)
+            if it.suggestion:
+                log(f"       建议: {it.suggestion}", "WARN")
         set_progress(100)
-        return {"steps": steps}
+        return {"steps": steps, "report": report.to_dict()}
 
     return task_manager._spawn_job("event_connectivity", title, {}, cli, _worker)
 

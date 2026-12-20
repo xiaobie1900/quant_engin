@@ -5,6 +5,7 @@ import asyncio
 import sys
 
 from quant_engine.adapters.binance_demo import BinanceDemoExecutor
+from quant_engine.adapters.connectivity import format_preflight_failure_text, run_preflight_check
 from quant_engine.adapters.notifier import build_notifier
 from quant_engine.config import AppConfig
 from quant_engine.domain.enums import EnvMode, Timeframe
@@ -37,6 +38,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="PA_V2.1 underlying parameter preset (conservative | moderate | aggressive; omit to use active_snapshots)",
     )
+    parser.add_argument(
+        "--skip-preflight",
+        action="store_true",
+        default=False,
+        help="Skip startup network & market-data connectivity preflight check",
+    )
     return parser.parse_args()
 
 
@@ -47,6 +54,20 @@ async def _run() -> None:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     args = parse_args()
     cfg = AppConfig.from_yaml(args.config)
+    if not args.skip_preflight:
+        preflight_target = (
+            "pa_dry_run" if args.dry_run else ("pa_demo" if cfg.binance.use_demo else "pa_mainnet")
+        )
+        ok, report, blockers = run_preflight_check(cfg, preflight_target)  # type: ignore[arg-type]
+        if not ok:
+            print(format_preflight_failure_text(preflight_target, report, blockers), flush=True)
+            sys.exit(2)
+        print(
+            f"[PREFLIGHT] 网络与行情体检通过 ({preflight_target}"
+            + (f" | 出口IP={report.exit_ip}" if report.exit_ip else "")
+            + ")",
+            flush=True,
+        )
     strategy_id = args.strategy or cfg.strategy.default_strategy_id
     env_mode = EnvMode.DEMO if cfg.binance.use_demo else EnvMode.MAINNET
     log_handle = install_process_file_logger(

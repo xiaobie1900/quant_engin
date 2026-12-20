@@ -192,6 +192,7 @@
 | `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；`pa_v2.1` 无需传参） |
 | `--risk-level` | `str` | 空（使用 YAML 策略级冠军风控） | 账户风控档位（`conservative` / `moderate` / `aggressive`） |
 | `--strategy-level` | `str` | 空（使用分币种固化冠军快照） | `pa_v2.1` 底层参数档位（`conservative` / `moderate` / `aggressive`） |
+| `--skip-preflight` | `flag` | `false` | 跳过启动前网络与行情连通性体检（默认强制预检，失败自动阻止启动） |
 
 ---
 
@@ -300,6 +301,7 @@
 | `--mainnet` | `flag` | `false` | 配合 `--live` 强制路由至 Gate 主网（`api.gateio.ws`，写入 `event_mainnet.db`） |
 | `--params-json` | `str` | 空 | 可选外部 `EventStrategyConfig` JSON 快照路径（覆盖 YAML 冠军参数） |
 | `--once` | `flag` | `false` | 仅评估当前最新完成的一个整点窗口并退出 |
+| `--skip-preflight` | `flag` | `false` | 跳过启动前网络与行情连通性体检（默认强制预检，失败自动阻止启动） |
 
 ---
 
@@ -316,7 +318,18 @@
   - **📊 事件复盘**：回测按 `run_id` 隔离（`event_backtest.db`）/ Shadow 与 Gate 实盘连续实录（`event_demo.db` / `event_mainnet.db`），展示资金曲线、5m/15m × 6 币种拆解、Brier/ECE 校准度与单窗 1m 现货 K 线定位。
   - **🧪 双周期回测**：支持 `5m+15m` 双周期与单周期因果回测、一键加载冠军预设 `DUAL_FIX_11_20_c3b`、Maker/Taker/滑点压测与 4 项验收红线体检。
   - **🧬 WFO 演进**：双周期联合验收 / 单周期 Purged WFO、DEV vs Sealed Holdout 对比与 `event_param_versions` 审批台。
-  - **⚡ Gate 运维与实盘**：1m 现货+永续双源缓存管理与同步、Gate API v4 & 1m 连通性 4 步检测、独立 `ec_v1` 守护进程启停（默认 Shadow 双周期冠军自动结算）与共享风控护栏检视。
+  - **⚡ Gate 运维与实盘**：1m 现货+永续双源缓存管理与同步、PA+EC 全链路 9 项网络与行情连通性检测（含出口 IP、HTTP 418 封禁解码、时钟偏差与修复建议）、独立 `ec_v1` 守护进程启停（启动前强制预检）与共享风控护栏检视。
+- **全局顶栏 `🌐 网络体检`**：任意页面一键弹窗运行 PA + EC 全链路连通性体检并查看就绪矩阵；永续/事件实时引擎启动前均强制执行预检，失败即阻止启动并提示原因与修复建议。
+
+独立 CLI 体检命令（`scripts/check_network.py`）：
+
+```powershell
+# 运行 PA + EC 全链路体检
+.\.venv\Scripts\python.exe scripts/check_network.py
+
+# 针对指定运行模式执行预检（JSON 输出，失败返回退出码 2）
+.\.venv\Scripts\python.exe scripts/check_network.py --target ec_shadow --json
+```
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/run_dashboard.py

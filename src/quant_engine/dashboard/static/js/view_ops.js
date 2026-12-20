@@ -7,6 +7,7 @@
  */
 
 import { apiGet, apiPost, escHtml, fmtClock, fmtTs, setActiveCli, showToast, trackJob } from "./jobs.js";
+import { clearPreflightBanner, openNetworkCheckModal, renderPreflightFailureBanner } from "./network_check.js";
 
 let jumpToChartFn = null;
 let liveEventSource = null;
@@ -68,7 +69,7 @@ function renderParquetCard(parquetList) {
     </div>
     <div class="table-wrap" style="border:1px solid var(--border-subtle);border-radius:6px;">
       <table>
-        <thead><tr><th>交易对</th><th>5m K 线数</th><th>起始 UTC</th><th>最新 UTC</th><th>滞后</th><th>操作</th></tr></thead>
+        <thead><tr><th>交易对</th><th>5m K 线数</th><th>起始时间 (北京时间)</th><th>最新时间 (北京时间)</th><th>滞后</th><th>操作</th></tr></thead>
         <tbody>${rows || '<tr><td colspan="6" class="muted">无配置标的</td></tr>'}</tbody>
       </table>
     </div>
@@ -360,11 +361,13 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
               <option value="aggressive">底层参数: 激进 (高频)</option>
             </select>
           </div>
-          <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
             <button class="btn btn-success" id="ops-live-start">▶ 启动实时引擎</button>
             <button class="btn btn-danger" id="ops-live-stop" disabled>■ 停止引擎</button>
+            <button class="btn btn-sm" id="ops-live-net-check" type="button">🌐 网络体检</button>
             <span class="muted mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;" id="ops-live-meta">实时引擎未启动</span>
           </div>
+          <div id="ops-live-preflight-alert" style="display:none;"></div>
           <div class="live-log-box" id="ops-live-log-box"></div>
         </div>
       </div>
@@ -485,7 +488,9 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
       risk_level: riskLvl || null,
       strategy_level: stratLvl || null,
     };
+    const alertEl = document.getElementById("ops-live-preflight-alert");
     try {
+      clearPreflightBanner(alertEl);
       const box = document.getElementById("ops-live-log-box");
       if (box) box.innerHTML = "";
       const st = await apiPost("/api/live/start", payload);
@@ -494,9 +499,12 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
       connectLiveLogStream();
       showToast("模拟盘实时引擎已启动", "success");
     } catch (err) {
-      showToast(`启动失败: ${err.message}`, "error");
+      renderPreflightFailureBanner(alertEl, err);
+      showToast(`启动已阻止: ${err.status === 503 ? "网络与行情体检未通过" : err.message}`, "error");
     }
   });
+
+  document.getElementById("ops-live-net-check")?.addEventListener("click", () => openNetworkCheckModal(true));
 
   document.getElementById("ops-live-stop")?.addEventListener("click", async () => {
     try {
