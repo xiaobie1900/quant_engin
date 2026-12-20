@@ -330,7 +330,18 @@
 
 ---
 
-## 五、运行单元测试
+## 五、冠军参数版本归档与运行单元测试
+
+### 5.1 冠军参数版本归档与查询（`scripts/manage_champion_versions.py`）
+
+将当前 YAML 冠军参数按策略绑定并附带精确保存时间写入各自独立数据库（永续写 `data/backtest.db`，事件写 `data/event_backtest.db`）；晋升新冠军时自动把同策略旧冠军归档为 `ARCHIVED`（绝不删除）：
+
+```powershell
+# 同步当前 YAML 冠军参数并列出两个独立库中的全部策略历史版本
+.\.venv\Scripts\python.exe scripts/manage_champion_versions.py --sync-current --list
+```
+
+### 5.2 运行单元测试
 
 ```powershell
 .\.venv\Scripts\pytest.exe -v

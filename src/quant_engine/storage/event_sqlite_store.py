@@ -12,6 +12,7 @@ Physical & semantic isolation design:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -29,6 +30,11 @@ from quant_engine.domain.event_models import (
 )
 
 CONTINUOUS_RUN_ID = "continuous"
+CST = timezone(timedelta(hours=8))
+
+
+def _fmt_cst_iso(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=CST).strftime("%Y-%m-%d %H:%M:%S CST")
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,11 +94,13 @@ class EventExperimentRecord:
 
 @dataclass(frozen=True, slots=True)
 class EventParamVersionRecord:
-    """Versioned event contract parameter snapshot with manual approval lifecycle."""
+    """Versioned event contract parameter snapshot bound to strategy_id with save timestamp."""
 
     version_id: str
     horizon_mode: str
     created_at: int
+    strategy_id: str = "ec_v1"
+    saved_at_iso: str = ""
     params_json: str = "{}"
     source_experiment_id: str = ""
     status: str = "SHADOW"
@@ -230,8 +238,10 @@ class EventSQLiteStore:
 
             CREATE TABLE IF NOT EXISTS event_param_versions (
                 version_id TEXT PRIMARY KEY,
+                strategy_id TEXT NOT NULL DEFAULT 'ec_v1',
                 horizon_mode TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
+                saved_at_iso TEXT NOT NULL DEFAULT '',
                 params_json TEXT NOT NULL DEFAULT '{}',
                 source_experiment_id TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'SHADOW',
@@ -239,6 +249,16 @@ class EventSQLiteStore:
             );
             """
         )
+        # Non-destructive schema migration for existing event_backtest.db files
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(event_param_versions)").fetchall()}
+        if "strategy_id" not in cols:
+            self._conn.execute(
+                "ALTER TABLE event_param_versions ADD COLUMN strategy_id TEXT NOT NULL DEFAULT 'ec_v1'"
+            )
+        if "saved_at_iso" not in cols:
+            self._conn.execute(
+                "ALTER TABLE event_param_versions ADD COLUMN saved_at_iso TEXT NOT NULL DEFAULT ''"
+            )
         self._conn.commit()
 
     def close(self) -> None:
@@ -572,17 +592,20 @@ class EventSQLiteStore:
         ]
 
     def save_param_version(self, pv: EventParamVersionRecord) -> None:
+        saved_iso = pv.saved_at_iso or _fmt_cst_iso(pv.created_at)
         self._conn.execute(
             """
             INSERT OR REPLACE INTO event_param_versions (
-                version_id, horizon_mode, created_at, params_json,
-                source_experiment_id, status, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                version_id, strategy_id, horizon_mode, created_at, saved_at_iso,
+                params_json, source_experiment_id, status, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 pv.version_id,
+                pv.strategy_id,
                 pv.horizon_mode,
                 pv.created_at,
+                saved_iso,
                 pv.params_json,
                 pv.source_experiment_id,
                 pv.status,
@@ -591,21 +614,79 @@ class EventSQLiteStore:
         )
         self._conn.commit()
 
-    def list_param_versions(self, status: str | None = None) -> list[EventParamVersionRecord]:
+    def promote_champion_version(
+        self,
+        pv: EventParamVersionRecord,
+        *,
+        archive_reason: str = "",
+    ) -> list[str]:
+        """Promote a new champion to ACTIVE while archiving (never deleting) prior ACTIVE versions of the same strategy."""
+        now_ms = int(time.time() * 1000)
+        archive_stamp = _fmt_cst_iso(now_ms)
+        prior_rows = self._conn.execute(
+            """
+            SELECT version_id, notes FROM event_param_versions
+            WHERE strategy_id = ? AND horizon_mode = ? AND status = 'ACTIVE' AND version_id != ?
+            """,
+            (pv.strategy_id, pv.horizon_mode, pv.version_id),
+        ).fetchall()
+        archived_ids: list[str] = []
+        reason = archive_reason or f"被新冠军 {pv.version_id} 替换"
+        for row in prior_rows:
+            old_id = row["version_id"]
+            old_notes = (row["notes"] or "").strip()
+            tag = f"[{archive_stamp} 归档: {reason}]"
+            new_notes = f"{old_notes} | {tag}" if old_notes else tag
+            self._conn.execute(
+                "UPDATE event_param_versions SET status = 'ARCHIVED', notes = ? WHERE version_id = ?",
+                (new_notes, old_id),
+            )
+            archived_ids.append(old_id)
+
+        active_rec = EventParamVersionRecord(
+            version_id=pv.version_id,
+            strategy_id=pv.strategy_id,
+            horizon_mode=pv.horizon_mode,
+            created_at=pv.created_at or now_ms,
+            saved_at_iso=pv.saved_at_iso or _fmt_cst_iso(pv.created_at or now_ms),
+            params_json=pv.params_json,
+            source_experiment_id=pv.source_experiment_id,
+            status="ACTIVE",
+            notes=pv.notes,
+        )
+        self.save_param_version(active_rec)
+        return archived_ids
+
+    def list_param_versions(
+        self,
+        status: str | None = None,
+        *,
+        strategy_id: str | None = None,
+    ) -> list[EventParamVersionRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
         if status:
-            rows = self._conn.execute(
-                "SELECT * FROM event_param_versions WHERE status = ? ORDER BY created_at DESC",
-                (status,),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM event_param_versions ORDER BY created_at DESC"
-            ).fetchall()
+            clauses.append("status = ?")
+            params.append(status)
+        if strategy_id:
+            clauses.append("strategy_id = ?")
+            params.append(strategy_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn.execute(
+            f"SELECT * FROM event_param_versions {where} ORDER BY created_at DESC",
+            params,
+        ).fetchall()
         return [
             EventParamVersionRecord(
                 version_id=r["version_id"],
+                strategy_id=r["strategy_id"] if "strategy_id" in r.keys() else "ec_v1",
                 horizon_mode=r["horizon_mode"],
                 created_at=int(r["created_at"]),
+                saved_at_iso=(
+                    r["saved_at_iso"]
+                    if ("saved_at_iso" in r.keys() and r["saved_at_iso"])
+                    else _fmt_cst_iso(int(r["created_at"]))
+                ),
                 params_json=r["params_json"],
                 source_experiment_id=r["source_experiment_id"],
                 status=r["status"],
@@ -620,6 +701,29 @@ class EventSQLiteStore:
         status: str,
         notes: str | None = None,
     ) -> bool:
+        row = self._conn.execute(
+            "SELECT strategy_id, horizon_mode FROM event_param_versions WHERE version_id = ?",
+            (version_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        if status == "ACTIVE":
+            archive_stamp = _fmt_cst_iso(int(time.time() * 1000))
+            priors = self._conn.execute(
+                """
+                SELECT version_id, notes FROM event_param_versions
+                WHERE strategy_id = ? AND horizon_mode = ? AND status = 'ACTIVE' AND version_id != ?
+                """,
+                (row["strategy_id"], row["horizon_mode"], version_id),
+            ).fetchall()
+            for pr in priors:
+                old_notes = (pr["notes"] or "").strip()
+                tag = f"[{archive_stamp} 归档: 被 {version_id} 替换]"
+                merged = f"{old_notes} | {tag}" if old_notes else tag
+                self._conn.execute(
+                    "UPDATE event_param_versions SET status = 'ARCHIVED', notes = ? WHERE version_id = ?",
+                    (merged, pr["version_id"]),
+                )
         if notes is not None:
             cur = self._conn.execute(
                 "UPDATE event_param_versions SET status = ?, notes = ? WHERE version_id = ?",

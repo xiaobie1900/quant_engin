@@ -325,3 +325,101 @@ def test_shadow_auto_settlement_and_continuous_equity_recovery(tmp_path: Path) -
         assert restored.peak_equity == Decimal("1009.45")
     finally:
         demo_store.close()
+
+
+def test_champion_version_archive_isolated_by_db_and_strategy(tmp_path: Path) -> None:
+    from quant_engine.domain.models import ParamVersionRecord
+    from quant_engine.storage.sqlite_store import SQLiteStore
+
+    # 1. Event Contract DB: promoting new ec_v1 champion archives (never deletes) prior ec_v1 ACTIVE only
+    ec_store = EventSQLiteStore(tmp_path / "event_backtest.db", env_mode=EnvMode.BACKTEST)
+    try:
+        ec_store.promote_champion_version(
+            EventParamVersionRecord(
+                version_id="ec_v1_old",
+                strategy_id="ec_v1",
+                horizon_mode="dual_5m_15m",
+                created_at=1_700_000_000_000,
+                notes="old ec champion",
+            )
+        )
+        ec_store.promote_champion_version(
+            EventParamVersionRecord(
+                version_id="ec_v2_other",
+                strategy_id="ec_v2",
+                horizon_mode="dual_5m_15m",
+                created_at=1_700_000_001_000,
+                notes="different strategy must stay untouched",
+            )
+        )
+        archived = ec_store.promote_champion_version(
+            EventParamVersionRecord(
+                version_id="ec_v1_new",
+                strategy_id="ec_v1",
+                horizon_mode="dual_5m_15m",
+                created_at=1_700_000_002_000,
+                notes="new ec champion",
+            )
+        )
+        assert archived == ["ec_v1_old"]
+        all_ec = {pv.version_id: pv for pv in ec_store.list_param_versions()}
+        assert len(all_ec) == 3  # Never deleted
+        assert all_ec["ec_v1_old"].status == "ARCHIVED"
+        assert "归档" in all_ec["ec_v1_old"].notes
+        assert all_ec["ec_v1_old"].saved_at_iso != ""
+        assert all_ec["ec_v1_new"].status == "ACTIVE"
+        assert all_ec["ec_v2_other"].status == "ACTIVE"
+    finally:
+        ec_store.close()
+
+    # 2. Perpetual Contract DB: promoting new pa_v2.1 BTCUSDT archives prior pa_v2.1 BTCUSDT only
+    pa_store = SQLiteStore(tmp_path / "backtest.db")
+    try:
+        pa_store.promote_param_version(
+            ParamVersionRecord(
+                version_id="pa21_btc_old",
+                strategy_id="pa_v2.1",
+                symbol="BTCUSDT",
+                timeframe_pair="1h",
+                created_at=1_700_000_000_000,
+                params_json='{"min_sl_atr": "3.0"}',
+                source_experiment_id="exp1",
+                status="ACTIVE",
+                notes="old btc champ",
+            )
+        )
+        pa_store.promote_param_version(
+            ParamVersionRecord(
+                version_id="pa2_btc_other",
+                strategy_id="pa_v2",
+                symbol="BTCUSDT",
+                timeframe_pair="15m+1h",
+                created_at=1_700_000_001_000,
+                params_json="{}",
+                source_experiment_id="exp2",
+                status="ACTIVE",
+                notes="pa_v2 must stay untouched",
+            )
+        )
+        pa_archived = pa_store.promote_param_version(
+            ParamVersionRecord(
+                version_id="pa21_btc_new",
+                strategy_id="pa_v2.1",
+                symbol="BTCUSDT",
+                timeframe_pair="1h",
+                created_at=1_700_000_002_000,
+                params_json='{"min_sl_atr": "3.2"}',
+                source_experiment_id="exp3",
+                status="ACTIVE",
+                notes="new btc champ",
+            )
+        )
+        assert pa_archived == ["pa21_btc_old"]
+        all_pa = {pv.version_id: pv for pv in pa_store.list_param_versions()}
+        assert len(all_pa) == 3  # Never deleted
+        assert all_pa["pa21_btc_old"].status == "ARCHIVED"
+        assert "归档" in all_pa["pa21_btc_old"].notes
+        assert all_pa["pa21_btc_new"].status == "ACTIVE"
+        assert all_pa["pa2_btc_other"].status == "ACTIVE"
+    finally:
+        pa_store.close()

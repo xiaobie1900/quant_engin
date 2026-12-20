@@ -87,8 +87,9 @@ async function refreshEventParamVersions() {
     const rows = list
       .map(
         (pv) => `<tr>
-          <td class="mono">${fmtTs(pv.created_at)}</td>
+          <td class="mono">${escHtml(pv.saved_at_iso || fmtTs(pv.created_at))}</td>
           <td class="mono">${escHtml(pv.version_id)}</td>
+          <td class="mono">${escHtml(pv.strategy_id || "ec_v1")}</td>
           <td><span class="badge BACKTEST">${escHtml(pv.horizon_mode)}</span></td>
           <td><span class="badge ${escHtml(pv.status)}">${escHtml(pv.status)}</span></td>
           <td class="muted">${escHtml(pv.notes || "-")}</td>
@@ -101,7 +102,7 @@ async function refreshEventParamVersions() {
         </tr>`
       )
       .join("");
-    host.innerHTML = `<table><thead><tr><th>时间</th><th>版本 ID</th><th>周期模式</th><th>状态</th><th>备注</th><th>审批</th></tr></thead><tbody>${rows}</tbody></table>`;
+    host.innerHTML = `<table><thead><tr><th>保存时间</th><th>版本 ID</th><th>策略</th><th>周期模式</th><th>状态</th><th>备注</th><th>审批</th></tr></thead><tbody>${rows}</tbody></table>`;
     host.querySelectorAll(".ec-pv-act").forEach((btn) => {
       btn.addEventListener("click", async () => {
         btn.disabled = true;

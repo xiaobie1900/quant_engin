@@ -754,6 +754,52 @@ class SQLiteStore:
             for row in rows
         ]
 
+    def promote_param_version(
+        self,
+        pv: ParamVersionRecord,
+        *,
+        archive_reason: str = "",
+    ) -> list[str]:
+        """Promote a perpetual strategy champion to ACTIVE while archiving prior ACTIVE versions of the same (strategy_id, symbol)."""
+        from datetime import datetime, timedelta, timezone
+        import time
+
+        cst = timezone(timedelta(hours=8))
+        now_ms = int(time.time() * 1000)
+        stamp = datetime.fromtimestamp(now_ms / 1000.0, tz=cst).strftime("%Y-%m-%d %H:%M:%S CST")
+        priors = self._conn.execute(
+            """
+            SELECT version_id, notes FROM param_versions
+            WHERE strategy_id = ? AND symbol = ? AND status = 'ACTIVE' AND version_id != ?
+            """,
+            (pv.strategy_id, pv.symbol, pv.version_id),
+        ).fetchall()
+        archived_ids: list[str] = []
+        reason = archive_reason or f"被新冠军 {pv.version_id} 替换"
+        for pr in priors:
+            old_notes = (pr["notes"] or "").strip()
+            tag = f"[{stamp} 归档: {reason}]"
+            merged = f"{old_notes} | {tag}" if old_notes else tag
+            self._conn.execute(
+                "UPDATE param_versions SET status = 'ARCHIVED', notes = ? WHERE version_id = ?",
+                (merged, pr["version_id"]),
+            )
+            archived_ids.append(pr["version_id"])
+
+        active_pv = ParamVersionRecord(
+            version_id=pv.version_id,
+            strategy_id=pv.strategy_id,
+            symbol=pv.symbol,
+            timeframe_pair=pv.timeframe_pair,
+            created_at=pv.created_at or now_ms,
+            params_json=pv.params_json,
+            source_experiment_id=pv.source_experiment_id,
+            status="ACTIVE",
+            notes=pv.notes,
+        )
+        self.save_param_version(active_pv)
+        return archived_ids
+
     def update_param_version_status(
         self,
         version_id: str,
@@ -761,6 +807,9 @@ class SQLiteStore:
         notes: str | None = None,
     ) -> bool:
         """Update a param_version's lifecycle status (SHADOW / ACTIVE / ARCHIVED)."""
+        from datetime import datetime, timedelta, timezone
+        import time
+
         row = self._conn.execute(
             "SELECT strategy_id, symbol FROM param_versions WHERE version_id = ?",
             (version_id,),
@@ -768,14 +817,23 @@ class SQLiteStore:
         if row is None:
             return False
         if status == "ACTIVE":
-            self._conn.execute(
+            cst = timezone(timedelta(hours=8))
+            stamp = datetime.fromtimestamp(time.time(), tz=cst).strftime("%Y-%m-%d %H:%M:%S CST")
+            priors = self._conn.execute(
                 """
-                UPDATE param_versions
-                SET status = 'ARCHIVED'
+                SELECT version_id, notes FROM param_versions
                 WHERE strategy_id = ? AND symbol = ? AND status = 'ACTIVE' AND version_id != ?
                 """,
                 (row["strategy_id"], row["symbol"], version_id),
-            )
+            ).fetchall()
+            for pr in priors:
+                old_notes = (pr["notes"] or "").strip()
+                tag = f"[{stamp} 归档: 被 {version_id} 替换]"
+                merged = f"{old_notes} | {tag}" if old_notes else tag
+                self._conn.execute(
+                    "UPDATE param_versions SET status = 'ARCHIVED', notes = ? WHERE version_id = ?",
+                    (merged, pr["version_id"]),
+                )
         if notes is not None:
             self._conn.execute(
                 "UPDATE param_versions SET status = ?, notes = ? WHERE version_id = ?",

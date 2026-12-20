@@ -1118,21 +1118,26 @@ def create_app(
         ]
 
     @app.get("/api/event/param-versions")
-    def list_event_param_versions(status: str | None = Query(default=None)) -> list[dict[str, Any]]:
+    def list_event_param_versions(
+        status: str | None = Query(default=None),
+        strategy_id: str | None = Query(default=None),
+    ) -> list[dict[str, Any]]:
         bt_store = event_stores.get(EnvMode.BACKTEST)
         if bt_store is None:
             return []
         return [
             {
                 "version_id": pv.version_id,
+                "strategy_id": pv.strategy_id,
                 "horizon_mode": pv.horizon_mode,
                 "created_at": pv.created_at,
+                "saved_at_iso": pv.saved_at_iso,
                 "params": json.loads(pv.params_json or "{}"),
                 "source_experiment_id": pv.source_experiment_id,
                 "status": pv.status,
                 "notes": pv.notes,
             }
-            for pv in bt_store.list_param_versions(status=status)
+            for pv in bt_store.list_param_versions(status=status, strategy_id=strategy_id)
         ]
 
     @app.post("/api/event/param-versions/{version_id}/status")
