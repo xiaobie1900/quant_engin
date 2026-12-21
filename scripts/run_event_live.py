@@ -271,8 +271,9 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
             print(format_preflight_failure_text(preflight_target, report, blockers), flush=True)
             sys.exit(2)
         print(
-            f"[PREFLIGHT] ec_v1 网络体检通过 ({preflight_target}, 出口IP={report.egress_ip or '未知'}, "
-            f"耗时 {report.total_duration_ms}ms)",
+            f"[PREFLIGHT] 网络与行情体检通过 ({preflight_target}"
+            + (f" | 出口IP={report.exit_ip}" if report.exit_ip else "")
+            + ")",
             flush=True,
         )
 
