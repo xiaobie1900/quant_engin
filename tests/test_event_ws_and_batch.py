@@ -11,6 +11,7 @@ import httpx
 
 from quant_engine.adapters.event_ws import BinanceDual1mWSFeed
 from quant_engine.adapters.rich_kline_fetcher import BinanceIpBannedError, RichKlineFetcher
+from quant_engine.config import BinanceConfig
 from quant_engine.storage.event_parquet_store import RollingEvent1mCache
 from quant_engine.strategy.event_contract.config import EventStrategyConfig
 
@@ -44,8 +45,9 @@ def test_event_ws_uses_split_perp_market_stream_and_parses_11_fields() -> None:
 
     assert spot_urls[0] == "wss://stream.binance.com:9443/stream?streams=btcusdt@kline_1m/ethusdt@kline_1m"
     assert spot_urls[1] == "wss://stream.binance.com/stream?streams=btcusdt@kline_1m/ethusdt@kline_1m"
-    # USDS-M Futures kline_1m MUST use /market/stream
+    # USDS-M Futures kline_1m MUST use /market/stream (and PA BinanceConfig default matches)
     assert perp_urls == ("wss://fstream.binance.com/market/stream?streams=btcusdt@kline_1m/ethusdt@kline_1m",)
+    assert BinanceConfig().mainnet_ws_url == "wss://fstream.binance.com/market/stream"
 
     # Unclosed tick ignored
     unclosed = {

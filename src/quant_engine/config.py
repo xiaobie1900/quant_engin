@@ -669,7 +669,8 @@ class BinanceConfig(BaseModel):
     use_demo: bool = True
     mainnet_fapi_url: str = "https://fapi.binance.com"
     demo_fapi_url: str = "https://demo-fapi.binance.com"
-    mainnet_ws_url: str = "wss://fstream.binance.com/stream"
+    # USDS-M Futures kline streams require the split `/market/stream` route (legacy `/stream` stays silent)
+    mainnet_ws_url: str = "wss://fstream.binance.com/market/stream"
     ws_heartbeat_timeout_s: float = 90.0
 
 

@@ -56,7 +56,7 @@
 - **动态生命周期**：覆盖 `PENDING_ENTRY`（`ttl_bars` 超时或结构破坏自动撤单）-> `OPEN_INITIAL`（成交挂原生止损）-> `OPEN_TRAILING`（触及目标 R 后可选分批止盈 + 移损保本 + N 根极值追踪）-> `CLOSING` / `CLOSED`（含 `PremiseInvalidation`、`TimeStop` 及每笔 `MFE_R` / `MAE_R` 记录）。
 
 ### ADR-05：高可用行情双通道、币安 Algo Order 适配与自动对账
-- **代理与双通道行情**：统一 `ProxyConfig`（支持 HTTP / SOCKS5）；针对国内代理节点转发 `wss://fstream.binance.com` 易静默卡死的问题，`LiveTradingEngine` 实现了 **WS 实时流 + 5m REST 收盘兜底轮询** 双通道（按 `(symbol, ts_open)` 严格去重，WS 零帧超时后优雅停用重试避免异常刷屏）。
+- **代理与双通道行情**：统一 `ProxyConfig`（支持 HTTP / SOCKS5）；Binance U 本位合约拆分了 WS 路由，K 线流必须使用 `wss://fstream.binance.com/market/stream`（旧 `/stream` 会握手成功但静默不推送）。`LiveTradingEngine` 仍保留 **WS 实时流 + 5m REST 收盘兜底轮询** 双通道（按 `(symbol, ts_open)` 严格去重，WS 零帧超时后优雅停用重试避免异常刷屏）。
 - **币安新规 Algo Order 适配**：币安 U 本位合约已将 `STOP_MARKET` 等条件单迁移出 `/fapi/v1/order`（旧接口报 `-4120`）；`BinanceDemoExecutor` 已完整适配 `POST /fapi/v1/algoOrder`、`GET /fapi/v1/openAlgoOrders` 与 `DELETE /fapi/v1/algoOrder`。
 - **启动/重连自动对账（`ReconciliationEngine`）**：对账期进入 `RECONCILING` 锁态暂停新开仓，自动处理 **幽灵仓位接管与应急补止损（A）**、**断线期间平仓拉取 `userTrades` 补结算（B）**、**在途仓位丢失原生止损单自动补挂（C）**、**孤儿入口挂单清理（D）**。
 

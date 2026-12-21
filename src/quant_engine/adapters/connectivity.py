@@ -4,7 +4,7 @@ Covers both Perpetual Contract (PA) and Event Contract (EC) product lines:
   - Exit IP & proxy mode resolution (explicit / system / direct)
   - Binance Spot REST (`api.binance.com`) — required by EC 1m spot feed
   - Binance Futures Mainnet REST (`fapi.binance.com`) — required by PA warmup/fallback & EC 1m perp feed
-  - Binance Futures Mainnet WebSocket (`wss://fstream.binance.com/stream`) — required by PA live/demo loop
+  - Binance Futures Mainnet WebSocket (`wss://fstream.binance.com/market/stream`) — required by PA live/demo loop
   - Binance Futures Demo/Target REST & Clock Skew (`/fapi/v1/time`) — required by PA live/demo signing
   - Binance Futures Signed Auth (optional if keys configured)
   - Gate API v4 Testnet REST (`api-testnet.gateapi.io`)
