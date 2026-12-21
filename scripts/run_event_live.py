@@ -1,15 +1,25 @@
 """Live Shadow Dry-Run / Gate Testnet / Gate Mainnet execution loop for ec_v1 Event Contracts.
 
+Low-latency dual-source data pipeline:
+  1. Primary: Concurrent Binance Spot + USDS-M Futures (`market/stream`) `kline_1m` WebSocket feed.
+     Closed 1m bars (`k.x == True`) stream straight into `RollingEvent1mCache` with zero REST weight
+     and zero fidelity loss (all 11 rich fields including `trade_count`, `taker_buy_base_vol`, etc.).
+  2. Fallback / Backfill: Keep-Alive concurrent REST batch fetcher (`RichKlineFetcher`).
+     If any (symbol, market) bar is missing at boundary close (WS drop, startup, or gap), only the
+     missing range is fetched concurrently with short timeout (5s, 2 retries) and HTTP 418 fast-abort.
+  3. Model caching: Trained `EventContractEngine` weights are cached in memory and only refit when
+     `retrain_interval_windows` elapses (e.g. every 2 days for 5m), cutting per-round CPU time.
+
 Supports:
   - `dual_5m_15m` (default champion DUAL_FIX_11_20_c3b): runs 5m + 15m horizons jointly on
-    one shared account clock, loading champion parameters from `config/settings.example.yaml`
-    (`strategy.strategies.ec_v1.params`) with cross-asset factor enrichment (`F17`~`F20`).
+    one shared account clock, loading champion parameters from `config/settings.example.yaml`.
   - Single horizon `5m` or `15m` using the same YAML champion parameters.
   - Physical continuous SQLite persistence: Shadow & Gate Testnet -> `event_demo.db`;
     Gate Mainnet -> `event_mainnet.db` (no session fragmentation).
 """
 
 import argparse
+import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -25,6 +35,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from quant_engine.adapters.connectivity import format_preflight_failure_text, run_preflight_check
+from quant_engine.adapters.event_ws import BinanceDual1mWSFeed
 from quant_engine.adapters.gate_event import GateApiCredentials, GateEventExecutor
 from quant_engine.adapters.notifier import build_notifier
 from quant_engine.adapters.rich_kline_fetcher import BinanceIpBannedError, RichKlineFetcher
@@ -62,7 +73,6 @@ def _lookup_spot_price_at(spot_np: dict[str, np.ndarray], target_ts_ms: int, tra
     ts_close = spot_np.get("ts_close")
     if ts_close is None or len(ts_close) == 0:
         return None
-    # Match the last 1m bar whose close <= target_ts_ms (within 2 minutes tolerance)
     idxs = np.nonzero(ts_close <= target_ts_ms)[0]
     if len(idxs) == 0:
         return None
@@ -176,7 +186,6 @@ def _load_champion_horizon_configs(
     yaml_params: dict[str, Any] = dict(ec_entry.params) if (ec_entry and ec_entry.params) else {}
     sub_15m: dict[str, Any] = dict(yaml_params.pop("dual_horizon_15m", {}) or {})
 
-    # Keep only valid EventStrategyConfig fields from YAML
     valid_fields = set(EventStrategyConfig.model_fields.keys())
     base_5m = {k: v for k, v in yaml_params.items() if k in valid_fields}
     base_5m.setdefault("window_minutes", 5)
@@ -195,36 +204,50 @@ def _load_champion_horizon_configs(
     return [("5m", cfg_5m), ("15m", cfg_15m)]
 
 
-def main() -> None:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if hasattr(sys.stderr, "reconfigure"):
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+def should_retrain_model(
+    last_trained_ts_ms: int | None,
+    cur_boundary_ms: int,
+    h_cfg: EventStrategyConfig,
+) -> bool:
+    """Return True when cached model weights are missing or past `retrain_interval_windows`."""
+    if last_trained_ts_ms is None:
+        return True
+    interval_ms = max(1, h_cfg.retrain_interval_windows) * h_cfg.window_minutes * 60_000
+    return (cur_boundary_ms - last_trained_ts_ms) >= interval_ms
 
-    parser = argparse.ArgumentParser(description="Run ec_v1 live Shadow / Gate Testnet / Gate Mainnet Event Contract engine.")
-    parser.add_argument("--config", type=str, default="config/settings.example.yaml", help="YAML config path")
-    parser.add_argument("--params-json", type=str, default=None, help="Optional override EventStrategyConfig JSON snapshot")
-    parser.add_argument(
-        "--horizon",
-        type=str,
-        default=None,
-        choices=["dual_5m_15m", "5m", "15m"],
-        help="Horizon mode: dual_5m_15m (default champion) | 5m | 15m",
-    )
-    parser.add_argument("--window-minutes", type=int, default=None, choices=[5, 15], help="Legacy single-horizon flag (5 or 15)")
-    parser.add_argument("--equity", type=str, default="1000", help="Shadow / live reference equity in USDT")
-    parser.add_argument("--live", action="store_true", default=False, help="Enable Gate API v4 order submission (Testnet or Mainnet)")
-    parser.add_argument("--testnet", action="store_true", default=False, help="Force Gate Testnet (api-testnet.gateapi.io)")
-    parser.add_argument("--mainnet", action="store_true", default=False, help="Force Gate Mainnet (api.gateio.ws)")
-    parser.add_argument("--once", action="store_true", default=False, help="Evaluate the latest completed boundary once and exit")
-    parser.add_argument(
-        "--skip-preflight",
-        action="store_true",
-        default=False,
-        help="Skip startup network & market-data connectivity preflight check",
-    )
-    args = parser.parse_args()
 
+async def _wait_for_ws_boundary_bars(
+    ws_feed: BinanceDual1mWSFeed | None,
+    rolling_cache: RollingEvent1mCache,
+    symbols: tuple[str, ...],
+    expected_ts_open_ms: int,
+    *,
+    max_wait_s: float = 1.8,
+) -> float:
+    """Wait briefly for closed 1m WS bars of `expected_ts_open_ms` across all symbols & markets."""
+    if ws_feed is None:
+        return 0.0
+    t0 = time.monotonic()
+    deadline = t0 + max_wait_s
+    while time.monotonic() < deadline:
+        all_present = True
+        for sym in symbols:
+            if not rolling_cache.has_bar_at(sym, "spot", expected_ts_open_ms):
+                all_present = False
+                break
+            if not rolling_cache.has_bar_at(sym, "perp", expected_ts_open_ms):
+                all_present = False
+                break
+        if all_present:
+            return time.monotonic() - t0
+        # Do not burn wait time if both WS feeds are currently down
+        if not ws_feed.is_market_healthy("spot") and not ws_feed.is_market_healthy("perp"):
+            return time.monotonic() - t0
+        await asyncio.sleep(0.05)
+    return time.monotonic() - t0
+
+
+async def _run_event_loop(args: argparse.Namespace) -> None:
     app_cfg = AppConfig.from_yaml(args.config) if args.config else AppConfig()
     horizon_mode = args.horizon or (f"{args.window_minutes}m" if args.window_minutes else "dual_5m_15m")
     horizon_list = _load_champion_horizon_configs(app_cfg, horizon_mode, args.params_json)
@@ -248,11 +271,11 @@ def main() -> None:
             print(format_preflight_failure_text(preflight_target, report, blockers), flush=True)
             sys.exit(2)
         print(
-            f"[PREFLIGHT] 网络与行情体检通过 ({preflight_target}"
-            + (f" | 出口IP={report.exit_ip}" if report.exit_ip else "")
-            + ")",
+            f"[PREFLIGHT] ec_v1 网络体检通过 ({preflight_target}, 出口IP={report.egress_ip or '未知'}, "
+            f"耗时 {report.total_duration_ms}ms)",
             flush=True,
         )
+
     session_id = f"ec_{env_mode.value.lower()}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
     log_handle = install_process_file_logger(
         "event_contract",
@@ -284,42 +307,63 @@ def main() -> None:
     )
 
     executor = GateEventExecutor(credentials=creds, proxy_config=app_cfg.proxy)
-    fetcher = RichKlineFetcher(proxy_config=app_cfg.proxy, concurrency=2)
+    fetcher = RichKlineFetcher(proxy_config=app_cfg.proxy, concurrency=6, default_max_retries=2)
     rolling_cache = RollingEvent1mCache(Path(app_cfg.storage.parquet_dir) / "event_1m")
     extractor = EventFactorExtractor()
     risk_gates = {h: EventRiskGate(c) for h, c in horizon_list}
     notifier = build_notifier(app_cfg.notifier, app_cfg.proxy)
     account = _restore_continuous_account(event_store, Decimal(args.equity))
     open_shadow_positions: list[dict[str, Any]] = []
+    # In-memory cache of fitted engines keyed by (horizon_tag, symbol) -> (last_train_ts_ms, engine)
+    model_cache: dict[tuple[str, str], tuple[int, EventContractEngine]] = {}
 
+    all_symbols = tuple(dict.fromkeys(s for _, c in horizon_list for s in c.symbols))
+    dirty_series: set[tuple[str, str]] = set()
+    # Track rolling min_keep_ms so WS callback trims stale bars without starving 10d lookback
+    current_min_keep_ms = int(time.time() * 1000) - 10 * 86_400_000 - 60_000
+
+    use_ws = (not args.no_ws) and (not args.once)
+    ws_feed: BinanceDual1mWSFeed | None = None
+    ws_task: asyncio.Task[None] | None = None
+
+    def _on_ws_closed_bar(symbol: str, market: str, row: list[Any]) -> None:
+        rolling_cache.ingest_closed_bar(symbol, market, row, min_ts_ms=current_min_keep_ms, persist=False)
+        dirty_series.add((symbol.upper(), market.lower()))
+
+    if use_ws:
+        ws_feed = BinanceDual1mWSFeed(all_symbols, proxy_config=app_cfg.proxy)
+        ws_task = asyncio.create_task(ws_feed.run(on_closed_bar=_on_ws_closed_bar))
+
+    feed_mode = "WS优先+并发REST兜底" if use_ws else "纯并发Keep-Alive REST"
     print(
-        f"[run_event_live] Started ec_v1 | run_id={session_id} | Mode={mode_label} | Endpoint={creds.effective_base_url} "
-        f"| Horizon={horizon_mode} | Track={primary_cfg.settlement_track.value} | Policy={primary_cfg.execution_mode.value} "
-        f"| Equity={account.equity:.2f}U (Peak={account.peak_equity:.2f}U)",
+        f"[run_event_live] Started ec_v1 | run_id={session_id} | Mode={mode_label} | Feed={feed_mode} "
+        f"| Endpoint={creds.effective_base_url} | Horizon={horizon_mode} | Track={primary_cfg.settlement_track.value} "
+        f"| Policy={primary_cfg.execution_mode.value} | Equity={account.equity:.2f}U (Peak={account.peak_equity:.2f}U)",
         flush=True,
     )
     for h_tag, h_cfg in horizon_list:
+        retrain_days = (h_cfg.retrain_interval_windows * h_cfg.window_minutes) / 1440.0
         print(
             f"  [PARAM {h_tag}] sizing={h_cfg.sizing_mode.value} | stake={h_cfg.base_stake_pct} | min_prob={h_cfg.min_prob_win} "
             f"| max_conc={h_cfg.max_concurrent_correlated} | factors={len(h_cfg.enabled_factors)} "
             f"| weights=({h_cfg.weight_logistic},{h_cfg.weight_gated},{h_cfg.weight_gbdt}) | l2={h_cfg.l2_reg} "
+            f"| retrain={h_cfg.retrain_interval_windows}w({retrain_days:.1f}d) "
             f"| daily_stop=-{h_cfg.daily_loss_limit_pct} | dd_halve={h_cfg.drawdown_halve_threshold_pct}",
             flush=True,
         )
 
-    # Base scheduler tick: 5m when dual or 5m-only, 15m when 15m-only
     base_step_min = 5 if any(h == "5m" for h, _ in horizon_list) else 15
     base_ms = base_step_min * 60_000
     last_processed_boundary = 0
-    all_symbols = tuple(dict.fromkeys(s for _, c in horizon_list for s in c.symbols))
 
     try:
         while True:
             now_ms = int(time.time() * 1000)
             cur_boundary = (now_ms // base_ms) * base_ms
             if cur_boundary <= last_processed_boundary and not args.once:
-                sleep_sec = max(1.0, (cur_boundary + base_ms - now_ms) / 1000.0 + 1.5)
-                time.sleep(min(sleep_sec, 15.0))
+                # Wake up right after boundary close (+0.3s) since WS pushes closed 1m bars within ~200ms
+                sleep_sec = max(0.2, (cur_boundary + base_ms - now_ms) / 1000.0 + 0.3)
+                await asyncio.sleep(min(sleep_sec, 10.0))
                 continue
 
             last_processed_boundary = cur_boundary
@@ -336,8 +380,6 @@ def main() -> None:
                 flush=True,
             )
 
-            # Incremental 1m spot+perp update: seeds from local parquet & fetches only missing delta bars.
-            # Reduces 5m round volume from ~150 HTTP calls (10d full pull) down to ~12 tiny calls (~5 bars each).
             max_lookback_min = max(
                 max(h_cfg.train_lookback_windows + 200, 1200) * h_cfg.window_minutes
                 for _, h_cfg in due_horizons
@@ -345,47 +387,60 @@ def main() -> None:
             lookback_ms = min(max_lookback_min * 60_000, 10 * 86_400_000)
             start_ms = cur_boundary - lookback_ms
             end_ms = cur_boundary - 60_000
+            current_min_keep_ms = start_ms - 60_000
 
-            t_fetch = time.perf_counter()
-            total_calls = 0
+            t_data = time.perf_counter()
+            # Pre-load seeds once (noop after first round) BEFORE waiting on WS boundary bars
+            missing_reqs, cached_counts = rolling_cache.plan_missing_ranges(all_symbols, start_ms, end_ms)
+            ws_wait_s = 0.0
+            if use_ws and missing_reqs:
+                ws_wait_s = await _wait_for_ws_boundary_bars(
+                    ws_feed, rolling_cache, all_symbols, end_ms, max_wait_s=1.8
+                )
+                missing_reqs, cached_counts = rolling_cache.plan_missing_ranges(all_symbols, start_ms, end_ms)
+
+            total_calls = len(missing_reqs)
             total_fetched = 0
-            total_cached = 0
-            banned_abort = False
+            total_cached = sum(cached_counts.values())
+            ip_banned = False
+
+            if missing_reqs:
+                rows_by_key, errors_by_key, ip_banned = await fetcher.fetch_1m_ranges_batch_async(
+                    missing_reqs,
+                    reuse_connections=True,
+                    max_retries=2,
+                    timeout_s=5.0,
+                )
+                for key, rows in rows_by_key.items():
+                    total_fetched += len(rows)
+                    rolling_cache.apply_fetched_rows(key[0], key[1], rows, start_ms=start_ms, persist=False)
+                    dirty_series.add(key)
+                if ip_banned:
+                    for key, err in errors_by_key.items():
+                        if isinstance(err, BinanceIpBannedError):
+                            print(f"  [BAN] {key[0]}:{key[1]} 命中币安 HTTP 418 封禁，已立即中止本轮剩余 HTTP 拉取: {err}", flush=True)
+                            break
+                for key, err in errors_by_key.items():
+                    if not isinstance(err, BinanceIpBannedError):
+                        print(f"  [ERR] Fetch 1m {key[0]}:{key[1]}: {err}", flush=True)
+
+            # Persist updated series to `.live_cache/` once per boundary (off WS hot path)
+            for sym_k, mkt_k in list(dirty_series):
+                rolling_cache.persist_series(sym_k, mkt_k)
+            dirty_series.clear()
+
             raw_cache: dict[str, tuple[dict[str, np.ndarray], dict[str, np.ndarray]]] = {}
             for sym in all_symbols:
-                if banned_abort:
-                    # Keep any already-cached history for settlement without hitting the banned IP again
-                    s_mem = rolling_cache.get_cached(sym, "spot")
-                    p_mem = rolling_cache.get_cached(sym, "perp")
-                    if s_mem and p_mem and len(s_mem.get("ts_open", ())) >= 500 and len(p_mem.get("ts_open", ())) >= 500:
-                        raw_cache[sym] = (s_mem, p_mem)
-                    continue
-                try:
-                    spot_np, st_s = rolling_cache.refresh_series(sym, "spot", start_ms, end_ms, fetcher.fetch_1m_range)
-                    perp_np, st_p = rolling_cache.refresh_series(sym, "perp", start_ms, end_ms, fetcher.fetch_1m_range)
-                    total_calls += st_s["http_calls"] + st_p["http_calls"]
-                    total_fetched += st_s["fetched_bars"] + st_p["fetched_bars"]
-                    total_cached += st_s["cached_bars"] + st_p["cached_bars"]
-                    if spot_np and perp_np and len(spot_np["ts_open"]) >= 500 and len(perp_np["ts_open"]) >= 500:
-                        raw_cache[sym] = (spot_np, perp_np)
-                    if st_s["http_calls"] or st_p["http_calls"]:
-                        time.sleep(0.05)
-                except BinanceIpBannedError as exc:
-                    print(f"  [BAN] {sym} 命中币安 HTTP 418 封禁，立即中止本轮剩余 HTTP 拉取: {exc}", flush=True)
-                    banned_abort = True
-                    s_mem = rolling_cache.get_cached(sym, "spot")
-                    p_mem = rolling_cache.get_cached(sym, "perp")
-                    if s_mem and p_mem and len(s_mem.get("ts_open", ())) >= 500 and len(p_mem.get("ts_open", ())) >= 500:
-                        raw_cache[sym] = (s_mem, p_mem)
-                except Exception as exc:
-                    print(f"  [ERR] Fetch 1m {sym}: {exc}", flush=True)
-                    s_mem = rolling_cache.get_cached(sym, "spot")
-                    p_mem = rolling_cache.get_cached(sym, "perp")
-                    if s_mem and p_mem and len(s_mem.get("ts_open", ())) >= 500 and len(p_mem.get("ts_open", ())) >= 500:
-                        raw_cache[sym] = (s_mem, p_mem)
+                s_mem = rolling_cache.get_cached(sym, "spot")
+                p_mem = rolling_cache.get_cached(sym, "perp")
+                if s_mem and p_mem and len(s_mem.get("ts_open", ())) >= 500 and len(p_mem.get("ts_open", ())) >= 500:
+                    raw_cache[sym] = (s_mem, p_mem)
+
+            data_src = "WS" if (use_ws and total_calls == 0) else ("WS+REST" if use_ws else "REST")
+            ws_info = f" | {ws_feed.status_summary()}" if ws_feed is not None else ""
             print(
-                f"  [CACHE] 1m 增量更新完成: 范围调用 {total_calls} 次 (新增 {total_fetched} 根) | "
-                f"命中缓存 {total_cached:,} 根 | 耗时 {time.perf_counter() - t_fetch:.2f}s",
+                f"  [DATA:{data_src}] ws_wait={ws_wait_s:.2f}s | REST并发={total_calls} 次 (新增 {total_fetched} 根) | "
+                f"命中缓存 {total_cached:,} 根 | 耗时 {time.perf_counter() - t_data:.2f}s{ws_info}",
                 flush=True,
             )
 
@@ -404,7 +459,6 @@ def main() -> None:
                         else None
                     )
                     if end_px is None:
-                        # Keep open one extra tick if latest 1m candle hasn't arrived yet
                         if cur_boundary - pos["window_end_ts"] <= 300_000:
                             still_open.append(pos)
                         else:
@@ -427,6 +481,7 @@ def main() -> None:
                 open_shadow_positions = still_open
 
             for h_tag, h_cfg in due_horizons:
+                t_calc = time.perf_counter()
                 w_ms = h_cfg.window_minutes * 60_000
                 risk_gate = risk_gates[h_tag]
                 risk_gate.on_new_window(account, cur_boundary)
@@ -449,13 +504,20 @@ def main() -> None:
                 if not datasets:
                     print(f"  [{h_tag}] No sufficient 1m datasets ready, skipping.", flush=True)
                     continue
-                # Enrich cross-asset factors (F18/F19/F20 BTC lead & market consensus)
                 extractor.enrich_cross_asset_factors(datasets)
 
+                fit_count = 0
                 for sym, ds in datasets.items():
                     try:
-                        eng = EventContractEngine(symbol=sym, params=h_cfg.model_dump())
-                        eng.fit_from_dataset(ds, end_window_idx=len(ds.window_start_indices))
+                        cache_key = (h_tag, sym)
+                        cached_entry = model_cache.get(cache_key)
+                        if cached_entry is None or should_retrain_model(cached_entry[0], cur_boundary, h_cfg):
+                            eng = EventContractEngine(symbol=sym, params=h_cfg.model_dump())
+                            eng.fit_from_dataset(ds, end_window_idx=len(ds.window_start_indices))
+                            model_cache[cache_key] = (cur_boundary, eng)
+                            fit_count += 1
+                        else:
+                            eng = cached_entry[1]
 
                         last_idx = len(ds.spot_close) - 1
                         fair_up = Decimal("0.50")
@@ -546,11 +608,70 @@ def main() -> None:
                     except Exception as exc:
                         print(f"  [ERR] [{h_tag}] {sym}: {exc}", flush=True)
 
+                total_delay_s = (time.time() * 1000.0 - cur_boundary) / 1000.0
+                print(
+                    f"  [EVAL:{h_tag}] retrain={fit_count}/{len(datasets)} | calc={time.perf_counter() - t_calc:.2f}s | "
+                    f"delay=+{total_delay_s:.2f}s",
+                    flush=True,
+                )
+
             if args.once:
                 break
     finally:
+        if ws_feed is not None:
+            ws_feed.stop()
+        if ws_task is not None:
+            ws_task.cancel()
+            try:
+                await ws_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        for sym_k, mkt_k in list(dirty_series):
+            try:
+                rolling_cache.persist_series(sym_k, mkt_k)
+            except Exception:
+                pass
+        await fetcher.aclose()
         event_store.close()
         log_handle.close()
+
+
+def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+    parser = argparse.ArgumentParser(description="Run ec_v1 live Shadow / Gate Testnet / Gate Mainnet Event Contract engine.")
+    parser.add_argument("--config", type=str, default="config/settings.example.yaml", help="YAML config path")
+    parser.add_argument("--params-json", type=str, default=None, help="Optional override EventStrategyConfig JSON snapshot")
+    parser.add_argument(
+        "--horizon",
+        type=str,
+        default=None,
+        choices=["dual_5m_15m", "5m", "15m"],
+        help="Horizon mode: dual_5m_15m (default champion) | 5m | 15m",
+    )
+    parser.add_argument("--window-minutes", type=int, default=None, choices=[5, 15], help="Legacy single-horizon flag (5 or 15)")
+    parser.add_argument("--equity", type=str, default="1000", help="Shadow / live reference equity in USDT")
+    parser.add_argument("--live", action="store_true", default=False, help="Enable Gate API v4 order submission (Testnet or Mainnet)")
+    parser.add_argument("--testnet", action="store_true", default=False, help="Force Gate Testnet (api-testnet.gateapi.io)")
+    parser.add_argument("--mainnet", action="store_true", default=False, help="Force Gate Mainnet (api.gateio.ws)")
+    parser.add_argument("--once", action="store_true", default=False, help="Evaluate the latest completed boundary once and exit")
+    parser.add_argument(
+        "--no-ws",
+        action="store_true",
+        default=False,
+        help="Disable dual-source kline_1m WebSocket feed and use concurrent Keep-Alive REST polling only",
+    )
+    parser.add_argument(
+        "--skip-preflight",
+        action="store_true",
+        default=False,
+        help="Skip startup network & market-data connectivity preflight check",
+    )
+    args = parser.parse_args()
+    asyncio.run(_run_event_loop(args))
 
 
 if __name__ == "__main__":

@@ -277,7 +277,7 @@
 
 ### 3.4 模拟盘（Shadow / Testnet）与 Gate 实盘（`scripts/run_event_live.py`）
 
-默认加载 `config/settings.example.yaml` 中的冠军 `DUAL_FIX_11_20_c3b` 参数同步运行 `5m + 15m` 双周期（支持单周期 `5m`/`15m`）。内置 `RollingEvent1mCache` 自动从本地 `data/parquet/event_1m/` 只读预热并在 `.live_cache/` 中持久化 10 天滚动窗口，每 5m 仅增量拉取最新几根 1m K 线（命中 HTTP 418 封禁立即中止当轮剩余拉取）。Shadow 模拟盘自动执行到期结算、连续权益恢复并写入 `data/event_demo.db`；运行日志独立轮转落盘至 `logs/event_contract/`：
+默认加载 `config/settings.example.yaml` 中的冠军 `DUAL_FIX_11_20_c3b` 参数同步运行 `5m + 15m` 双周期（支持单周期 `5m`/`15m`）。**行情采用双源 `kline_1m` WebSocket 流式优先**（现货 `stream.binance.com:9443/stream` + 永续 `fstream.binance.com/market/stream`），断线/缺口自动降级至 Keep-Alive 并发 REST 批拉取补齐（5s 短超时、2 次重试、HTTP 418 立即全局熔断）；同时内置 `RollingEvent1mCache`（`.live_cache/` 持久化 10 天滚动窗口）与**模型权重缓存**（按 `retrain_interval_windows` 定期重训而非每 5m 全量重训）。Shadow 模拟盘自动执行到期结算、连续权益恢复并写入 `data/event_demo.db`；运行日志独立轮转落盘至 `logs/event_contract/`：
 
 ```powershell
 # 1. Shadow 模拟盘（默认冠军 5m+15m 双周期，零资金 + 到期自动结算 + 写入 event_demo.db）
@@ -300,6 +300,7 @@
 | `--testnet` | `flag` | `false` | 配合 `--live` 强制路由至 Gate 测试网（`api-testnet.gateapi.io`，写入 `event_demo.db`） |
 | `--mainnet` | `flag` | `false` | 配合 `--live` 强制路由至 Gate 主网（`api.gateio.ws`，写入 `event_mainnet.db`） |
 | `--params-json` | `str` | 空 | 可选外部 `EventStrategyConfig` JSON 快照路径（覆盖 YAML 冠军参数） |
+| `--no-ws` | `flag` | `false` | 禁用双源 `kline_1m` WebSocket 流，仅使用 Keep-Alive 并发 REST 轮询兜底模式 |
 | `--once` | `flag` | `false` | 仅评估当前最新完成的一个整点窗口并退出 |
 | `--skip-preflight` | `flag` | `false` | 跳过启动前网络与行情连通性体检（默认强制预检，失败自动阻止启动） |
 

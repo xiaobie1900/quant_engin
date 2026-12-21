@@ -265,6 +265,143 @@ class RollingEvent1mCache:
     def get_cached(self, symbol: str, market: str) -> dict[str, np.ndarray]:
         return self._mem.get((symbol.upper(), market.lower()), {})
 
+    def _ensure_loaded(self, symbol: str, market: str, min_keep_ms: int) -> dict[str, np.ndarray]:
+        key = (symbol.upper(), market.lower())
+        cur = self._mem.get(key)
+        if not cur or len(cur.get("ts_open", ())) == 0:
+            cur = self._load_best_seed(key[0], key[1], min_keep_ms)
+            if cur:
+                self._mem[key] = cur
+        return cur or {}
+
+    def has_bar_at(self, symbol: str, market: str, ts_open_ms: int) -> bool:
+        """Return True if the exact 1m bar `ts_open_ms` is present in memory cache."""
+        cur = self._mem.get((symbol.upper(), market.lower()))
+        if not cur or len(cur.get("ts_open", ())) == 0:
+            return False
+        ts_arr = cur["ts_open"]
+        if int(ts_arr[-1]) == ts_open_ms:
+            return True
+        idx = int(np.searchsorted(ts_arr, ts_open_ms))
+        return idx < len(ts_arr) and int(ts_arr[idx]) == ts_open_ms
+
+    @staticmethod
+    def _compute_missing_ranges(
+        cur: dict[str, np.ndarray],
+        start_ms: int,
+        end_ms: int,
+    ) -> tuple[dict[str, np.ndarray], list[tuple[int, int]]]:
+        """Compute uncovered [range_start, range_end] gaps for [start_ms, end_ms]."""
+        step_ms = 60_000
+        if not cur or len(cur.get("ts_open", ())) == 0:
+            return {}, [(start_ms, end_ms)]
+        first_ts = int(cur["ts_open"][0])
+        last_ts = int(cur["ts_open"][-1])
+        # Stale cache older than entire lookback window -> fetch full window
+        if last_ts < start_ms - step_ms:
+            return {}, [(start_ms, end_ms)]
+        ranges: list[tuple[int, int]] = []
+        if first_ts > start_ms + step_ms:
+            ranges.append((start_ms, first_ts - step_ms))
+        if last_ts < end_ms:
+            ranges.append((last_ts + step_ms, end_ms))
+        return cur, [(rs, re_ts) for rs, re_ts in ranges if rs <= re_ts]
+
+    def ingest_closed_bar(
+        self,
+        symbol: str,
+        market: str,
+        raw_row: list[Any],
+        *,
+        min_ts_ms: int | None = None,
+        persist: bool = False,
+    ) -> bool:
+        """Fast-path append one closed 1m WebSocket bar into memory cache (deduped by ts_open)."""
+        key = (symbol.upper(), market.lower())
+        ts_open = int(raw_row[0])
+        cur = self._mem.get(key)
+        if not cur or len(cur.get("ts_open", ())) == 0:
+            updated = merge_1m_numpy(None, [raw_row], min_ts_ms=min_ts_ms)
+            self._mem[key] = updated
+            if persist and updated:
+                self._live_store.write_numpy(key[0], key[1], updated)
+            return True
+
+        last_ts = int(cur["ts_open"][-1])
+        if ts_open > last_ts:
+            # Common streaming case: strictly monotonic append without full mergesort
+            incoming = rows_to_1m_numpy([raw_row])
+            updated = {k: np.concatenate([cur[k], incoming[k]]) for k in NUMPY_COLUMNS}
+            if min_ts_ms is not None:
+                updated = trim_1m_numpy(updated, min_ts_ms)
+            self._mem[key] = updated
+            if persist and updated:
+                self._live_store.write_numpy(key[0], key[1], updated)
+            return True
+
+        # Out-of-order or duplicate timestamp -> safe merge override
+        updated = merge_1m_numpy(cur, [raw_row], min_ts_ms=min_ts_ms)
+        self._mem[key] = updated
+        if persist and updated:
+            self._live_store.write_numpy(key[0], key[1], updated)
+        return True
+
+    def persist_series(self, symbol: str, market: str) -> None:
+        """Flush one cached (symbol, market) 1m series to `.live_cache/` Parquet."""
+        key = (symbol.upper(), market.lower())
+        cur = self._mem.get(key)
+        if cur and len(cur.get("ts_open", ())) > 0:
+            self._live_store.write_numpy(key[0], key[1], cur)
+
+    def plan_missing_ranges(
+        self,
+        symbols: list[str] | tuple[str, ...],
+        start_ms: int,
+        end_ms: int,
+        *,
+        markets: tuple[str, ...] = ("spot", "perp"),
+    ) -> tuple[list[tuple[str, str, int, int]], dict[tuple[str, str], int]]:
+        """Seed all series from disk if needed and collect all missing REST gap requests."""
+        min_keep_ms = start_ms - 60_000
+        requests: list[tuple[str, str, int, int]] = []
+        cached_counts: dict[tuple[str, str], int] = {}
+        for sym in symbols:
+            su = sym.upper()
+            for mkt in markets:
+                ml = mkt.lower()
+                key = (su, ml)
+                cur = self._ensure_loaded(su, ml, min_keep_ms)
+                trimmed_cur, gaps = self._compute_missing_ranges(cur, start_ms, end_ms)
+                if not trimmed_cur and cur:
+                    self._mem[key] = {}
+                cached_counts[key] = len(trimmed_cur["ts_open"]) if trimmed_cur else 0
+                for rs, re_ts in gaps:
+                    requests.append((su, ml, rs, re_ts))
+        return requests, cached_counts
+
+    def apply_fetched_rows(
+        self,
+        symbol: str,
+        market: str,
+        new_rows: list[Any],
+        *,
+        start_ms: int,
+        persist: bool = True,
+    ) -> dict[str, np.ndarray]:
+        """Merge newly fetched REST rows into cache, trim to window, and optionally persist."""
+        key = (symbol.upper(), market.lower())
+        min_keep_ms = start_ms - 60_000
+        cur = self._mem.get(key) or {}
+        if new_rows:
+            cur = merge_1m_numpy(cur, new_rows, min_ts_ms=min_keep_ms)
+            self._mem[key] = cur
+            if persist and cur and len(cur.get("ts_open", ())) > 0:
+                self._live_store.write_numpy(key[0], key[1], cur)
+        elif cur:
+            cur = trim_1m_numpy(cur, min_keep_ms)
+            self._mem[key] = cur
+        return cur or {}
+
     def refresh_series(
         self,
         symbol: str,
@@ -280,52 +417,22 @@ class RollingEvent1mCache:
         Returns `(numpy_data, stats)` where stats contains `fetched_bars`, `cached_bars`, `http_calls`.
         """
         key = (symbol.upper(), market.lower())
-        step_ms = 60_000
-        # Keep 1 extra minute slack so boundary lookbacks never clip the opening bar
-        min_keep_ms = start_ms - step_ms
-
-        cur = self._mem.get(key)
-        if not cur or len(cur.get("ts_open", ())) == 0:
-            cur = self._load_best_seed(key[0], key[1], min_keep_ms)
-            if cur:
-                self._mem[key] = cur
-
-        ranges_to_fetch: list[tuple[int, int]] = []
-        if not cur or len(cur.get("ts_open", ())) == 0:
-            ranges_to_fetch.append((start_ms, end_ms))
-        else:
-            first_ts = int(cur["ts_open"][0])
-            last_ts = int(cur["ts_open"][-1])
-            # Stale cache older than entire lookback window -> fetch full window
-            if last_ts < start_ms - step_ms:
-                cur = {}
-                ranges_to_fetch.append((start_ms, end_ms))
-            else:
-                if first_ts > start_ms + step_ms:
-                    ranges_to_fetch.append((start_ms, first_ts - step_ms))
-                if last_ts < end_ms:
-                    ranges_to_fetch.append((last_ts + step_ms, end_ms))
+        min_keep_ms = start_ms - 60_000
+        cur = self._ensure_loaded(key[0], key[1], min_keep_ms)
+        cur, ranges_to_fetch = self._compute_missing_ranges(cur, start_ms, end_ms)
+        if not cur:
+            self._mem.pop(key, None)
 
         cached_before = len(cur["ts_open"]) if (cur and len(cur.get("ts_open", ())) > 0) else 0
         new_rows: list[Any] = []
         http_calls = 0
         for rs, re_ts in ranges_to_fetch:
-            if rs > re_ts:
-                continue
             http_calls += 1
             batch = fetch_range_fn(key[0], key[1], rs, re_ts)
             if batch:
                 new_rows.extend(batch)
 
-        if new_rows:
-            cur = merge_1m_numpy(cur, new_rows, min_ts_ms=min_keep_ms)
-            self._mem[key] = cur
-            if persist and cur and len(cur.get("ts_open", ())) > 0:
-                self._live_store.write_numpy(key[0], key[1], cur)
-        elif cur:
-            cur = trim_1m_numpy(cur, min_keep_ms)
-            self._mem[key] = cur
-
+        cur = self.apply_fetched_rows(key[0], key[1], new_rows, start_ms=start_ms, persist=persist)
         return cur or {}, {
             "fetched_bars": len(new_rows),
             "cached_bars": cached_before,
