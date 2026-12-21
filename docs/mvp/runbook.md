@@ -344,7 +344,7 @@
 
 ### Termux 手机后台守护运行（`scripts/termux/dashboard.sh`）
 
-使用 `setsid nohup` 脱离 SSH 会话（退出 SSH 不影响运行），并自动尝试申请 `termux-wake-lock` 降低 Android 杀后台概率；PID 与日志位于 `logs/dashboard/`：
+使用 `setsid nohup` 脱离 SSH 会话（退出 SSH 不影响运行），自动适配 Termux 原生 shell（通过 `proot-distro login debian` 调起 Debian 内的 `.venv`）与已进入 `proot` / 普通 Linux 环境，并自动申请 `termux-wake-lock` 降低 Android 杀后台概率；PID 与日志位于 `logs/dashboard/`：
 
 ```bash
 ./scripts/termux/dashboard.sh           # 后台启动（等同 start）
@@ -354,7 +354,7 @@
 ./scripts/termux/dashboard.sh stop      # 优雅停止工作台及其子进程并释放唤醒锁
 ```
 
-可选环境变量：`QE_HOST`（默认 `0.0.0.0`）、`QE_PORT`（默认 `8000`）、`QE_WAKE_LOCK`（默认 `1`，设 `0` 禁用唤醒锁）。
+可选环境变量：`QE_HOST`（默认 `0.0.0.0`）、`QE_PORT`（默认 `8000`）、`QE_WAKE_LOCK`（默认 `1`，设 `0` 禁用唤醒锁）、`QE_PROOT_DISTRO`（默认 `debian`）。
 
 ---
 
