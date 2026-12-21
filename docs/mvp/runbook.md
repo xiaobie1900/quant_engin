@@ -342,6 +342,20 @@
 | `--port` | `int` | `8000` | Web 服务端口（浏览器访问 `http://127.0.0.1:8000`） |
 | `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 
+### Termux 手机后台守护运行（`scripts/termux/dashboard.sh`）
+
+使用 `setsid nohup` 脱离 SSH 会话（退出 SSH 不影响运行），并自动尝试申请 `termux-wake-lock` 降低 Android 杀后台概率；PID 与日志位于 `logs/dashboard/`：
+
+```bash
+./scripts/termux/dashboard.sh           # 后台启动（等同 start）
+./scripts/termux/dashboard.sh status    # 查看工作台及下挂引擎运行状态
+./scripts/termux/dashboard.sh logs      # 实时跟踪日志（Ctrl+C 仅退出查看）
+./scripts/termux/dashboard.sh restart   # 优雅重启工作台
+./scripts/termux/dashboard.sh stop      # 优雅停止工作台及其子进程并释放唤醒锁
+```
+
+可选环境变量：`QE_HOST`（默认 `0.0.0.0`）、`QE_PORT`（默认 `8000`）、`QE_WAKE_LOCK`（默认 `1`，设 `0` 禁用唤醒锁）。
+
 ---
 
 ## 五、冠军参数版本归档与运行单元测试

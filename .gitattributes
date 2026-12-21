@@ -1,0 +1,2 @@
+# Ensure shell scripts always use LF line endings for Termux/Linux
+*.sh text eol=lf
