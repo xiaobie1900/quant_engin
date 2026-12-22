@@ -506,5 +506,5 @@ notifier:
     notify_on_signal: true    # 放行信号（APPROVED）通知
     notify_on_settle: true    # 到期结算通知
     notify_on_error: true     # 异常与 418 封禁告警
-    horizons: []              # 示例: ["5m", "15m"] 或仅 ["15m"]
+    horizons: ["15m", "5m"]              # 示例: ["5m", "15m"] 或仅 ["15m"]
     symbols: []               # 示例: ["BTCUSDT", "ETHUSDT"]
