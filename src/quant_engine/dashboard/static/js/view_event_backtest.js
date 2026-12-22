@@ -32,15 +32,11 @@ const state = {
 };
 
 function computeCli() {
-  if (state.horizon_mode === "dual_5m_15m") {
-    return ".\\.venv\\Scripts\\python.exe scripts/evolve_dual_horizon.py";
-  }
-  const w = state.horizon_mode === "5m" ? 5 : 15;
   const parts = [
     ".\\.venv\\Scripts\\python.exe",
     "scripts/run_event_backtest.py",
-    "--window-minutes",
-    String(w),
+    "--horizon",
+    state.horizon_mode,
     "--symbols",
     state.symbols.join(","),
     "--track",
@@ -53,8 +49,21 @@ function computeCli() {
     String(state.days),
     "--initial-equity",
     String(state.initial_equity),
+    "--min-ev",
+    String(state.min_ev),
   ];
-  if (!state.use_maker_entry) parts.push("--taker");
+  if (state.horizon_mode === "dual_5m_15m" || state.horizon_mode === "5m") {
+    parts.push("--min-prob-5m", String(state.min_prob_5m), "--stake-pct-5m", String(state.stake_pct_5m));
+  }
+  if (state.horizon_mode === "dual_5m_15m" || state.horizon_mode === "15m") {
+    parts.push("--min-prob-15m", String(state.min_prob_15m), "--stake-pct-15m", String(state.stake_pct_15m));
+  }
+  if (state.use_maker_entry) {
+    parts.push("--maker");
+  } else {
+    parts.push("--taker", "--taker-half-spread", String(state.taker_half_spread));
+  }
+  parts.push(state.use_champion_preset ? "--champion-preset" : "--no-champion-preset");
   if (!state.save_db) parts.push("--no-save-db");
   return parts.join(" ");
 }
@@ -334,13 +343,24 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
     state.taker_half_spread = v === "taker_stress" ? 0.01 : 0.0;
     updateCli();
   });
-  document.getElementById("ec-bt-days")?.addEventListener("change", (e) => { state.days = Number(e.target.value) || 30; updateCli(); });
-  document.getElementById("ec-bt-equity")?.addEventListener("change", (e) => { state.initial_equity = Number(e.target.value) || 1000; updateCli(); });
-  document.getElementById("ec-bt-p5")?.addEventListener("change", (e) => { state.min_prob_5m = Number(e.target.value) || 0.585; });
-  document.getElementById("ec-bt-s5")?.addEventListener("change", (e) => { state.stake_pct_5m = Number(e.target.value) || 0.011; });
-  document.getElementById("ec-bt-p15")?.addEventListener("change", (e) => { state.min_prob_15m = Number(e.target.value) || 0.605; });
-  document.getElementById("ec-bt-s15")?.addEventListener("change", (e) => { state.stake_pct_15m = Number(e.target.value) || 0.020; });
-  document.getElementById("ec-bt-champ-factors")?.addEventListener("change", (e) => { state.use_champion_preset = e.target.checked; });
+  const bindNum = (id, key, fallback) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const handler = (e) => {
+      const v = Number(e.target.value);
+      state[key] = Number.isFinite(v) && e.target.value !== "" ? v : fallback;
+      updateCli();
+    };
+    el.addEventListener("input", handler);
+    el.addEventListener("change", handler);
+  };
+  bindNum("ec-bt-days", "days", 30);
+  bindNum("ec-bt-equity", "initial_equity", 1000);
+  bindNum("ec-bt-p5", "min_prob_5m", 0.585);
+  bindNum("ec-bt-s5", "stake_pct_5m", 0.011);
+  bindNum("ec-bt-p15", "min_prob_15m", 0.605);
+  bindNum("ec-bt-s15", "stake_pct_15m", 0.020);
+  document.getElementById("ec-bt-champ-factors")?.addEventListener("change", (e) => { state.use_champion_preset = e.target.checked; updateCli(); });
   document.getElementById("ec-bt-save-db")?.addEventListener("change", (e) => { state.save_db = e.target.checked; updateCli(); });
   document.getElementById("ec-bt-copy-cli")?.addEventListener("click", () => copyText(computeCli()));
 

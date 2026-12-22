@@ -218,29 +218,39 @@
 
 ### 3.2 历史回测（`scripts/run_event_backtest.py`）
 
-运行单周期（`5m` 或 `15m`）严格因果回测，默认按 `run_id` 写入 `data/event_backtest.db` 并输出 30 日等效收益、裸等额 EV、胜率、MaxDD、MC95 与 Brier/ECE：
+运行单周期（`5m` / `15m`）或双周期（`dual_5m_15m`）严格因果回测，默认按 `run_id` 写入 `data/event_backtest.db` 并输出 30 日等效收益、裸等额 EV、胜率、MaxDD、MC95 与 Brier/ECE：
 
 ```powershell
-# 使用保守 Taker 费率在 SPOT_INDEX 轨道回测最近 30 天（15m / 5m）
+# 使用保守 Taker + 1tick 滑点压力在 SPOT_INDEX 轨道回测 5m+15m 双周期冠军预设（最近 30 天）
+.\.venv\Scripts\python.exe scripts/run_event_backtest.py --horizon dual_5m_15m --taker --taker-half-spread 0.01 --sizing fixed_pct --champion-preset --days 30
+# 单周期（15m / 5m）兼容写法
 .\.venv\Scripts\python.exe scripts/run_event_backtest.py --window-minutes 15 --taker --track SPOT_INDEX --mode anchor_5050_hold --days 30
 .\.venv\Scripts\python.exe scripts/run_event_backtest.py --window-minutes 5 --taker --sizing fixed_pct --days 30
 ```
 
 | 参数 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
+| `--horizon` | `str` | 空（回退至 `--window-minutes`） | 回测周期模式（`dual_5m_15m` / `5m` / `15m`），传入时覆盖 `--window-minutes` |
 | `--symbols` | `str` | `ETHUSDT,BTCUSDT,SOLUSDT,BNBUSDT,XRPUSDT,DOGEUSDT` | 逗号分隔的回测标的列表 |
-| `--window-minutes` | `int` | `15` | 事件合约窗口周期（`5` 或 `15` 分钟） |
+| `--window-minutes` | `int` | `15` | 单周期事件合约窗口（`5` 或 `15` 分钟；仅未传 `--horizon` 时生效） |
 | `--track` | `str` | `SPOT_INDEX` | 结算基准轨道（`SPOT_INDEX` 现货中间价 / `TWAP_60S` 60 秒 TWAP） |
 | `--mode` | `str` | `anchor_5050_hold` | 执行策略模式（`anchor_5050_hold` / `dynamic_edge_hold` / `intra_window_swing` / `hybrid_ensemble`） |
 | `--sizing` | `str` | `controlled_ladder` | 仓位管理模式（`fixed_pct` / `fractional_kelly` / `controlled_ladder`） |
 | `--maker` | `flag` | `true` | 按 Maker 限价挂单（`0%` 费率）模拟入场 |
 | `--taker` | `flag` | `false` | 强制按 Gate Taker 吃单费率 `0.07·p·(1-p)` 模拟入场（覆盖 `--maker`） |
+| `--taker-half-spread` | `str` | `0.01` | Taker 入场半点差压力缓冲（`0.01` ≈ `$0.5275/份`；`0.0` ≈ `$0.5175/份`） |
 | `--days` | `int` | `30` | 评估末尾最近 N 天数据 |
 | `--initial-equity` | `str` | `1000` | 初始账户权益（USDT） |
-| `--min-prob` | `str` | `0.56` | 最小模型校准胜率门槛 |
+| `--min-prob` | `str` | `0.56` | 单周期默认最小模型校准胜率门槛（未传 `--horizon` 时生效） |
+| `--min-prob-5m` / `--min-prob-15m` | `str` | `0.585` / `0.605` | `5m` 与 `15m` 最小校准胜率门槛 |
+| `--stake-pct-5m` / `--stake-pct-15m` | `str` | `0.011` / `0.020` | `5m` 与 `15m` 单笔基础仓位比例 |
+| `--max-concurrent-5m` / `--max-concurrent-15m` | `int` | `3` / `2` | `5m` 与 `15m` 同窗口相关性并发上限 |
+| `--daily-loss-limit` | `str` | `0.05` | UTC 日内亏损硬熔断比例 |
+| `--dd-half-size` | `str` | `0.09` | 触发自动半仓保护的回撤阈值 |
 | `--min-ev` | `str` | `0.04` | 最小每股净数学期望门槛 |
+| `--champion-preset` / `--no-champion-preset` | `flag` | `false` | 是否启用已验证 `DUAL_FIX_11_20_c3b` 冠军因子子集与模型权重 |
 | `--no-save-db` | `flag` | `false` | 跳过写入 `data/event_backtest.db` |
-| `--params-json` | `str` | 空 | 可选 `EventStrategyConfig` JSON 快照路径（传入时覆盖命令行策略参数） |
+| `--params-json` | `str` | 空 | 可选 `EventStrategyConfig` JSON 快照路径（仅单周期模式，传入时覆盖命令行策略参数） |
 | `--config` | `str` | 空 | 可选 YAML 配置文件路径 |
 
 ---

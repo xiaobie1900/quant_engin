@@ -423,3 +423,62 @@ def test_champion_version_archive_isolated_by_db_and_strategy(tmp_path: Path) ->
         assert all_pa["pa2_btc_other"].status == "ACTIVE"
     finally:
         pa_store.close()
+
+
+def test_build_event_backtest_cli_reflects_all_options() -> None:
+    from quant_engine.dashboard.event_tasks import build_event_backtest_cli
+    from quant_engine.dashboard.schemas import EventBacktestJobRequest
+
+    dual_req = EventBacktestJobRequest(
+        horizon_mode="dual_5m_15m",
+        symbols=["BTCUSDT", "ETHUSDT"],
+        settlement_track="TWAP_60S",
+        execution_mode="dynamic_edge_hold",
+        sizing_mode="controlled_ladder",
+        use_maker_entry=False,
+        taker_half_spread=0.01,
+        days=45,
+        initial_equity=2500.0,
+        min_prob_5m=0.59,
+        min_prob_15m=0.61,
+        min_ev=0.03,
+        stake_pct_5m=0.012,
+        stake_pct_15m=0.022,
+        use_champion_preset=True,
+        save_db=False,
+    )
+    cli_dual = build_event_backtest_cli(dual_req)
+    assert "scripts/run_event_backtest.py" in cli_dual
+    assert "evolve_dual_horizon.py" not in cli_dual
+    for token in (
+        "--horizon dual_5m_15m",
+        "--symbols BTCUSDT,ETHUSDT",
+        "--track TWAP_60S",
+        "--mode dynamic_edge_hold",
+        "--sizing controlled_ladder",
+        "--days 45",
+        "--initial-equity 2500.0",
+        "--min-ev 0.03",
+        "--min-prob-5m 0.59",
+        "--stake-pct-5m 0.012",
+        "--min-prob-15m 0.61",
+        "--stake-pct-15m 0.022",
+        "--taker --taker-half-spread 0.01",
+        "--champion-preset",
+        "--no-save-db",
+    ):
+        assert token in cli_dual
+
+    single_req = EventBacktestJobRequest(
+        horizon_mode="5m",
+        symbols=["SOLUSDT"],
+        use_maker_entry=True,
+        use_champion_preset=False,
+        save_db=True,
+    )
+    cli_5m = build_event_backtest_cli(single_req)
+    assert "--horizon 5m" in cli_5m
+    assert "--min-prob-5m" in cli_5m and "--min-prob-15m" not in cli_5m
+    assert "--maker" in cli_5m and "--taker" not in cli_5m
+    assert "--no-champion-preset" in cli_5m
+    assert "--no-save-db" not in cli_5m

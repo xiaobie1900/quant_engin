@@ -123,14 +123,11 @@ def _format_sse(event: str, payload: dict[str, Any]) -> str:
 
 
 def build_event_backtest_cli(req: EventBacktestJobRequest) -> str:
-    if req.horizon_mode == "dual_5m_15m":
-        return ".\\.venv\\Scripts\\python.exe scripts/evolve_dual_horizon.py"
-    w = 5 if req.horizon_mode == "5m" else 15
     parts = [
         ".\\.venv\\Scripts\\python.exe",
         "scripts/run_event_backtest.py",
-        "--window-minutes",
-        str(w),
+        "--horizon",
+        req.horizon_mode,
         "--symbols",
         ",".join(req.symbols),
         "--track",
@@ -143,9 +140,21 @@ def build_event_backtest_cli(req: EventBacktestJobRequest) -> str:
         str(req.days),
         "--initial-equity",
         str(req.initial_equity),
+        "--min-ev",
+        str(req.min_ev),
     ]
-    if not req.use_maker_entry:
-        parts.append("--taker")
+    if req.horizon_mode in ("dual_5m_15m", "5m"):
+        parts.extend(["--min-prob-5m", str(req.min_prob_5m), "--stake-pct-5m", str(req.stake_pct_5m)])
+    if req.horizon_mode in ("dual_5m_15m", "15m"):
+        parts.extend(["--min-prob-15m", str(req.min_prob_15m), "--stake-pct-15m", str(req.stake_pct_15m)])
+    if req.use_maker_entry:
+        parts.append("--maker")
+    else:
+        parts.extend(["--taker", "--taker-half-spread", str(req.taker_half_spread)])
+    if req.use_champion_preset:
+        parts.append("--champion-preset")
+    else:
+        parts.append("--no-champion-preset")
     if not req.save_db:
         parts.append("--no-save-db")
     return " ".join(parts)
