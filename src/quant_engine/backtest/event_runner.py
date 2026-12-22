@@ -761,6 +761,11 @@ class MultiHorizonEventRunner:
             equity=self.initial_equity,
             peak_equity=self.initial_equity,
         )
+        # Isolate recovery ladder & cooldown per horizon so e.g. a 5m loss never escalates 15m sizing
+        horizon_ladder_states: list[dict[str, int]] = [
+            {"ladder_step": 0, "cooldown_remaining_windows": 0, "consecutive_losses": 0}
+            for _ in self.runners
+        ]
         # Active open positions awaiting expiry: list of dicts
         open_positions: list[dict[str, Any]] = []
         trades: list[EventTradeRecord] = []
@@ -782,9 +787,16 @@ class MultiHorizonEventRunner:
             due.sort(key=lambda p: (p["exit_ts"], p["symbol"]))
             for pos in due:
                 runner = self.runners[pos["h_i"]]
+                h_state = horizon_ladder_states[pos["h_i"]]
                 net_pnl: Decimal = pos["net_pnl"]
                 total_fees += pos["entry_fee"] + pos["exit_fee"]
+                shared_account.ladder_step = h_state["ladder_step"]
+                shared_account.cooldown_remaining_windows = h_state["cooldown_remaining_windows"]
+                shared_account.consecutive_losses = h_state["consecutive_losses"]
                 runner.risk_gate.on_trade_settled(shared_account, net_pnl, pos["ladder_step"])
+                h_state["ladder_step"] = shared_account.ladder_step
+                h_state["cooldown_remaining_windows"] = shared_account.cooldown_remaining_windows
+                h_state["consecutive_losses"] = shared_account.consecutive_losses
                 # Enforce global daily circuit breaker
                 if shared_account.day_start_equity > ZERO:
                     dloss = (shared_account.day_start_equity - shared_account.equity) / shared_account.day_start_equity
@@ -824,8 +836,13 @@ class MultiHorizonEventRunner:
             # 1. Settle all positions whose expiry <= cur_ts BEFORE evaluating new entries at cur_ts
             _settle_due(cur_ts)
 
-            # Sync UTC day reset across shared account
+            # Sync UTC day reset across shared account; decrement each horizon's cooldown only on its own boundary
+            shared_account.cooldown_remaining_windows = 0
             self.runners[0].risk_gate.on_new_window(shared_account, cur_ts)
+            for h_idx, h_runner in enumerate(self.runners):
+                w_ms_h = h_runner.config.window_minutes * 60_000
+                if cur_ts % w_ms_h == 0 and horizon_ladder_states[h_idx]["cooldown_remaining_windows"] > 0:
+                    horizon_ladder_states[h_idx]["cooldown_remaining_windows"] -= 1
             if shared_account.daily_halted:
                 continue
 
@@ -880,6 +897,10 @@ class MultiHorizonEventRunner:
                             continue
                         maker_fills += 1
 
+                    h_state = horizon_ladder_states[h_i]
+                    shared_account.ladder_step = h_state["ladder_step"]
+                    shared_account.cooldown_remaining_windows = h_state["cooldown_remaining_windows"]
+                    shared_account.consecutive_losses = h_state["consecutive_losses"]
                     approval = runner.risk_gate.evaluate(plan, shared_account)
                     if not approval.approved:
                         reject_reasons[approval.reject_reason] = reject_reasons.get(approval.reject_reason, 0) + 1

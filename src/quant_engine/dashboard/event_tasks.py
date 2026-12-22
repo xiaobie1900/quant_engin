@@ -59,6 +59,7 @@ EVENT_DEFAULT_SYMBOLS: tuple[str, ...] = (
 )
 
 # Validated 5m + 15m Dual-Horizon Champion factor subsets & weights (DUAL_FIX_11_20_c3b)
+# Note: 5m strictly uses F16_lorentzian_knn_prob and excludes F12/F18/F19 per dual_horizon_champion_report.json
 CHAMPION_5M_FACTORS: tuple[str, ...] = (
     "F01_twap_spot_lead_basis",
     "F02_perp_spot_basis_z60",
@@ -71,10 +72,10 @@ CHAMPION_5M_FACTORS: tuple[str, ...] = (
     "F09_mtf_ema_ribbon_alignment",
     "F10_vwap_sigma_deviation",
     "F11_bb_kc_squeeze_momentum",
-    "F12_true_ofi_perp_minus_spot",
     "F13_whale_trade_size_shock",
     "F14_connors_rsi_exhaustion",
     "F15_har_rv_and_vr_regime",
+    "F16_lorentzian_knn_prob",
     "F17_basis_d1_shock",
     "F20_btc_lead_basis_and_ret3m",
 )

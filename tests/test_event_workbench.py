@@ -482,3 +482,16 @@ def test_build_event_backtest_cli_reflects_all_options() -> None:
     assert "--maker" in cli_5m and "--taker" not in cli_5m
     assert "--no-champion-preset" in cli_5m
     assert "--no-save-db" not in cli_5m
+
+
+def test_champion_5m_factors_matches_validated_report() -> None:
+    from quant_engine.dashboard.event_tasks import CHAMPION_15M_FACTORS, CHAMPION_5M_FACTORS
+
+    assert len(CHAMPION_5M_FACTORS) == 17
+    assert "F16_lorentzian_knn_prob" in CHAMPION_5M_FACTORS
+    assert "F12_true_ofi_perp_minus_spot" not in CHAMPION_5M_FACTORS
+    assert "F18_mkt_mr_30m_consensus" not in CHAMPION_5M_FACTORS
+    assert "F19_idio_mr_30m_residual" not in CHAMPION_5M_FACTORS
+    assert len(CHAMPION_15M_FACTORS) == 16
+    assert "F12_true_ofi_perp_minus_spot" in CHAMPION_15M_FACTORS
+    assert "F16_lorentzian_knn_prob" in CHAMPION_15M_FACTORS

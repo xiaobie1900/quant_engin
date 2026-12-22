@@ -239,6 +239,88 @@ def test_event_risk_gate_controlled_ladder_hard_cap_and_daily_halt() -> None:
     assert not ap_halt.approved and ap_halt.reject_reason == "DAILY_LOSS_LIMIT_HALT"
 
 
+def test_multi_horizon_runner_isolates_ladder_step_per_horizon() -> None:
+    """A 5m loss in MultiHorizonEventRunner must NOT escalate the 15m horizon's ladder_step."""
+    import numpy as np
+    from quant_engine.backtest.event_runner import MultiHorizonEventRunner
+    from quant_engine.strategy.event_contract.factors import ALL_EVENT_FACTORS, EventFactorDataset
+
+    def _make_ds(sym: str, win_min: int, ts_starts: list[int], y_spot: list[float]) -> EventFactorDataset:
+        w_ms = win_min * 60_000
+        n_bars = len(ts_starts) * win_min + 2
+        ts_open = np.arange(ts_starts[0] - 60_000, ts_starts[0] - 60_000 + n_bars * 60_000, 60_000, dtype=np.int64)
+        closes = np.full(n_bars, 100.0, dtype=np.float64)
+        return EventFactorDataset(
+            symbol=sym,
+            window_minutes=win_min,
+            ts_open=ts_open,
+            spot_open=closes,
+            spot_high=closes,
+            spot_low=closes,
+            spot_close=closes,
+            spot_ohlc4=closes,
+            spot_vol=np.full(n_bars, 10.0, dtype=np.float64),
+            spot_taker_buy_vol=np.full(n_bars, 5.0, dtype=np.float64),
+            perp_close=closes,
+            perp_vol=np.full(n_bars, 10.0, dtype=np.float64),
+            perp_taker_buy_vol=np.full(n_bars, 5.0, dtype=np.float64),
+            sigma_1m=np.full(n_bars, 0.001, dtype=np.float64),
+            factor_names=ALL_EVENT_FACTORS,
+            bar_factors=np.zeros((n_bars, len(ALL_EVENT_FACTORS)), dtype=np.float64),
+            window_start_indices=np.array([1 + i * win_min for i in range(len(ts_starts))], dtype=np.int64),
+            window_start_ts=np.array(ts_starts, dtype=np.int64),
+            window_end_ts=np.array([t + w_ms for t in ts_starts], dtype=np.int64),
+            strike_spot=np.full(len(ts_starts), 100.0, dtype=np.float64),
+            strike_twap=np.full(len(ts_starts), 100.0, dtype=np.float64),
+            y_up_spot=np.array(y_spot, dtype=np.float64),
+            y_up_twap=np.array(y_spot, dtype=np.float64),
+        )
+
+    t0 = 1_700_000_400_000
+    ts_5m = [t0, t0 + 300_000, t0 + 600_000, t0 + 900_000]
+    ts_15m = [t0, t0 + 900_000]
+    ds5 = {"BTCUSDT": _make_ds("BTCUSDT", 5, ts_5m, [0.0, 0.0, 0.0, 1.0])}
+    ds15 = {"BTCUSDT": _make_ds("BTCUSDT", 15, ts_15m, [1.0, 1.0])}
+
+    cfg5 = EventStrategyConfig(
+        symbols=("BTCUSDT",),
+        window_minutes=5,
+        sizing_mode=EventSizingMode.CONTROLLED_LADDER,
+        base_stake_pct=Decimal("0.01"),
+        max_stake_pct=Decimal("0.05"),
+        ladder_max_steps=2,
+        ladder_multipliers=(Decimal("1.0"), Decimal("1.5"), Decimal("2.0")),
+        ladder_min_prob_boost=Decimal("0.0"),
+        min_prob_win=Decimal("0.55"),
+        min_ev_per_share=Decimal("0.01"),
+        min_model_agreement=Decimal("0.1"),
+        daily_loss_limit_pct=Decimal("0.20"),
+    )
+    cfg15 = cfg5.model_copy(update=dict(window_minutes=15))
+
+    p5 = {"BTCUSDT": ({i: 0.65 for i in range(len(ts_5m))}, {i: 0.9 for i in range(len(ts_5m))})}
+    p15 = {"BTCUSDT": ({i: 0.65 for i in range(len(ts_15m))}, {i: 0.9 for i in range(len(ts_15m))})}
+
+    runner = MultiHorizonEventRunner(
+        [cfg5, cfg15],
+        initial_equity=Decimal("1000"),
+        global_daily_loss_limit_pct=Decimal("0.20"),
+        global_max_open_risk_pct=Decimal("0.20"),
+    )
+    rep = runner.run(
+        [ds5, ds15],
+        eval_start_ts=t0,
+        eval_end_ts=t0 + 900_000,
+        precomputed_preds_by_horizon=[p5, p15],
+        mc_simulations=0,
+    )
+    trades_15m = [t for t in rep.trades if t.regime_tag == "15m"]
+    trades_5m = [t for t in rep.trades if t.regime_tag == "5m"]
+    assert len(trades_15m) == 2
+    assert all(t.ladder_step == 0 for t in trades_15m)
+    assert [t.ladder_step for t in trades_5m[:3]] == [0, 1, 2]
+
+
 def test_registry_and_gate_v4_dry_run_adapter() -> None:
     """ec_v1 must be registered in default_strategy_registry and Gate adapter must sign & dry-run cleanly."""
     assert default_strategy_registry.has("ec_v1")
