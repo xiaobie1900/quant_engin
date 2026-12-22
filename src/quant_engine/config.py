@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from quant_engine.domain.enums import AssetClass, EnvMode, SessionCalendar, Timeframe
@@ -688,10 +688,44 @@ class GateConfig(BaseModel):
         return self.testnet_base_url if self.use_testnet else self.mainnet_base_url
 
 
+class EventNotifierFilterConfig(BaseModel):
+    """Per-horizon and per-symbol notification filter scoped exclusively to Event Contracts (ec_v1)."""
+
+    enabled: bool = True
+    notify_on_signal: bool = True
+    notify_on_settle: bool = True
+    notify_on_error: bool = True
+    # Empty list means "allow all" horizons / symbols
+    horizons: list[str] = Field(default_factory=list)
+    symbols: list[str] = Field(default_factory=list)
+
+    @field_validator("horizons")
+    @classmethod
+    def _clean_horizons(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(item.strip().lower() for item in v if item.strip()))
+
+    @field_validator("symbols")
+    @classmethod
+    def _clean_symbols(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(item.strip().upper() for item in v if item.strip()))
+
+    def allows_event(self, horizon_tag: str, symbol: str) -> bool:
+        """Return True when the given event-contract horizon and symbol pass configured filters."""
+        if not self.enabled:
+            return False
+        if self.horizons and horizon_tag.strip().lower() not in self.horizons:
+            return False
+        if self.symbols and symbol.strip().upper() not in self.symbols:
+            return False
+        return True
+
+
 class NotifierConfig(BaseModel):
     feishu_webhook_url: str = ""
+    feishu_secret: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    event_contract: EventNotifierFilterConfig = Field(default_factory=EventNotifierFilterConfig)
 
 
 class ReconciliationConfig(BaseModel):

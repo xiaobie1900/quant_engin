@@ -37,7 +37,7 @@ if str(ROOT / "src") not in sys.path:
 from quant_engine.adapters.connectivity import format_preflight_failure_text, run_preflight_check
 from quant_engine.adapters.event_ws import BinanceDual1mWSFeed
 from quant_engine.adapters.gate_event import GateApiCredentials, GateEventExecutor
-from quant_engine.adapters.notifier import build_notifier
+from quant_engine.adapters.notifier import EventContractNotifier, build_notifier
 from quant_engine.adapters.rich_kline_fetcher import BinanceIpBannedError, RichKlineFetcher
 from quant_engine.config import AppConfig
 from quant_engine.dashboard.event_tasks import CHAMPION_5M_FACTORS, CHAMPION_15M_FACTORS
@@ -312,7 +312,24 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
     rolling_cache = RollingEvent1mCache(Path(app_cfg.storage.parquet_dir) / "event_1m")
     extractor = EventFactorExtractor()
     risk_gates = {h: EventRiskGate(c) for h, c in horizon_list}
-    notifier = build_notifier(app_cfg.notifier, app_cfg.proxy)
+    notifier_filter = app_cfg.notifier.event_contract.model_copy(deep=True)
+    if args.notify_horizons:
+        notifier_filter.horizons = [h.strip().lower() for h in args.notify_horizons.split(",") if h.strip()]
+    if args.notify_symbols:
+        notifier_filter.symbols = [s.strip().upper() for s in args.notify_symbols.split(",") if s.strip()]
+    event_notifier = EventContractNotifier(
+        build_notifier(app_cfg.notifier, app_cfg.proxy),
+        notifier_filter,
+    )
+    feishu_state = (
+        f"已配置({'已启用签名' if app_cfg.notifier.feishu_secret else '无签名'})"
+        if app_cfg.notifier.feishu_webhook_url
+        else "未配置"
+    )
+    print(
+        f"[NOTIFIER] 飞书={feishu_state} | {event_notifier.describe_rules()}",
+        flush=True,
+    )
     account = _restore_continuous_account(event_store, Decimal(args.equity))
     open_shadow_positions: list[dict[str, Any]] = []
     # In-memory cache of fitted engines keyed by (horizon_tag, symbol) -> (last_train_ts_ms, engine)
@@ -419,7 +436,9 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                 if ip_banned:
                     for key, err in errors_by_key.items():
                         if isinstance(err, BinanceIpBannedError):
-                            print(f"  [BAN] {key[0]}:{key[1]} 命中币安 HTTP 418 封禁，已立即中止本轮剩余 HTTP 拉取: {err}", flush=True)
+                            ban_msg = f"{key[0]}:{key[1]} 命中币安 HTTP 418 封禁，已立即中止本轮剩余 HTTP 拉取: {err}"
+                            print(f"  [BAN] {ban_msg}", flush=True)
+                            event_notifier.notify_error(f"ec_v1 {mode_label} 异常告警", ban_msg)
                             break
                 for key, err in errors_by_key.items():
                     if not isinstance(err, BinanceIpBannedError):
@@ -478,7 +497,12 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                         f"net={settled_rec.net_pnl_usdt:+.2f}U | eq={settled_rec.equity_after:.2f}U"
                     )
                     print(f"  {settle_msg}", flush=True)
-                    notifier.send(f"ec_v1 {mode_label} 结算", settle_msg)
+                    event_notifier.notify_settle(
+                        pos["horizon_tag"],
+                        sym_p,
+                        f"ec_v1 {mode_label} 结算 ({pos['horizon_tag']} {sym_p})",
+                        settle_msg,
+                    )
                 open_shadow_positions = still_open
 
             for h_tag, h_cfg in due_horizons:
@@ -601,13 +625,34 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                                         }
                                     )
                                 msg = (
-                                    f"{sym} {h_tag} {plan.outcome.value} "
-                                    f"@ {plan.limit_price} x {approval.shares}张 ({approval.stake_usdt}U) | {plan.rationale_summary}"
+                                    f"标的: {sym} | 周期: {h_tag} | 方向: {plan.outcome.value}\n"
+                                    f"入场: {plan.limit_price} × {approval.shares}张 ({approval.stake_usdt} U)\n"
+                                    f"模型胜率: {plan.model_prob_win:.3f} | 净EV: {plan.net_ev_per_share:+.4f}/份\n"
+                                    f"依据: {plan.rationale_summary}"
                                 )
-                                notifier.send(f"ec_v1 {mode_label}", msg)
-                                print(f"    -> Order result: {res.get('status')}", flush=True)
+                                event_notifier.notify_signal(
+                                    h_tag,
+                                    sym,
+                                    f"ec_v1 {mode_label} 信号 ({h_tag} {sym} {plan.outcome.value})",
+                                    msg,
+                                )
+                                order_status = str(res.get("status", ""))
+                                print(f"    -> Order result: {order_status}", flush=True)
+                                if not dry_run and order_status.upper() in {"ERROR", "FAILED", "REJECTED"}:
+                                    event_notifier.notify_error(
+                                        f"ec_v1 {mode_label} 下单异常 ({h_tag} {sym})",
+                                        f"状态: {order_status}\n详情: {res}",
+                                        horizon_tag=h_tag,
+                                        symbol=sym,
+                                    )
                     except Exception as exc:
                         print(f"  [ERR] [{h_tag}] {sym}: {exc}", flush=True)
+                        event_notifier.notify_error(
+                            f"ec_v1 {mode_label} 异常告警 ({h_tag} {sym})",
+                            f"评估异常: {type(exc).__name__}: {exc}",
+                            horizon_tag=h_tag,
+                            symbol=sym,
+                        )
 
                 total_delay_s = (time.time() * 1000.0 - cur_boundary) / 1000.0
                 print(
@@ -670,6 +715,18 @@ def main() -> None:
         action="store_true",
         default=False,
         help="Skip startup network & market-data connectivity preflight check",
+    )
+    parser.add_argument(
+        "--notify-horizons",
+        type=str,
+        default=None,
+        help="Comma-separated event horizons to notify (e.g. '5m,15m' or '15m'; overrides YAML/env)",
+    )
+    parser.add_argument(
+        "--notify-symbols",
+        type=str,
+        default=None,
+        help="Comma-separated symbols to notify (e.g. 'BTCUSDT,ETHUSDT'; overrides YAML/env)",
     )
     args = parser.parse_args()
     asyncio.run(_run_event_loop(args))

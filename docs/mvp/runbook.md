@@ -313,6 +313,17 @@
 | `--no-ws` | `flag` | `false` | 禁用双源 `kline_1m` WebSocket 流，仅使用 Keep-Alive 并发 REST 轮询兜底模式 |
 | `--once` | `flag` | `false` | 仅评估当前最新完成的一个整点窗口并退出 |
 | `--skip-preflight` | `flag` | `false` | 跳过启动前网络与行情连通性体检（默认强制预检，失败自动阻止启动） |
+| `--notify-horizons` | `str` | 空 | 覆盖 YAML/env 的通知周期筛选（逗号分隔，如 `15m` 或 `5m,15m`） |
+| `--notify-symbols` | `str` | 空 | 覆盖 YAML/env 的通知标的筛选（逗号分隔，如 `BTCUSDT,ETHUSDT`） |
+
+#### 通知连通性测试（`scripts/test_notifier.py`）
+
+在 `.env` 配置 `QE_NOTIFIER__FEISHU_WEBHOOK_URL`（若机器人开启签名校验，同时填写 `QE_NOTIFIER__FEISHU_SECRET`）后，可单独验证飞书/Telegram 推送及 `notifier.event_contract` 筛选规则：
+
+```powershell
+.\.venv\Scripts\python.exe scripts/test_notifier.py
+.\.venv\Scripts\python.exe scripts/test_notifier.py --title "测试标题" --message "测试内容"
+```
 
 ---
 

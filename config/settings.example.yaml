@@ -494,3 +494,17 @@ strategy:
           weight_gated: 0.25
           weight_gbdt: 0.10
       symbols: {}
+
+# ==============================================================================
+# 事件合约（ec_v1）飞书 / Telegram 通知筛选配置
+# 说明：敏感凭证（feishu_webhook_url / feishu_secret）统一放在 .env 中；
+#       horizons / symbols 留空列表 [] 表示不限制（全部推送）。
+# ==============================================================================
+notifier:
+  event_contract:
+    enabled: true
+    notify_on_signal: true    # 放行信号（APPROVED）通知
+    notify_on_settle: true    # 到期结算通知
+    notify_on_error: true     # 异常与 418 封禁告警
+    horizons: []              # 示例: ["5m", "15m"] 或仅 ["15m"]
+    symbols: []               # 示例: ["BTCUSDT", "ETHUSDT"]
