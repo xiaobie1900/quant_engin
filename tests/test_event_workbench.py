@@ -497,6 +497,22 @@ def test_champion_5m_factors_matches_validated_report() -> None:
     assert "F16_lorentzian_knn_prob" in CHAMPION_15M_FACTORS
 
 
+def test_event_live_skip_preflight_passthrough() -> None:
+    from quant_engine.dashboard.event_tasks import EventLiveDaemonController, build_event_live_cli
+    from quant_engine.dashboard.schemas import EventLiveDaemonStartRequest
+
+    ctrl = EventLiveDaemonController(project_root=".")
+    req_default = EventLiveDaemonStartRequest(mode="shadow", horizon_mode="dual_5m_15m", equity=1000.0)
+    assert "--skip-preflight" not in build_event_live_cli(req_default)
+    assert "--skip-preflight" not in ctrl._default_command_builder(req_default)
+
+    req_skip = EventLiveDaemonStartRequest(
+        mode="shadow", horizon_mode="dual_5m_15m", equity=1000.0, skip_preflight=True
+    )
+    assert "--skip-preflight" in build_event_live_cli(req_skip)
+    assert "--skip-preflight" in ctrl._default_command_builder(req_skip)
+
+
 def _make_1m_kline(ts_open: int, close: float = 100.0) -> list:
     return [
         ts_open,

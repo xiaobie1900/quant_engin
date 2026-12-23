@@ -218,6 +218,8 @@ def build_event_live_cli(req: EventLiveDaemonStartRequest) -> str:
         parts.extend(["--live", "--mainnet"])
     elif req.live:
         parts.append("--live")
+    if req.skip_preflight:
+        parts.append("--skip-preflight")
     return " ".join(parts)
 
 
@@ -926,6 +928,8 @@ class EventLiveDaemonController:
             cmd.extend(["--live", "--mainnet"])
         elif req.live:
             cmd.append("--live")
+        if req.skip_preflight:
+            cmd.append("--skip-preflight")
         return cmd
 
     def _is_running_unlocked(self) -> bool:
