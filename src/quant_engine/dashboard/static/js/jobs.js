@@ -24,6 +24,43 @@ export function fmtTs(ms) {
   return cst.toISOString().replace("T", " ").slice(0, 16) + " CST";
 }
 
+// Lightweight Charts always treats numeric Unix timestamps as UTC.
+// Apply these formatters to display Beijing time (UTC+8 / CST) on both crosshair and X-axis
+// without shifting underlying epoch seconds (so markers stay aligned with API payloads).
+export function makeCstChartTimeOptions(timeScaleExtra = {}) {
+  const toCstIso = (time) => {
+    if (typeof time === "number") {
+      return new Date((time + 8 * 3600) * 1000).toISOString();
+    }
+    if (time && typeof time === "object" && "year" in time) {
+      const mm = String(time.month).padStart(2, "0");
+      const dd = String(time.day).padStart(2, "0");
+      return `${time.year}-${mm}-${dd}T00:00:00.000Z`;
+    }
+    return null;
+  };
+  return {
+    localization: {
+      timeFormatter: (time) => {
+        const iso = toCstIso(time);
+        return iso ? `${iso.slice(0, 10)} ${iso.slice(11, 16)} CST` : String(time ?? "");
+      },
+    },
+    timeScale: {
+      ...timeScaleExtra,
+      tickMarkFormatter: (time, tickMarkType) => {
+        const iso = toCstIso(time);
+        if (!iso) return String(time ?? "");
+        if (tickMarkType === 0) return iso.slice(0, 4); // Year
+        if (tickMarkType === 1) return iso.slice(0, 7); // Month
+        if (tickMarkType === 2) return iso.slice(5, 10); // DayOfMonth
+        if (tickMarkType === 4) return iso.slice(11, 19); // TimeWithSeconds
+        return iso.slice(11, 16); // Time (HH:mm)
+      },
+    },
+  };
+}
+
 export function fmtClock(ms) {
   if (!ms) return "--:--:--";
   const d = new Date(ms);

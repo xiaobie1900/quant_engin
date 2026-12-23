@@ -4,7 +4,7 @@
  * - DEMO / MAINNET: continuous monotonic timeline (`event_demo.db` / `event_mainnet.db`), NO session split
  */
 
-import { apiGet, escHtml, fmtTs, fmtTsUtc, showToast } from "./jobs.js";
+import { apiGet, escHtml, fmtTs, fmtTsUtc, makeCstChartTimeOptions, showToast } from "./jobs.js";
 
 let currentEnv = "BACKTEST";
 let currentRunId = "";
@@ -48,7 +48,7 @@ function renderEquityChart(points) {
     layout: { background: { color: c.bg }, textColor: c.text },
     grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
     rightPriceScale: { borderColor: c.border },
-    timeScale: { borderColor: c.border, timeVisible: true, secondsVisible: false },
+    ...makeCstChartTimeOptions({ borderColor: c.border, timeVisible: true, secondsVisible: false }),
   });
   equitySeries = equityChart.addAreaSeries({
     lineColor: "#3b82f6",
@@ -103,7 +103,7 @@ async function inspectTradeWindow(trade) {
       layout: { background: { color: c.bg }, textColor: c.text },
       grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
       rightPriceScale: { borderColor: c.border },
-      timeScale: { borderColor: c.border, timeVisible: true, secondsVisible: false },
+      ...makeCstChartTimeOptions({ borderColor: c.border, timeVisible: true, secondsVisible: false }),
     });
     windowCandleSeries = windowChart.addCandlestickSeries({
       upColor: "#089981",
@@ -387,7 +387,10 @@ export function initEventReviewView() {
 
       <div style="display:grid;grid-template-columns:1.45fr 1fr;gap:12px;">
         <div class="card">
-          <div class="card-header"><div class="card-title">📈 账户权益曲线 (Equity Curve)</div></div>
+          <div class="card-header">
+            <div class="card-title">📈 账户权益曲线 (Equity Curve)</div>
+            <span class="muted" style="font-size:11px;">北京时间 (UTC+8)</span>
+          </div>
           <div class="card-body" style="padding:8px;"><div id="ec-rev-equity-chart" style="height:230px;"></div></div>
         </div>
         <div class="card">
