@@ -3,6 +3,8 @@
 from decimal import Decimal
 from typing import Any
 
+import numpy as np
+
 from quant_engine.domain.enums import MarketRegime, Timeframe
 from quant_engine.domain.event_models import (
     EventOrderBookQuote,
@@ -17,6 +19,68 @@ from quant_engine.strategy.event_contract.policies import create_execution_polic
 from quant_engine.strategy.event_contract.probability import EventProbabilityEnsemble
 from quant_engine.strategy.htf_context import KeyZoneRegistry
 from quant_engine.strategy.ports import OpposingLevelProvider, PositionAdvisor
+
+
+def fit_pooled_event_ensemble(
+    datasets: dict[str, EventFactorDataset],
+    config: EventStrategyConfig,
+    *,
+    train_start_ts: int,
+    train_end_ts: int,
+    active_symbols: list[str] | tuple[str, ...] | None = None,
+    min_samples: int = 200,
+) -> tuple[EventProbabilityEnsemble | None, int]:
+    """Train a shared cross-symbol calibrated ensemble strictly on [train_start_ts, train_end_ts].
+
+    Shared by both backtest (`EventBacktestRunner`) and live (`run_event_live.py`) to guarantee
+    training/calibration isomorphism. Always trains on `y_up_spot` so on `TWAP_60S` the model
+    outputs pure residual alpha over BSM fair value instead of double-counting spot-TWAP basis.
+    """
+    name_to_idx = {name: i for i, name in enumerate(ALL_EVENT_FACTORS)}
+    active_cols = [name_to_idx[n] for n in config.enabled_factors if n in name_to_idx]
+    if not active_cols:
+        active_cols = list(range(len(ALL_EVENT_FACTORS)))
+    regime_names = ("F15_har_rv_and_vr_regime",)
+    regime_sub_idx = tuple(
+        pos for pos, col_i in enumerate(active_cols) if ALL_EVENT_FACTORS[col_i] in regime_names
+    )
+
+    symbols = list(active_symbols) if active_symbols is not None else list(datasets.keys())
+    X_parts: list[np.ndarray] = []
+    y_parts: list[np.ndarray] = []
+    for sym in symbols:
+        ds = datasets.get(sym)
+        if ds is None or len(ds.window_start_ts) == 0:
+            continue
+        ts_arr = ds.window_start_ts
+        mask = (ts_arr >= train_start_ts) & (ts_arr <= train_end_ts)
+        if np.any(mask):
+            X_all = ds.bar_factors[ds.window_start_indices - 1]
+            X_parts.append(X_all[mask])
+            y_parts.append(ds.y_up_spot[mask])
+
+    if not X_parts:
+        return None, 0
+    X_tr = np.vstack(X_parts)
+    y_tr = np.concatenate(y_parts)
+    if len(y_tr) < min_samples:
+        return None, int(len(y_tr))
+
+    model = EventProbabilityEnsemble(
+        l2_reg=config.l2_reg,
+        gbdt_n_estimators=config.gbdt_n_estimators,
+        gbdt_learning_rate=config.gbdt_learning_rate,
+        gbdt_max_depth=config.gbdt_max_depth,
+        gbdt_min_leaf=config.gbdt_min_leaf,
+        weight_logistic=config.weight_logistic,
+        weight_gated=config.weight_gated,
+        weight_gbdt=config.weight_gbdt,
+        calibration_method=config.calibration_method,
+        regime_col_indices=regime_sub_idx,
+        active_col_indices=active_cols,
+    )
+    model.fit(X_tr, y_tr)
+    return model, int(len(y_tr))
 
 
 class EventContractEngine:

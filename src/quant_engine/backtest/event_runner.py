@@ -29,6 +29,7 @@ from quant_engine.domain.event_models import (
 )
 from quant_engine.risk.event_gate import EventRiskAccountState, EventRiskGate
 from quant_engine.strategy.event_contract.config import ALL_EVENT_FACTORS, EventStrategyConfig
+from quant_engine.strategy.event_contract.engine import fit_pooled_event_ensemble
 from quant_engine.strategy.event_contract.factors import EventFactorDataset, EventFactorExtractor
 from quant_engine.strategy.event_contract.policies import create_execution_policy
 from quant_engine.strategy.event_contract.probability import EventProbabilityEnsemble
@@ -175,27 +176,13 @@ class EventBacktestRunner:
         Pooling 6 standardized symbols increases per-fold binary training samples by 6x (~25k windows),
         dramatically sharpening tail probability calibration while enforcing strict timestamp purging.
         """
-        name_to_idx = {name: i for i, name in enumerate(ALL_EVENT_FACTORS)}
-        active_cols = [name_to_idx[n] for n in self.config.enabled_factors if n in name_to_idx]
-        if not active_cols:
-            active_cols = list(range(len(ALL_EVENT_FACTORS)))
-        regime_names = ("F15_har_rv_and_vr_regime",)
-        regime_sub_idx = tuple(
-            pos for pos, col_i in enumerate(active_cols) if ALL_EVENT_FACTORS[col_i] in regime_names
-        )
-
         # Pre-extract per-symbol arrays
-        # IMPORTANT: Always train the directional alpha model on `y_up_spot` (future 15m drift from S_T0)
-        # so that on TWAP_60S the model outputs pure residual alpha over BSM fair value rather than
-        # double-counting the already-priced-in (S_T0 - Start_TWAP) basis!
         sym_X: dict[str, np.ndarray] = {}
-        sym_y: dict[str, np.ndarray] = {}
         sym_ts: dict[str, np.ndarray] = {}
         all_eval_ts_set: set[int] = set()
         for s in active_syms:
             ds = datasets[s]
             sym_X[s] = ds.bar_factors[ds.window_start_indices - 1]
-            sym_y[s] = ds.y_up_spot
             sym_ts[s] = ds.window_start_ts
             mask = (ds.window_start_ts >= eval_start_ts) & (ds.window_start_ts <= eval_end_ts)
             for t in ds.window_start_ts[mask]:
@@ -219,38 +206,14 @@ class EventBacktestRunner:
             tr_end_ts = cursor_ts - purge_ms
             tr_start_ts = tr_end_ts - lookback_ms
 
-            X_parts = []
-            y_parts = []
-            for s in active_syms:
-                ts_arr = sym_ts[s]
-                m = (ts_arr >= tr_start_ts) & (ts_arr <= tr_end_ts)
-                if np.any(m):
-                    X_parts.append(sym_X[s][m])
-                    y_parts.append(sym_y[s][m])
-
-            if X_parts:
-                X_tr = np.vstack(X_parts)
-                y_tr = np.concatenate(y_parts)
-            else:
-                X_tr = np.empty((0, len(ALL_EVENT_FACTORS)))
-                y_tr = np.empty((0,))
-
-            model: EventProbabilityEnsemble | None = None
-            if len(y_tr) >= 200:
-                model = EventProbabilityEnsemble(
-                    l2_reg=self.config.l2_reg,
-                    gbdt_n_estimators=self.config.gbdt_n_estimators,
-                    gbdt_learning_rate=self.config.gbdt_learning_rate,
-                    gbdt_max_depth=self.config.gbdt_max_depth,
-                    gbdt_min_leaf=self.config.gbdt_min_leaf,
-                    weight_logistic=self.config.weight_logistic,
-                    weight_gated=self.config.weight_gated,
-                    weight_gbdt=self.config.weight_gbdt,
-                    calibration_method=self.config.calibration_method,
-                    regime_col_indices=regime_sub_idx,
-                    active_col_indices=active_cols,
-                )
-                model.fit(X_tr, y_tr)
+            model, _sample_count = fit_pooled_event_ensemble(
+                datasets,
+                self.config,
+                train_start_ts=tr_start_ts,
+                train_end_ts=tr_end_ts,
+                active_symbols=active_syms,
+                min_samples=200,
+            )
 
             for s in active_syms:
                 ts_arr = sym_ts[s]

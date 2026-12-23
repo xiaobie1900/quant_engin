@@ -645,3 +645,131 @@ def test_event_data_sync_merges_live_cache_and_delta_without_overwrite(tmp_path:
     assert int(persisted["ts_open"][0]) == main_end - 9 * step
     assert float(persisted["close"][0]) == 100.0
     assert float(persisted["close"][-1]) == 300.0
+
+
+def test_restore_continuous_account_preserves_daily_halt_and_resets_next_utc_day(tmp_path: Path) -> None:
+    import sys
+    from datetime import datetime, timezone
+
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from run_event_live import _restore_continuous_account
+
+    demo_store = EventSQLiteStore(tmp_path / "event_demo.db", env_mode=EnvMode.DEMO)
+    try:
+        d1_ts = int(datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        d2_ts = int(datetime(2026, 12, 23, 5, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        d2_later_ts = int(datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        d3_ts = int(datetime(2026, 12, 24, 0, 5, tzinfo=timezone.utc).timestamp() * 1000)
+
+        # Day 1 ends at 1000.00; Day 2 loses 55.00 (-5.5% >= 5.0%) -> must halt on same UTC day restart
+        demo_store.save_trades(
+            "s1",
+            [
+                _sample_trade("t_d1", window_start_ts=d1_ts, net_pnl="0.00", equity_after="1000.00"),
+                _sample_trade("t_d2", window_start_ts=d2_ts, net_pnl="-55.00", equity_after="945.00"),
+            ],
+        )
+
+        same_day = _restore_continuous_account(
+            demo_store,
+            Decimal("1000.00"),
+            as_of_ts_ms=d2_later_ts,
+            daily_loss_limit_pct=Decimal("0.05"),
+        )
+        assert same_day.current_day_utc == "2026-12-23"
+        assert same_day.day_start_equity == Decimal("1000.00")
+        assert same_day.equity == Decimal("945.00")
+        assert same_day.daily_halted is True
+
+        # Next UTC day starts fresh from 945.00 with daily_halted=False
+        next_day = _restore_continuous_account(
+            demo_store,
+            Decimal("1000.00"),
+            as_of_ts_ms=d3_ts,
+            daily_loss_limit_pct=Decimal("0.05"),
+        )
+        assert next_day.current_day_utc == "2026-12-24"
+        assert next_day.day_start_equity == Decimal("945.00")
+        assert next_day.equity == Decimal("945.00")
+        assert next_day.daily_halted is False
+    finally:
+        demo_store.close()
+
+
+def test_fit_pooled_event_ensemble_pools_multiple_symbols_and_respects_bounds() -> None:
+    import numpy as np
+    from quant_engine.strategy.event_contract.config import ALL_EVENT_FACTORS, EventStrategyConfig
+    from quant_engine.strategy.event_contract.engine import fit_pooled_event_ensemble
+    from quant_engine.strategy.event_contract.factors import EventFactorDataset
+
+    rng = np.random.default_rng(42)
+    step = 300_000
+    n_win = 140
+    base_ts = 1_700_000_000_000
+    n_feat = len(ALL_EVENT_FACTORS)
+
+    datasets: dict[str, EventFactorDataset] = {}
+    for sym_idx, sym in enumerate(("BTCUSDT", "ETHUSDT")):
+        n_bars = n_win + 2
+        w_idx = np.arange(1, n_win + 1, dtype=np.int64)
+        w_ts = np.array([base_ts + i * step for i in range(n_win)], dtype=np.int64)
+        feats = rng.normal(0.0, 1.0, size=(n_bars, n_feat))
+        # Strong linear signal in F02 so pooled model learns clean weights & non-collapsed Platt
+        logits = 1.4 * feats[w_idx - 1, 1] + (0.05 * sym_idx)
+        y = (logits > 0).astype(np.float64)
+        zeros = np.zeros(n_bars, dtype=np.float64)
+        datasets[sym] = EventFactorDataset(
+            symbol=sym,
+            window_minutes=5,
+            ts_open=np.arange(n_bars, dtype=np.int64) * 60_000,
+            spot_open=zeros,
+            spot_high=zeros,
+            spot_low=zeros,
+            spot_close=zeros,
+            spot_vol=zeros,
+            spot_taker_buy_vol=zeros,
+            spot_ohlc4=zeros,
+            perp_close=zeros,
+            perp_vol=zeros,
+            perp_taker_buy_vol=zeros,
+            sigma_1m=zeros,
+            factor_names=ALL_EVENT_FACTORS,
+            bar_factors=feats,
+            window_start_indices=w_idx,
+            window_start_ts=w_ts,
+            window_end_ts=w_ts + step,
+            y_up_spot=y,
+            y_up_twap=y,
+            strike_spot=np.zeros(n_win, dtype=np.float64),
+            strike_twap=np.zeros(n_win, dtype=np.float64),
+        )
+
+    cfg = EventStrategyConfig(
+        window_minutes=5,
+        weight_logistic=1.0,
+        weight_gated=0.0,
+        weight_gbdt=0.0,
+        l2_reg=20.0,
+        calibration_method="platt",
+    )
+    # Train on first 110 windows per symbol -> 220 pooled samples (single symbol would fail min_samples=200!)
+    model, sample_count = fit_pooled_event_ensemble(
+        datasets,
+        cfg,
+        train_start_ts=base_ts,
+        train_end_ts=base_ts + 109 * step,
+        active_symbols=("BTCUSDT", "ETHUSDT"),
+        min_samples=200,
+    )
+    assert model is not None
+    assert sample_count == 220
+    assert "platt(" in model.calibration_summary()
+    # Directionally strong positive vs negative signal must separate cleanly
+    x_pos = np.zeros(n_feat)
+    x_pos[1] = 2.0
+    x_neg = np.zeros(n_feat)
+    x_neg[1] = -2.0
+    assert model.predict_one(x_pos).prob_up > 0.65
+    assert model.predict_one(x_neg).prob_up < 0.35

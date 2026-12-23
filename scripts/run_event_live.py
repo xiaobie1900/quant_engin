@@ -52,7 +52,11 @@ from quant_engine.domain.event_models import (
     ZERO,
 )
 from quant_engine.risk.event_gate import EventRiskAccountState, EventRiskGate
-from quant_engine.storage.event_parquet_store import RollingEvent1mCache, rows_to_1m_numpy
+from quant_engine.storage.event_parquet_store import (
+    RollingEvent1mCache,
+    read_event_1m_with_live_cache,
+    rows_to_1m_numpy,
+)
 from quant_engine.storage.event_sqlite_store import (
     EventRunRecord,
     EventSignalAuditRecord,
@@ -60,8 +64,9 @@ from quant_engine.storage.event_sqlite_store import (
 )
 from quant_engine.storage.file_logger import install_process_file_logger
 from quant_engine.strategy.event_contract.config import EventStrategyConfig
-from quant_engine.strategy.event_contract.engine import EventContractEngine
+from quant_engine.strategy.event_contract.engine import EventContractEngine, fit_pooled_event_ensemble
 from quant_engine.strategy.event_contract.factors import EventFactorExtractor
+from quant_engine.strategy.event_contract.probability import EventProbabilityEnsemble
 
 
 def _to_np(rows: list[Any]) -> dict[str, np.ndarray]:
@@ -161,14 +166,138 @@ def settle_shadow_position(
 def _restore_continuous_account(
     event_store: EventSQLiteStore,
     fallback_equity: Decimal,
+    *,
+    as_of_ts_ms: int | None = None,
+    daily_loss_limit_pct: Decimal | None = None,
 ) -> EventRiskAccountState:
-    """Restore latest continuous equity & peak watermark from event_demo.db / event_mainnet.db."""
+    """Restore equity, peak watermark, and current UTC-day circuit-breaker state from SQLite."""
     past = event_store.list_trades()
     if not past:
-        return EventRiskAccountState(equity=fallback_equity, peak_equity=fallback_equity)
+        state = EventRiskAccountState(equity=fallback_equity, peak_equity=fallback_equity)
+        if as_of_ts_ms is not None:
+            state.current_day_utc = EventRiskGate._utc_day(as_of_ts_ms)
+            state.day_start_equity = fallback_equity
+        return state
+
     latest_eq = past[-1].equity_after
     peak_eq = max([fallback_equity] + [t.equity_after for t in past])
-    return EventRiskAccountState(equity=latest_eq, peak_equity=peak_eq)
+    state = EventRiskAccountState(equity=latest_eq, peak_equity=peak_eq)
+
+    if as_of_ts_ms is not None:
+        today_utc = EventRiskGate._utc_day(as_of_ts_ms)
+        state.current_day_utc = today_utc
+        # Determine today's UTC opening equity from the last trade settled strictly before today_utc
+        prev_day_equity: Decimal | None = None
+        any_today = False
+        for t in past:
+            t_day = EventRiskGate._utc_day(t.exit_ts or t.window_start_ts)
+            if t_day < today_utc:
+                prev_day_equity = t.equity_after
+            elif t_day == today_utc:
+                any_today = True
+        if prev_day_equity is not None:
+            state.day_start_equity = prev_day_equity
+        elif any_today:
+            state.day_start_equity = fallback_equity
+        else:
+            state.day_start_equity = latest_eq
+
+        if daily_loss_limit_pct is not None and state.day_start_equity > ZERO:
+            daily_loss_pct = (state.day_start_equity - state.equity) / state.day_start_equity
+            if daily_loss_pct >= daily_loss_limit_pct:
+                state.daily_halted = True
+
+    return state
+
+
+def _fit_live_pooled_model(
+    event_1m_dir: Path,
+    extractor: EventFactorExtractor,
+    h_cfg: EventStrategyConfig,
+    cur_boundary_ms: int,
+    fallback_datasets: dict[str, Any],
+) -> tuple[EventProbabilityEnsemble | None, dict[str, Any]]:
+    """Train a shared 6-symbol pooled ensemble matching backtest (`train_lookback_windows`).
+
+    Reads merged `event_1m/` + `.live_cache/` strictly when retraining is due so normal
+    5m inference loops stay lightweight in memory.
+    """
+    w_ms = h_cfg.window_minutes * 60_000
+    purge_ms = max(1, h_cfg.purge_windows) * w_ms
+    tr_end_ts = cur_boundary_ms - purge_ms
+    tr_start_ts = tr_end_ts - h_cfg.train_lookback_windows * w_ms
+    warmup_pad_ms = max(h_cfg.knn_lookback_windows * w_ms, 2 * 86_400_000)
+    load_start_ts = tr_start_ts - warmup_pad_ms
+
+    train_datasets: dict[str, Any] = {}
+    for sym in h_cfg.symbols:
+        sp = read_event_1m_with_live_cache(
+            event_1m_dir,
+            sym,
+            "spot",
+            start_ts=load_start_ts,
+            end_ts=cur_boundary_ms - 60_000,
+        )
+        pp = read_event_1m_with_live_cache(
+            event_1m_dir,
+            sym,
+            "perp",
+            start_ts=load_start_ts,
+            end_ts=cur_boundary_ms - 60_000,
+        )
+        if not sp or not pp or len(sp.get("ts_open", ())) < 500 or len(pp.get("ts_open", ())) < 500:
+            continue
+        ds = extractor.build_dataset(
+            sym,
+            sp,
+            pp,
+            window_minutes=h_cfg.window_minutes,
+            knn_lookback_windows=h_cfg.knn_lookback_windows,
+            knn_k=h_cfg.knn_k,
+        )
+        if len(ds.window_start_indices) >= 120:
+            train_datasets[sym] = ds
+
+    if train_datasets:
+        extractor.enrich_cross_asset_factors(train_datasets)
+        model, sample_count = fit_pooled_event_ensemble(
+            train_datasets,
+            h_cfg,
+            train_start_ts=tr_start_ts,
+            train_end_ts=tr_end_ts,
+            active_symbols=list(train_datasets.keys()),
+            min_samples=200,
+        )
+        if model is not None:
+            min_ts = min(int(d.window_start_ts[0]) for d in train_datasets.values())
+            eff_start = max(tr_start_ts, min_ts)
+            span_days = max(0.0, (tr_end_ts - eff_start) / 86_400_000.0)
+            return model, {
+                "samples": sample_count,
+                "symbols": len(train_datasets),
+                "span_days": span_days,
+                "calibration": model.calibration_summary(),
+                "source": "pooled_archive",
+            }
+
+    # Fallback: pool the in-memory rolling datasets if the main 45d archive is unavailable
+    model, sample_count = fit_pooled_event_ensemble(
+        fallback_datasets,
+        h_cfg,
+        train_start_ts=tr_start_ts,
+        train_end_ts=tr_end_ts,
+        active_symbols=list(fallback_datasets.keys()),
+        min_samples=200,
+    )
+    if model is not None:
+        return model, {
+            "samples": sample_count,
+            "symbols": len(fallback_datasets),
+            "span_days": 10.0,
+            "calibration": model.calibration_summary(),
+            "source": "rolling_fallback",
+        }
+    return None, {"samples": 0, "symbols": 0, "span_days": 0.0, "calibration": "none", "source": "none"}
 
 
 def _load_champion_horizon_configs(
@@ -309,7 +438,8 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
 
     executor = GateEventExecutor(credentials=creds, proxy_config=app_cfg.proxy)
     fetcher = RichKlineFetcher(proxy_config=app_cfg.proxy, concurrency=6, default_max_retries=2)
-    rolling_cache = RollingEvent1mCache(Path(app_cfg.storage.parquet_dir) / "event_1m")
+    event_1m_dir = Path(app_cfg.storage.parquet_dir) / "event_1m"
+    rolling_cache = RollingEvent1mCache(event_1m_dir)
     extractor = EventFactorExtractor()
     risk_gates = {h: EventRiskGate(c) for h, c in horizon_list}
     notifier_filter = app_cfg.notifier.event_contract.model_copy(deep=True)
@@ -330,10 +460,21 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
         f"[NOTIFIER] 飞书={feishu_state} | {event_notifier.describe_rules()}",
         flush=True,
     )
-    account = _restore_continuous_account(event_store, Decimal(args.equity))
+    startup_ms = int(time.time() * 1000)
+    account = _restore_continuous_account(
+        event_store,
+        Decimal(args.equity),
+        as_of_ts_ms=startup_ms,
+        daily_loss_limit_pct=primary_cfg.daily_loss_limit_pct,
+    )
+    day_pnl_pct = (
+        float((account.equity - account.day_start_equity) / account.day_start_equity * Decimal("100"))
+        if account.day_start_equity > ZERO
+        else 0.0
+    )
     open_shadow_positions: list[dict[str, Any]] = []
-    # In-memory cache of fitted engines keyed by (horizon_tag, symbol) -> (last_train_ts_ms, engine)
-    model_cache: dict[tuple[str, str], tuple[int, EventContractEngine]] = {}
+    # In-memory cache of shared cross-symbol pooled ensembles keyed by horizon_tag -> (last_train_ts_ms, ensemble)
+    pooled_model_cache: dict[str, tuple[int, EventProbabilityEnsemble]] = {}
 
     all_symbols = tuple(dict.fromkeys(s for _, c in horizon_list for s in c.symbols))
     dirty_series: set[tuple[str, str]] = set()
@@ -356,7 +497,9 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
     print(
         f"[run_event_live] Started ec_v1 | run_id={session_id} | Mode={mode_label} | Feed={feed_mode} "
         f"| Endpoint={creds.effective_base_url} | Horizon={horizon_mode} | Track={primary_cfg.settlement_track.value} "
-        f"| Policy={primary_cfg.execution_mode.value} | Equity={account.equity:.2f}U (Peak={account.peak_equity:.2f}U)",
+        f"| Policy={primary_cfg.execution_mode.value} | Equity={account.equity:.2f}U (Peak={account.peak_equity:.2f}U) "
+        f"| UTCDay={account.current_day_utc} DayStart={account.day_start_equity:.2f}U "
+        f"DailyPnL={day_pnl_pct:+.2f}% Halted={account.daily_halted}",
         flush=True,
     )
     for h_tag, h_cfg in horizon_list:
@@ -531,18 +674,42 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                     continue
                 extractor.enrich_cross_asset_factors(datasets)
 
-                fit_count = 0
+                # Train/reuse shared cross-symbol pooled ensemble (isomorphic with backtest WFO)
+                cached_pooled = pooled_model_cache.get(h_tag)
+                retrained = False
+                if cached_pooled is None or should_retrain_model(cached_pooled[0], cur_boundary, h_cfg):
+                    t_fit = time.perf_counter()
+                    pooled_model, fit_meta = _fit_live_pooled_model(
+                        event_1m_dir,
+                        extractor,
+                        h_cfg,
+                        cur_boundary,
+                        datasets,
+                    )
+                    if pooled_model is None:
+                        print(f"  [ERR] [{h_tag}] Pooled model fit returned None, skipping round.", flush=True)
+                        continue
+                    pooled_model_cache[h_tag] = (cur_boundary, pooled_model)
+                    retrained = True
+                    print(
+                        f"  [RETRAIN:{h_tag}] src={fit_meta['source']} | samples={fit_meta['samples']:,} "
+                        f"| syms={fit_meta['symbols']}/{len(h_cfg.symbols)} | span={fit_meta['span_days']:.1f}d "
+                        f"| {fit_meta['calibration']} | fit={time.perf_counter() - t_fit:.2f}s",
+                        flush=True,
+                    )
+                    if fit_meta["source"] == "rolling_fallback":
+                        print(
+                            f"  [WARN] [{h_tag}] Main archive missing/short; fell back to 10d rolling pool "
+                            "(run sync_event_data or incremental sync to restore 45d WFO parity).",
+                            flush=True,
+                        )
+                else:
+                    pooled_model = cached_pooled[1]
+
+                fit_count = 1 if retrained else 0
                 for sym, ds in datasets.items():
                     try:
-                        cache_key = (h_tag, sym)
-                        cached_entry = model_cache.get(cache_key)
-                        if cached_entry is None or should_retrain_model(cached_entry[0], cur_boundary, h_cfg):
-                            eng = EventContractEngine(symbol=sym, params=h_cfg.model_dump())
-                            eng.fit_from_dataset(ds, end_window_idx=len(ds.window_start_indices))
-                            model_cache[cache_key] = (cur_boundary, eng)
-                            fit_count += 1
-                        else:
-                            eng = cached_entry[1]
+                        eng = EventContractEngine(symbol=sym, params=h_cfg.model_dump())
 
                         last_idx = len(ds.spot_close) - 1
                         fair_up = Decimal("0.50")
@@ -562,7 +729,7 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                             fair_prob_up=fair_up,
                             half_spread_taker=h_cfg.taker_half_spread,
                         )
-                        pred = eng._ensemble.predict_one(ds.bar_factors[last_idx])  # type: ignore[union-attr]
+                        pred = pooled_model.predict_one(ds.bar_factors[last_idx])
                         plan = eng.policy.evaluate_entry(
                             symbol=sym,
                             minute_in_window=0,
@@ -656,7 +823,7 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
 
                 total_delay_s = (time.time() * 1000.0 - cur_boundary) / 1000.0
                 print(
-                    f"  [EVAL:{h_tag}] retrain={fit_count}/{len(datasets)} | calc={time.perf_counter() - t_calc:.2f}s | "
+                    f"  [EVAL:{h_tag}] retrain={fit_count}/1(pooled) | calc={time.perf_counter() - t_calc:.2f}s | "
                     f"delay=+{total_delay_s:.2f}s",
                     flush=True,
                 )

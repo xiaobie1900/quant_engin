@@ -277,6 +277,14 @@ class EventProbabilityEnsemble:
         self._m_gbdt: _ShallowGBDTClassifier | None = None
         self._calibrator: _PlattCalibrator | _IsotonicCalibrator | None = None
 
+    def calibration_summary(self) -> str:
+        """Compact human-readable calibration diagnostics for live/backtest telemetry."""
+        if isinstance(self._calibrator, _PlattCalibrator):
+            return f"platt(a={self._calibrator.a:.3f},b={self._calibrator.b:+.3f})"
+        if isinstance(self._calibrator, _IsotonicCalibrator):
+            return f"isotonic(knots={len(self._calibrator.x_knots)})"
+        return "uncalibrated"
+
     def _standardize(self, X: np.ndarray, *, fit: bool = False) -> np.ndarray:
         if self.active_col_indices is not None:
             Xs = X[:, self.active_col_indices]
