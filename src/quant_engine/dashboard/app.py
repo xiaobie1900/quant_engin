@@ -44,7 +44,7 @@ from quant_engine.dashboard.schemas import (
 )
 from quant_engine.dashboard.tasks import LiveDaemonController, WorkbenchTaskManager
 from quant_engine.domain.enums import DataSliceMode, EnvMode, OrderPurpose, Timeframe
-from quant_engine.storage.event_parquet_store import EventParquetStore
+from quant_engine.storage.event_parquet_store import read_event_1m_with_live_cache
 from quant_engine.storage.event_sqlite_store import EventSQLiteStore
 from quant_engine.storage.sqlite_store import SQLiteStore
 from quant_engine.strategy.registry import default_strategy_registry
@@ -1081,14 +1081,17 @@ def create_app(
         start_ts: int = Query(...),
         end_ts: int = Query(...),
     ) -> dict[str, Any]:
-        """Return 1m spot bars around an event window for single-trade chart inspection."""
-        pq_store = EventParquetStore(Path(cfg.storage.parquet_dir) / "event_1m")
-        data = pq_store.read_numpy(symbol.upper(), "spot")
+        """Return 1m spot bars around an event window (merging main archive and `.live_cache/`)."""
+        data = read_event_1m_with_live_cache(
+            Path(cfg.storage.parquet_dir) / "event_1m",
+            symbol.upper(),
+            "spot",
+            start_ts=start_ts,
+            end_ts=end_ts,
+        )
         if not data or len(data.get("ts_open", [])) == 0:
             return {"symbol": symbol.upper(), "bars": []}
         ts_arr = data["ts_open"]
-        mask = (ts_arr >= start_ts) & (ts_arr <= end_ts)
-        idxs = mask.nonzero()[0]
         bars = [
             {
                 "time": int(ts_arr[i]) // 1000,
@@ -1098,7 +1101,7 @@ def create_app(
                 "close": float(data["close"][i]),
                 "volume": float(data["volume"][i]),
             }
-            for i in idxs
+            for i in range(len(ts_arr))
         ]
         return {"symbol": symbol.upper(), "bars": bars}
 

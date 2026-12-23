@@ -31,20 +31,51 @@ function updateTopbarEcPill(st) {
   }
 }
 
+function formatLagClass(lagMin) {
+  if (lagMin === null || lagMin === undefined) return "muted";
+  if (lagMin <= 10) return "pos";
+  if (lagMin > 60) return "muted";
+  return "";
+}
+
+function buildCacheTooltip(info) {
+  if (!info || !info.exists) return "无缓存";
+  const parts = [];
+  if (info.main_exists) {
+    parts.push(`主库(event_1m): ${info.main_bar_count.toLocaleString()} 根 · 最新 ${fmtTs(info.main_last_ts)} (滞后 ${formatLag(info.main_lag_minutes)})`);
+  }
+  if (info.live_exists) {
+    parts.push(`实时缓存(.live_cache): ${info.live_bar_count.toLocaleString()} 根 · 最新 ${fmtTs(info.live_last_ts)} (滞后 ${formatLag(info.live_lag_minutes)})`);
+  }
+  return parts.join("\n");
+}
+
 function renderEventParquetCard(list) {
   const host = document.getElementById("ec-ops-pq-body");
   if (!host) return;
+  const anyLiveNewer = (list || []).some((i) => i.spot?.source === "live_cache" || i.perp?.source === "live_cache");
   const rows = (list || [])
-    .map(
-      (item) => `<tr>
+    .map((item) => {
+      const sp = item.spot || {};
+      const pp = item.perp || {};
+      const tip = escHtml(buildCacheTooltip(sp));
+      const srcBadge =
+        sp.source === "live_cache"
+          ? ` <span class="badge APPROVED" style="font-size:9px;padding:1px 4px;vertical-align:middle;" title="${tip}">LIVE</span>`
+          : "";
+      return `<tr>
         <td class="mono" style="font-weight:600;">${escHtml(item.symbol)}</td>
-        <td class="num">${item.spot?.exists ? item.spot.bar_count.toLocaleString() : "0"}</td>
-        <td class="num">${item.perp?.exists ? item.perp.bar_count.toLocaleString() : "0"}</td>
-        <td class="mono" style="font-size:11px;">${item.spot?.last_ts ? fmtTs(item.spot.last_ts) : "-"}</td>
-        <td class="num">${formatLag(item.spot?.lag_minutes)}</td>
-      </tr>`
-    )
+        <td class="num" title="${tip}">${sp.exists ? sp.bar_count.toLocaleString() : "0"}</td>
+        <td class="num" title="${escHtml(buildCacheTooltip(pp))}">${pp.exists ? pp.bar_count.toLocaleString() : "0"}</td>
+        <td class="mono" style="font-size:11px;" title="${tip}">${sp.last_ts ? fmtTs(sp.last_ts) : "-"}${srcBadge}</td>
+        <td class="num ${formatLagClass(sp.lag_minutes)}" title="${tip}">${formatLag(sp.lag_minutes)}</td>
+      </tr>`;
+    })
     .join("");
+
+  const noteHtml = anyLiveNewer
+    ? `<div class="muted" style="font-size:11px;margin-top:8px;">ℹ️ 实时引擎将最新 1m K 线滚动保存至 <span class="mono">.live_cache/</span>（10d 窗口，免重写大文件）；上表已合并显示最新进度，点「增量同步」可归并至主库。</div>`
+    : "";
 
   host.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
@@ -60,6 +91,7 @@ function renderEventParquetCard(list) {
         <tbody>${rows || '<tr><td colspan="5" class="muted">暂无 1m 缓存</td></tr>'}</tbody>
       </table>
     </div>
+    ${noteHtml}
   `;
 
   document.getElementById("ec-ops-sync-all")?.addEventListener("click", async () => {

@@ -5,7 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from quant_engine.storage.event_parquet_store import EventParquetStore, RollingEvent1mCache, merge_1m_numpy
+from quant_engine.storage.event_parquet_store import (
+    EventParquetStore,
+    RollingEvent1mCache,
+    merge_1m_numpy,
+    read_event_1m_with_live_cache,
+)
 
 
 def _make_row(ts_open: int, close: float = 100.0) -> list[Any]:
@@ -122,3 +127,36 @@ def test_rolling_cache_cold_start_and_stale_seed_refetch(tmp_path: Path) -> None
     assert calls == [(far_s, far_e)]
     assert st2["fetched_bars"] == 5
     assert list(data2["ts_open"]) == [far_s + i * step for i in range(5)]
+
+
+def test_read_event_1m_with_live_cache_merges_and_prefers_live(tmp_path: Path) -> None:
+    t0 = 1_700_000_000_000
+    step = 60_000
+    base_dir = tmp_path / "event_1m"
+    live_dir = base_dir / ".live_cache"
+    main_store = EventParquetStore(base_dir)
+    live_store = EventParquetStore(live_dir)
+
+    # Main holds bars 0..4, live cache holds bars 3..7 with updated close at bar 4
+    main_store.write_raw_rows("BTCUSDT", "spot", [_make_row(t0 + i * step, 100.0 + i) for i in range(5)])
+    live_rows = [_make_row(t0 + i * step, 200.0 + i) for i in range(3, 8)]
+    live_store.write_raw_rows("BTCUSDT", "spot", live_rows)
+
+    merged = read_event_1m_with_live_cache(base_dir, "BTCUSDT", "spot")
+    assert list(merged["ts_open"]) == [t0 + i * step for i in range(8)]
+    # Bar 2 comes from main (102.0), bar 4 comes from live cache (204.0), bar 7 from live (207.0)
+    assert float(merged["close"][2]) == 102.0
+    assert float(merged["close"][4]) == 204.0
+    assert float(merged["close"][7]) == 207.0
+
+    # Time range slicing spans seamlessly across main and live cache
+    sliced = read_event_1m_with_live_cache(
+        base_dir,
+        "BTCUSDT",
+        "spot",
+        start_ts=t0 + 1 * step,
+        end_ts=t0 + 6 * step,
+    )
+    assert list(sliced["ts_open"]) == [t0 + i * step for i in range(1, 7)]
+    assert float(sliced["close"][0]) == 101.0
+    assert float(sliced["close"][-1]) == 206.0

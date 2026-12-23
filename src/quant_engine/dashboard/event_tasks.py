@@ -39,7 +39,11 @@ from quant_engine.domain.event_models import (
     EventSettlementTrack,
     EventSizingMode,
 )
-from quant_engine.storage.event_parquet_store import EventParquetStore
+from quant_engine.storage.event_parquet_store import (
+    EventParquetStore,
+    merge_1m_arrays,
+    rows_to_1m_numpy,
+)
 from quant_engine.storage.event_sqlite_store import (
     EventExperimentRecord,
     EventParamVersionRecord,
@@ -217,38 +221,103 @@ def build_event_live_cli(req: EventLiveDaemonStartRequest) -> str:
     return " ".join(parts)
 
 
+def _safe_read_ts_open(store: EventParquetStore, symbol: str, market: str) -> np.ndarray:
+    try:
+        return store.read_ts_open(symbol, market)
+    except Exception:
+        return np.empty(0, dtype=np.int64)
+
+
 def get_event_parquet_summary(
     parquet_dir: Path | str,
     symbols: tuple[str, ...] = EVENT_DEFAULT_SYMBOLS,
 ) -> list[dict[str, Any]]:
-    """Inspect local 1m spot+perp Parquet files under `data/parquet/event_1m/`."""
-    store = EventParquetStore(Path(parquet_dir) / "event_1m")
+    """Inspect local 1m spot+perp Parquet files across main `event_1m/` and `.live_cache/`."""
+    base_dir = Path(parquet_dir) / "event_1m"
+    live_dir = base_dir / ".live_cache"
+    main_store = EventParquetStore(base_dir)
+    live_store = EventParquetStore(live_dir) if live_dir.exists() else None
     now_ms = _now_ms()
     out: list[dict[str, Any]] = []
     for sym in symbols:
         entry: dict[str, Any] = {"symbol": sym}
         for market in ("spot", "perp"):
-            rows = store.read_numpy(sym, market)
-            if rows and len(rows.get("ts_open", [])) > 0:
-                ts_arr = rows["ts_open"]
-                first_ts = int(ts_arr[0])
-                last_ts = int(ts_arr[-1])
-                lag_min = round(max(0.0, (now_ms - last_ts) / 60_000.0), 1)
-                entry[market] = {
-                    "exists": True,
-                    "bar_count": int(len(ts_arr)),
-                    "first_ts": first_ts,
-                    "last_ts": last_ts,
-                    "lag_minutes": lag_min,
-                }
-            else:
+            main_ts = _safe_read_ts_open(main_store, sym, market)
+            live_ts = _safe_read_ts_open(live_store, sym, market) if live_store is not None else np.empty(0, dtype=np.int64)
+
+            has_main = len(main_ts) > 0
+            has_live = len(live_ts) > 0
+            main_first = int(main_ts[0]) if has_main else None
+            main_last = int(main_ts[-1]) if has_main else None
+            main_lag = round(max(0.0, (now_ms - main_last) / 60_000.0), 1) if main_last is not None else None
+            live_first = int(live_ts[0]) if has_live else None
+            live_last = int(live_ts[-1]) if has_live else None
+            live_lag = round(max(0.0, (now_ms - live_last) / 60_000.0), 1) if live_last is not None else None
+
+            if not has_main and not has_live:
                 entry[market] = {
                     "exists": False,
                     "bar_count": 0,
                     "first_ts": None,
                     "last_ts": None,
                     "lag_minutes": None,
+                    "source": "none",
+                    "main_exists": False,
+                    "main_bar_count": 0,
+                    "main_first_ts": None,
+                    "main_last_ts": None,
+                    "main_lag_minutes": None,
+                    "live_exists": False,
+                    "live_bar_count": 0,
+                    "live_first_ts": None,
+                    "live_last_ts": None,
+                    "live_lag_minutes": None,
                 }
+                continue
+
+            if has_main and has_live:
+                # Exact deduplicated bar count across historical archive and live rolling cache
+                bar_count = int(len(np.union1d(main_ts, live_ts)))
+                first_ts = min(main_first, live_first)  # type: ignore[arg-type]
+                if live_last > main_last:  # type: ignore[operator]
+                    last_ts = live_last
+                    lag_min = live_lag
+                    source = "live_cache"
+                else:
+                    last_ts = main_last
+                    lag_min = main_lag
+                    source = "main"
+            elif has_live:
+                bar_count = int(len(live_ts))
+                first_ts = live_first
+                last_ts = live_last
+                lag_min = live_lag
+                source = "live_cache"
+            else:
+                bar_count = int(len(main_ts))
+                first_ts = main_first
+                last_ts = main_last
+                lag_min = main_lag
+                source = "main"
+
+            entry[market] = {
+                "exists": True,
+                "bar_count": bar_count,
+                "first_ts": first_ts,
+                "last_ts": last_ts,
+                "lag_minutes": lag_min,
+                "source": source,
+                "main_exists": has_main,
+                "main_bar_count": int(len(main_ts)),
+                "main_first_ts": main_first,
+                "main_last_ts": main_last,
+                "main_lag_minutes": main_lag,
+                "live_exists": has_live,
+                "live_bar_count": int(len(live_ts)),
+                "live_first_ts": live_first,
+                "live_last_ts": live_last,
+                "live_lag_minutes": live_lag,
+            }
         out.append(entry)
     return out
 
@@ -373,7 +442,10 @@ def submit_event_data_sync_job(
     def _worker(job: Any) -> dict[str, Any]:
         log = lambda msg, level="INFO": task_manager._append_log(job, msg, level=level)
         set_progress = lambda pct: task_manager._set_progress(job, pct)
-        store = EventParquetStore(Path(app_config.storage.parquet_dir) / "event_1m")
+        base_dir = Path(app_config.storage.parquet_dir) / "event_1m"
+        store = EventParquetStore(base_dir)
+        live_dir = base_dir / ".live_cache"
+        live_store = EventParquetStore(live_dir) if live_dir.exists() else None
         fetcher = RichKlineFetcher(proxy_config=app_config.proxy, concurrency=req.concurrency)
         now_ms = _now_ms()
         start_ms = now_ms - req.days * 86_400_000
@@ -387,19 +459,64 @@ def submit_event_data_sync_job(
             if job.cancel_event.is_set():
                 raise InterruptedError("事件合约数据同步已取消")
             existing = store.read_numpy(sym, mkt)
+            live_data: dict[str, np.ndarray] = {}
+            if live_store is not None and live_store.path_for(sym, mkt).exists():
+                try:
+                    live_data = live_store.read_numpy(sym, mkt)
+                except Exception:
+                    live_data = {}
+
+            merged = existing
+            merged_from_live = 0
+            # Fold contiguous `.live_cache/` bars into main archive before computing REST delta
+            if live_data and len(live_data.get("ts_open", [])) > 0:
+                if merged and len(merged.get("ts_open", [])) > 0:
+                    main_last = int(merged["ts_open"][-1])
+                    live_first = int(live_data["ts_open"][0])
+                    if live_first <= main_last + 60_000:
+                        before_len = len(merged["ts_open"])
+                        merged = merge_1m_arrays(merged, live_data)
+                        merged_from_live = max(0, len(merged["ts_open"]) - before_len)
+                elif int(live_data["ts_open"][0]) <= start_ms + 60_000:
+                    merged = live_data
+                    merged_from_live = len(live_data["ts_open"])
+
             fetch_from = start_ms
-            if existing and len(existing.get("ts_open", [])) > 0:
-                last_ts = int(existing["ts_open"][-1])
+            if merged and len(merged.get("ts_open", [])) > 0:
+                last_ts = int(merged["ts_open"][-1])
                 if last_ts > start_ms:
                     fetch_from = last_ts + 60_000
-            log(f"[{sym} {mkt}] 拉取 1m 富数据 ({datetime.fromtimestamp(fetch_from/1000, tz=timezone.utc).strftime('%Y-%m-%d %H:%M')} -> 最新)...", "INFO")
+
+            log(
+                f"[{sym} {mkt}] 拉取 1m 富数据 ({datetime.fromtimestamp(fetch_from/1000, tz=timezone.utc).strftime('%Y-%m-%d %H:%M')} -> 最新)...",
+                "INFO",
+            )
+            fetched_count = 0
             if fetch_from < end_ms:
                 rows = fetcher.fetch_1m_range(sym, mkt, fetch_from, end_ms)
-                count = store.write_raw_rows(sym, mkt, rows) if rows else 0
-                log(f"[{sym} {mkt}] 新增 {len(rows)} 根，合并落盘共 {count} 根", "INFO")
+                fetched_count = len(rows)
+                if rows:
+                    merged = merge_1m_arrays(merged, rows_to_1m_numpy(rows))
+            # If `.live_cache/` had a gap ahead of old main, still merge it AFTER REST filled the gap
+            if live_data and len(live_data.get("ts_open", [])) > 0 and merged_from_live == 0:
+                before_len = len(merged["ts_open"]) if merged and len(merged.get("ts_open", [])) > 0 else 0
+                merged = merge_1m_arrays(merged, live_data)
+                merged_from_live = max(0, len(merged["ts_open"]) - before_len)
+
+            if merged and len(merged.get("ts_open", [])) > 0:
+                if fetched_count > 0 or merged_from_live > 0:
+                    store.write_numpy(sym, mkt, merged)
+                    count = int(len(merged["ts_open"]))
+                    log(
+                        f"[{sym} {mkt}] 归并实时缓存 {merged_from_live} 根 + REST 新增 {fetched_count} 根，主库共 {count} 根",
+                        "INFO",
+                    )
+                else:
+                    count = int(len(merged["ts_open"]))
+                    log(f"[{sym} {mkt}] 已是最新，共 {count} 根", "INFO")
             else:
-                count = int(len(existing["ts_open"])) if existing else 0
-                log(f"[{sym} {mkt}] 已是最新，共 {count} 根", "INFO")
+                count = 0
+                log(f"[{sym} {mkt}] 无可用 1m 数据", "WARN")
             synced.append({"symbol": sym, "market": mkt, "bar_count": count})
             set_progress(int(((idx + 1) / total) * 95))
 

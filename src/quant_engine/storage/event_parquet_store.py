@@ -1,5 +1,6 @@
 """Parquet storage for 1m Spot and Perpetual RichBar datasets used by event contract strategies."""
 
+import os
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -54,21 +55,22 @@ def trim_1m_numpy(data: dict[str, np.ndarray], min_ts_ms: int) -> dict[str, np.n
     return {k: data[k][mask] for k in NUMPY_COLUMNS if k in data}
 
 
-def merge_1m_numpy(
+def merge_1m_arrays(
     existing: dict[str, np.ndarray] | None,
-    new_rows: list[Any],
+    incoming: dict[str, np.ndarray] | None,
     *,
     min_ts_ms: int | None = None,
 ) -> dict[str, np.ndarray]:
-    """Merge new raw Binance 1m rows into an existing sorted NumPy dataset with dedup by ts_open."""
+    """Merge two sorted/unsorted 1m NumPy datasets, deduping by ts_open (incoming wins)."""
     has_existing = bool(existing and len(existing.get("ts_open", ())) > 0)
-    if not new_rows:
+    has_incoming = bool(incoming and len(incoming.get("ts_open", ())) > 0)
+    if not has_incoming:
         if not has_existing:
             return {}
         assert existing is not None
         return trim_1m_numpy(existing, min_ts_ms) if min_ts_ms is not None else existing
 
-    incoming = rows_to_1m_numpy(new_rows)
+    assert incoming is not None
     if has_existing:
         assert existing is not None
         merged = {k: np.concatenate([existing[k], incoming[k]]) for k in NUMPY_COLUMNS}
@@ -79,7 +81,6 @@ def merge_1m_numpy(
     ts = merged["ts_open"]
     order = np.argsort(ts, kind="mergesort")
     ts_sorted = ts[order]
-    # Keep last index for each duplicate ts_open
     keep = np.ones(len(ts_sorted), dtype=bool)
     keep[:-1] = ts_sorted[:-1] != ts_sorted[1:]
     final_idx = order[keep]
@@ -87,6 +88,17 @@ def merge_1m_numpy(
     if min_ts_ms is not None:
         return trim_1m_numpy(result, min_ts_ms)
     return result
+
+
+def merge_1m_numpy(
+    existing: dict[str, np.ndarray] | None,
+    new_rows: list[Any],
+    *,
+    min_ts_ms: int | None = None,
+) -> dict[str, np.ndarray]:
+    """Merge new raw Binance 1m rows into an existing sorted NumPy dataset with dedup by ts_open."""
+    incoming = rows_to_1m_numpy(new_rows) if new_rows else None
+    return merge_1m_arrays(existing, incoming, min_ts_ms=min_ts_ms)
 
 
 class EventParquetStore:
@@ -164,14 +176,25 @@ class EventParquetStore:
         return target
 
     def write_numpy(self, symbol: str, market: str, data: dict[str, np.ndarray]) -> Path:
-        """Persist pre-sorted NumPy 1m arrays directly into Zstd-compressed Parquet."""
+        """Atomically persist pre-sorted NumPy 1m arrays into Zstd-compressed Parquet."""
         table = pa.table(
             {col: pa.array(data[col], type=self.SCHEMA.field(col).type) for col in NUMPY_COLUMNS},
             schema=self.SCHEMA,
         )
         target = self.path_for(symbol, market)
-        pq.write_table(table, target, compression="zstd")
+        # Write via temp file + atomic replace so concurrent dashboard reads never see partial files
+        tmp_target = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        pq.write_table(table, tmp_target, compression="zstd")
+        os.replace(tmp_target, target)
         return target
+
+    def read_ts_open(self, symbol: str, market: str = "spot") -> np.ndarray:
+        """Lightweight single-column read of `ts_open` for freshness/coverage checks."""
+        target = self.path_for(symbol, market)
+        if not target.exists():
+            return np.empty(0, dtype=np.int64)
+        table = pq.read_table(target, columns=["ts_open"])
+        return table["ts_open"].to_numpy(zero_copy_only=False)
 
     def read_numpy(self, symbol: str, market: str = "spot") -> dict[str, np.ndarray]:
         """Load 1m dataset directly into contiguous NumPy arrays for ultra-fast research & WFO."""
@@ -180,6 +203,62 @@ class EventParquetStore:
             return {}
         table = pq.read_table(target)
         return {name: table[name].to_numpy(zero_copy_only=False) for name in table.column_names}
+
+
+def _slice_1m_numpy(
+    data: dict[str, np.ndarray],
+    start_ts: int | None,
+    end_ts: int | None,
+) -> dict[str, np.ndarray]:
+    if not data or len(data.get("ts_open", ())) == 0:
+        return {}
+    if start_ts is None and end_ts is None:
+        return data
+    ts_arr = data["ts_open"]
+    mask = np.ones(len(ts_arr), dtype=bool)
+    if start_ts is not None:
+        mask &= ts_arr >= start_ts
+    if end_ts is not None:
+        mask &= ts_arr <= end_ts
+    if mask.all():
+        return data
+    if not mask.any():
+        return {}
+    return {k: data[k][mask] for k in NUMPY_COLUMNS if k in data}
+
+
+def read_event_1m_with_live_cache(
+    base_dir: Path | str = "data/parquet/event_1m",
+    symbol: str = "BTCUSDT",
+    market: str = "spot",
+    *,
+    start_ts: int | None = None,
+    end_ts: int | None = None,
+    live_cache_dir: Path | str | None = None,
+) -> dict[str, np.ndarray]:
+    """Read merged 1m bars from main `event_1m/` archive and `.live_cache/` (live wins on overlap)."""
+    base_path = Path(base_dir)
+    live_path = Path(live_cache_dir) if live_cache_dir is not None else (base_path / ".live_cache")
+    main_data: dict[str, np.ndarray] = {}
+    live_data: dict[str, np.ndarray] = {}
+
+    main_store = EventParquetStore(base_path) if base_path.exists() else None
+    if main_store is not None and main_store.path_for(symbol, market).exists():
+        try:
+            main_data = _slice_1m_numpy(main_store.read_numpy(symbol, market), start_ts, end_ts)
+        except Exception:
+            main_data = {}
+
+    live_store = EventParquetStore(live_path) if live_path.exists() else None
+    if live_store is not None and live_store.path_for(symbol, market).exists():
+        try:
+            live_data = _slice_1m_numpy(live_store.read_numpy(symbol, market), start_ts, end_ts)
+        except Exception:
+            live_data = {}
+
+    if main_data and live_data:
+        return merge_1m_arrays(main_data, live_data)
+    return live_data or main_data
 
     def read_rich_bars(
         self,

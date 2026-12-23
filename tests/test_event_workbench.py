@@ -495,3 +495,153 @@ def test_champion_5m_factors_matches_validated_report() -> None:
     assert len(CHAMPION_15M_FACTORS) == 16
     assert "F12_true_ofi_perp_minus_spot" in CHAMPION_15M_FACTORS
     assert "F16_lorentzian_knn_prob" in CHAMPION_15M_FACTORS
+
+
+def _make_1m_kline(ts_open: int, close: float = 100.0) -> list:
+    return [
+        ts_open,
+        str(close),
+        str(close + 1.0),
+        str(close - 1.0),
+        str(close),
+        "10.0",
+        ts_open + 59_999,
+        "1000.0",
+        50,
+        "5.0",
+        "500.0",
+    ]
+
+
+def test_event_parquet_summary_and_bars_include_live_cache(tmp_path: Path) -> None:
+    import time
+    from quant_engine.config import StorageConfig
+    from quant_engine.dashboard.event_tasks import get_event_parquet_summary
+    from quant_engine.storage.event_parquet_store import EventParquetStore
+
+    now_min = (int(time.time() * 1000) // 60_000) * 60_000
+    step = 60_000
+    pq_root = tmp_path / "parquet"
+    main_dir = pq_root / "event_1m"
+    live_dir = main_dir / ".live_cache"
+    main_store = EventParquetStore(main_dir)
+    live_store = EventParquetStore(live_dir)
+
+    # Main archive lags 3 days behind; `.live_cache/` is up to 1 minute ago and overlaps 3 bars
+    main_end = now_min - 3 * 86_400_000
+    main_rows = [_make_1m_kline(main_end - i * step, 100.0) for i in range(9, -1, -1)]
+    live_rows = [_make_1m_kline(main_end - 2 * step + i * step, 200.0) for i in range(5)]
+    live_rows.append(_make_1m_kline(now_min - step, 250.0))
+    main_store.write_raw_rows("BTCUSDT", "spot", main_rows)
+    live_store.write_raw_rows("BTCUSDT", "spot", live_rows)
+
+    summary = get_event_parquet_summary(pq_root, symbols=("BTCUSDT", "ETHUSDT"))
+    btc_spot = summary[0]["spot"]
+    assert btc_spot["exists"] is True
+    assert btc_spot["source"] == "live_cache"
+    # 10 main + 6 live with 3 overlapping -> 13 unique bars
+    assert btc_spot["bar_count"] == 13
+    assert btc_spot["main_bar_count"] == 10
+    assert btc_spot["live_bar_count"] == 6
+    assert btc_spot["last_ts"] == now_min - step
+    assert btc_spot["lag_minutes"] < 10.0
+    assert btc_spot["main_lag_minutes"] > 4000.0
+
+    eth_spot = summary[1]["spot"]
+    assert eth_spot["exists"] is False
+    assert eth_spot["source"] == "none"
+
+    # `/api/event/bars` must serve live_cache bars too
+    pa_dbs = {
+        EnvMode.BACKTEST: tmp_path / "pa_bt.db",
+        EnvMode.DEMO: tmp_path / "pa_demo.db",
+        EnvMode.MAINNET: tmp_path / "pa_live.db",
+    }
+    ec_dbs = {
+        EnvMode.BACKTEST: tmp_path / "ec_bt.db",
+        EnvMode.DEMO: tmp_path / "ec_demo.db",
+        EnvMode.MAINNET: tmp_path / "ec_live.db",
+    }
+    cfg = AppConfig(storage=StorageConfig(parquet_dir=pq_root))
+    app = create_app(pa_dbs, app_config=cfg, event_db_paths=ec_dbs)
+    with TestClient(app) as client:
+        resp = client.get(
+            "/api/event/bars",
+            params={"symbol": "BTCUSDT", "start_ts": now_min - 5 * step, "end_ts": now_min},
+        )
+        assert resp.status_code == 200
+        bars = resp.json()["bars"]
+        assert len(bars) == 1
+        assert bars[0]["time"] == (now_min - step) // 1000
+        assert bars[0]["close"] == 250.0
+
+
+def test_event_data_sync_merges_live_cache_and_delta_without_overwrite(tmp_path: Path, monkeypatch) -> None:
+    import threading
+    import time
+    from quant_engine.config import StorageConfig
+    from quant_engine.dashboard import event_tasks
+    from quant_engine.dashboard.schemas import EventDataSyncRequest
+    from quant_engine.storage.event_parquet_store import EventParquetStore
+
+    now_min = (int(time.time() * 1000) // 60_000) * 60_000
+    step = 60_000
+    pq_root = tmp_path / "parquet"
+    main_store = EventParquetStore(pq_root / "event_1m")
+    live_store = EventParquetStore(pq_root / "event_1m" / ".live_cache")
+
+    # Main holds 10 bars ending 10 min ago; live_cache overlaps last 2 and adds 4 newer bars
+    main_end = now_min - 10 * step
+    main_store.write_raw_rows("BTCUSDT", "spot", [_make_1m_kline(main_end - i * step, 100.0) for i in range(9, -1, -1)])
+    live_end = now_min - 6 * step
+    live_store.write_raw_rows(
+        "BTCUSDT",
+        "spot",
+        [_make_1m_kline(main_end - step + i * step, 200.0) for i in range(6)],
+    )
+
+    fetch_calls: list[tuple[int, int]] = []
+
+    class _FakeFetcher:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        def fetch_1m_range(self, symbol: str, market: str, start_ms: int, end_ms: int) -> list:
+            fetch_calls.append((start_ms, end_ms))
+            out = []
+            cur = start_ms
+            while cur <= end_ms:
+                out.append(_make_1m_kline(cur, 300.0))
+                cur += step
+            return out
+
+    monkeypatch.setattr(event_tasks, "RichKlineFetcher", _FakeFetcher)
+
+    class _DummyJob:
+        cancel_event = threading.Event()
+
+    class _DummyMgr:
+        def _append_log(self, job, msg, level="INFO") -> None:
+            pass
+
+        def _set_progress(self, job, pct) -> None:
+            pass
+
+        def _spawn_job(self, kind, title, params, cli, worker):
+            return worker(_DummyJob())
+
+    cfg = AppConfig(storage=StorageConfig(parquet_dir=pq_root))
+    req = EventDataSyncRequest(symbols=["BTCUSDT"], days=1, markets=["spot"], concurrency=2)
+    result = event_tasks.submit_event_data_sync_job(_DummyMgr(), cfg, req)
+
+    # REST must start right AFTER live_cache tail (no re-fetch of live bars, no overwrite of main history)
+    assert len(fetch_calls) == 1
+    assert fetch_calls[0][0] == live_end + step
+    btc_summary = next(item for item in result["summary"] if item["symbol"] == "BTCUSDT")
+    assert btc_summary["spot"]["last_ts"] >= now_min - step
+    assert result["synced"] == [{"symbol": "BTCUSDT", "market": "spot", "bar_count": 19}]
+    persisted = main_store.read_numpy("BTCUSDT", "spot")
+    assert len(persisted["ts_open"]) == 19
+    assert int(persisted["ts_open"][0]) == main_end - 9 * step
+    assert float(persisted["close"][0]) == 100.0
+    assert float(persisted["close"][-1]) == 300.0
