@@ -37,7 +37,13 @@ if str(ROOT / "src") not in sys.path:
 from quant_engine.adapters.connectivity import format_preflight_failure_text, run_preflight_check
 from quant_engine.adapters.event_ws import BinanceDual1mWSFeed
 from quant_engine.adapters.gate_event import GateApiCredentials, GateEventExecutor
-from quant_engine.adapters.notifier import EventContractNotifier, build_notifier
+from quant_engine.adapters.notifier import (
+    EventContractNotifier,
+    build_notifier,
+    format_event_error_alert,
+    format_event_settle_alert,
+    format_event_signal_alert,
+)
 from quant_engine.adapters.rich_kline_fetcher import BinanceIpBannedError, RichKlineFetcher
 from quant_engine.config import AppConfig
 from quant_engine.dashboard.event_tasks import CHAMPION_5M_FACTORS, CHAMPION_15M_FACTORS
@@ -581,7 +587,8 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                         if isinstance(err, BinanceIpBannedError):
                             ban_msg = f"{key[0]}:{key[1]} 命中币安 HTTP 418 封禁，已立即中止本轮剩余 HTTP 拉取: {err}"
                             print(f"  [BAN] {ban_msg}", flush=True)
-                            event_notifier.notify_error(f"ec_v1 {mode_label} 异常告警", ban_msg)
+                            err_title, err_body = format_event_error_alert(mode_label=mode_label, detail=ban_msg)
+                            event_notifier.notify_error(err_title, err_body)
                             break
                 for key, err in errors_by_key.items():
                     if not isinstance(err, BinanceIpBannedError):
@@ -640,12 +647,20 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                         f"net={settled_rec.net_pnl_usdt:+.2f}U | eq={settled_rec.equity_after:.2f}U"
                     )
                     print(f"  {settle_msg}", flush=True)
-                    event_notifier.notify_settle(
-                        pos["horizon_tag"],
-                        sym_p,
-                        f"ec_v1 {mode_label} 结算 ({pos['horizon_tag']} {sym_p})",
-                        settle_msg,
+                    settle_title, settle_body = format_event_settle_alert(
+                        mode_label=mode_label,
+                        horizon_tag=pos["horizon_tag"],
+                        symbol=sym_p,
+                        outcome=settled_rec.outcome.value,
+                        close_reason=settled_rec.close_reason.value,
+                        start_spot=pos["start_spot_price"],
+                        end_spot=end_px,
+                        net_pnl_usdt=settled_rec.net_pnl_usdt,
+                        roi_on_stake=settled_rec.roi_on_stake,
+                        equity_after=settled_rec.equity_after,
+                        window_end_ts=settled_rec.window_end_ts,
                     )
+                    event_notifier.notify_settle(pos["horizon_tag"], sym_p, settle_title, settle_body)
                 open_shadow_positions = still_open
 
             for h_tag, h_cfg in due_horizons:
@@ -791,35 +806,40 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                                             "start_spot_price": start_spot_px,
                                         }
                                     )
-                                msg = (
-                                    f"标的: {sym} | 周期: {h_tag} | 方向: {plan.outcome.value}\n"
-                                    f"入场: {plan.limit_price} × {approval.shares}张 ({approval.stake_usdt} U)\n"
-                                    f"模型胜率: {plan.model_prob_win:.3f} | 净EV: {plan.net_ev_per_share:+.4f}/份\n"
-                                    f"依据: {plan.rationale_summary}"
+                                sig_title, sig_body = format_event_signal_alert(
+                                    mode_label=mode_label,
+                                    horizon_tag=h_tag,
+                                    symbol=sym,
+                                    outcome=plan.outcome.value,
+                                    limit_price=plan.limit_price,
+                                    shares=approval.shares,
+                                    stake_usdt=approval.stake_usdt,
+                                    model_prob_win=plan.model_prob_win,
+                                    net_ev_per_share=plan.net_ev_per_share,
+                                    confidence_agreement=plan.confidence_agreement,
+                                    execution_mode=plan.execution_mode.value,
+                                    window_end_ts=plan.window_end_ts,
                                 )
-                                event_notifier.notify_signal(
-                                    h_tag,
-                                    sym,
-                                    f"ec_v1 {mode_label} 信号 ({h_tag} {sym} {plan.outcome.value})",
-                                    msg,
-                                )
+                                event_notifier.notify_signal(h_tag, sym, sig_title, sig_body)
                                 order_status = str(res.get("status", ""))
                                 print(f"    -> Order result: {order_status}", flush=True)
                                 if not dry_run and order_status.upper() in {"ERROR", "FAILED", "REJECTED"}:
-                                    event_notifier.notify_error(
-                                        f"ec_v1 {mode_label} 下单异常 ({h_tag} {sym})",
-                                        f"状态: {order_status}\n详情: {res}",
+                                    err_title, err_body = format_event_error_alert(
+                                        mode_label=mode_label,
+                                        detail=f"下单状态: {order_status}\n详情: {res}",
                                         horizon_tag=h_tag,
                                         symbol=sym,
                                     )
+                                    event_notifier.notify_error(err_title, err_body, horizon_tag=h_tag, symbol=sym)
                     except Exception as exc:
                         print(f"  [ERR] [{h_tag}] {sym}: {exc}", flush=True)
-                        event_notifier.notify_error(
-                            f"ec_v1 {mode_label} 异常告警 ({h_tag} {sym})",
-                            f"评估异常: {type(exc).__name__}: {exc}",
+                        err_title, err_body = format_event_error_alert(
+                            mode_label=mode_label,
+                            detail=f"评估异常: {type(exc).__name__}: {exc}",
                             horizon_tag=h_tag,
                             symbol=sym,
                         )
+                        event_notifier.notify_error(err_title, err_body, horizon_tag=h_tag, symbol=sym)
 
                 total_delay_s = (time.time() * 1000.0 - cur_boundary) / 1000.0
                 print(

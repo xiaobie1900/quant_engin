@@ -89,3 +89,73 @@ def test_event_contract_notifier_horizon_symbol_and_event_filters() -> None:
     disabled = EventContractNotifier(cap, EventNotifierFilterConfig(enabled=False))
     assert disabled.notify_signal("15m", "BTCUSDT", "x", "y") is False
     assert disabled.notify_error("global", "418") is False
+
+
+def test_human_readable_event_alert_formatters() -> None:
+    from decimal import Decimal
+    from quant_engine.adapters.notifier import (
+        format_event_error_alert,
+        format_event_settle_alert,
+        format_event_signal_alert,
+        format_spot_price,
+    )
+
+    assert format_spot_price(47182.94) == "47,182.94"
+    assert format_spot_price(185.2) == "185.20"
+    assert format_spot_price(2.45123) == "2.4512"
+    assert format_spot_price(0.1425) == "0.14250"
+
+    # INFO omits noisy [INFO] prefix on Feishu
+    info_payload = FeishuWebhookNotifier.build_payload("📈 看涨 | BTCUSDT 5m · 模拟", "内容", "INFO")
+    assert info_payload["content"]["text"].startswith("📈 看涨 | BTCUSDT 5m · 模拟\n")
+    assert "[INFO]" not in info_payload["content"]["text"]
+
+    sig_title, sig_body = format_event_signal_alert(
+        mode_label="DRY_RUN_SHADOW",
+        horizon_tag="5m",
+        symbol="BTCUSDT",
+        outcome="DOWN",
+        limit_price=Decimal("0.51"),
+        shares=Decimal("9.46"),
+        stake_usdt=Decimal("4.99"),
+        model_prob_win=Decimal("0.597"),
+        net_ev_per_share=Decimal("0.0698"),
+        confidence_agreement=Decimal("1.00"),
+        execution_mode="anchor_5050_hold",
+        window_end_ts=1_798_042_800_000,
+    )
+    assert sig_title == "📉 看跌 | BTCUSDT 5m · 模拟"
+    assert "入场：0.51 U × 9.46 张（投入 4.99 U）" in sig_body
+    assert "胜率：59.7%" in sig_body
+    assert "净EV：+0.070 U/份" in sig_body
+    assert "50:50 锚定持有" in sig_body
+    assert "共识：100%" in sig_body
+    assert "ec_v1" in sig_body
+
+    st_title, st_body = format_event_settle_alert(
+        mode_label="DRY_RUN_SHADOW",
+        horizon_tag="5m",
+        symbol="BTCUSDT",
+        outcome="DOWN",
+        close_reason="EXPIRY_LOSS",
+        start_spot=47182.94,
+        end_spot=47255.12,
+        net_pnl_usdt=Decimal("-4.99"),
+        roi_on_stake=Decimal("-1.00"),
+        equity_after=Decimal("902.40"),
+        window_end_ts=1_798_042_800_000,
+    )
+    assert st_title == "❌ 亏损 -4.99 U | BTCUSDT 5m · 模拟"
+    assert "方向：看跌 (DOWN)" in st_body
+    assert "收益：-100.0%" in st_body
+    assert "47,182.94 → 47,255.12 (+0.15%)" in st_body
+    assert "权益：902.40 U" in st_body
+
+    err_title, err_body = format_event_error_alert(
+        mode_label="GATE_MAINNET_V4",
+        detail="HTTP 418",
+        horizon_tag="5m",
+        symbol="BTCUSDT",
+    )
+    assert err_title == "🚨 异常告警 | ec_v1 实盘 (5m BTCUSDT)"
+    assert err_body == "HTTP 418"

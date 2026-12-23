@@ -2,6 +2,8 @@
 
 from abc import ABC, abstractmethod
 import base64
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import hashlib
 import hmac
 import logging
@@ -12,6 +14,124 @@ from quant_engine.adapters.network import HttpClientFactory
 from quant_engine.config import EventNotifierFilterConfig, NotifierConfig, ProxyConfig
 
 logger = logging.getLogger(__name__)
+_CST = timezone(timedelta(hours=8))
+
+_MODE_LABELS: dict[str, str] = {
+    "DRY_RUN_SHADOW": "模拟",
+    "GATE_TESTNET_V4": "测试网",
+    "GATE_MAINNET_V4": "实盘",
+}
+
+_EXEC_MODE_LABELS: dict[str, str] = {
+    "anchor_5050_hold": "50:50 锚定持有",
+    "dynamic_edge_hold": "动态期望持有",
+    "intra_window_swing": "盘中波段平仓",
+    "hybrid_ensemble": "混合集成模式",
+}
+
+
+def format_event_mode_label(mode_label: str) -> str:
+    """Convert raw runtime mode label into concise Chinese tag."""
+    return _MODE_LABELS.get(mode_label.upper(), mode_label)
+
+
+def format_spot_price(price: float) -> str:
+    """Format spot price with readable thousand separators and scale-aware precision."""
+    abs_px = abs(price)
+    if abs_px >= 1000:
+        return f"{price:,.2f}"
+    if abs_px >= 10:
+        return f"{price:.2f}"
+    if abs_px >= 1:
+        return f"{price:.4f}"
+    return f"{price:.5f}"
+
+
+def _fmt_cst_hm(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=_CST).strftime("%H:%M CST")
+
+
+def format_event_signal_alert(
+    *,
+    mode_label: str,
+    horizon_tag: str,
+    symbol: str,
+    outcome: str,
+    limit_price: Decimal,
+    shares: Decimal,
+    stake_usdt: Decimal,
+    model_prob_win: Decimal,
+    net_ev_per_share: Decimal,
+    confidence_agreement: Decimal,
+    execution_mode: str,
+    window_end_ts: int,
+) -> tuple[str, str]:
+    """Format concise, scannable (title, body) for an APPROVED ec_v1 signal."""
+    is_up = outcome.upper() == "UP"
+    dir_icon = "📈" if is_up else "📉"
+    dir_zh = "看涨" if is_up else "看跌"
+    mode_zh = format_event_mode_label(mode_label)
+    exec_zh = _EXEC_MODE_LABELS.get(execution_mode, execution_mode)
+    title = f"{dir_icon} {dir_zh} | {symbol} {horizon_tag} · {mode_zh}"
+    body = "\n".join(
+        [
+            f"入场：{limit_price.normalize()} U × {shares} 张（投入 {stake_usdt:.2f} U）",
+            f"胜率：{float(model_prob_win) * 100:.1f}%  |  净EV：{float(net_ev_per_share):+.3f} U/份",
+            f"策略：{exec_zh}  |  共识：{float(confidence_agreement) * 100:.0f}%",
+            f"到期：{_fmt_cst_hm(window_end_ts)}（ec_v1）",
+        ]
+    )
+    return title, body
+
+
+def format_event_settle_alert(
+    *,
+    mode_label: str,
+    horizon_tag: str,
+    symbol: str,
+    outcome: str,
+    close_reason: str,
+    start_spot: float,
+    end_spot: float,
+    net_pnl_usdt: Decimal,
+    roi_on_stake: Decimal,
+    equity_after: Decimal,
+    window_end_ts: int,
+) -> tuple[str, str]:
+    """Format concise, scannable (title, body) for an ec_v1 expiry settlement."""
+    mode_zh = format_event_mode_label(mode_label)
+    dir_zh = "看涨 (UP)" if outcome.upper() == "UP" else "看跌 (DOWN)"
+    reason_up = close_reason.upper()
+    if "WIN" in reason_up:
+        status_icon, status_zh = "✅", "盈利"
+    elif "TIE" in reason_up:
+        status_icon, status_zh = "➖", "平局"
+    else:
+        status_icon, status_zh = "❌", "亏损"
+
+    pct_move = ((end_spot - start_spot) / start_spot * 100.0) if start_spot > 0 else 0.0
+    title = f"{status_icon} {status_zh} {net_pnl_usdt:+.2f} U | {symbol} {horizon_tag} · {mode_zh}"
+    body = "\n".join(
+        [
+            f"方向：{dir_zh}  |  收益：{float(roi_on_stake) * 100:+.1f}%",
+            f"现货：{format_spot_price(start_spot)} → {format_spot_price(end_spot)} ({pct_move:+.2f}%)",
+            f"权益：{equity_after:.2f} U  |  ec_v1 · {_fmt_cst_hm(window_end_ts)}",
+        ]
+    )
+    return title, body
+
+
+def format_event_error_alert(
+    *,
+    mode_label: str,
+    detail: str,
+    horizon_tag: str | None = None,
+    symbol: str | None = None,
+) -> tuple[str, str]:
+    """Format concise operational error alert keeping ec_v1 keyword tag."""
+    mode_zh = format_event_mode_label(mode_label)
+    scope = f" ({horizon_tag} {symbol})" if (horizon_tag and symbol) else ""
+    return f"🚨 异常告警 | ec_v1 {mode_zh}{scope}", detail.strip()
 
 
 class Notifier(ABC):
@@ -54,9 +174,11 @@ class FeishuWebhookNotifier(Notifier):
         secret: str = "",
         timestamp: str | None = None,
     ) -> dict[str, Any]:
+        # Omit noisy [INFO] prefix on routine human-facing alerts; keep [WARN]/[ERROR] visible
+        header = title if level.upper() == "INFO" else f"[{level}] {title}"
         payload: dict[str, Any] = {
             "msg_type": "text",
-            "content": {"text": f"[{level}] {title}\n{message}"},
+            "content": {"text": f"{header}\n{message}"},
         }
         if secret:
             ts = timestamp or str(int(time.time()))
