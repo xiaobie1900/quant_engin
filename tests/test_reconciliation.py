@@ -223,7 +223,7 @@ def test_reconcile_adopts_position_with_strategy_plan_and_places_tp() -> None:
     assert len(rep.restored_tp_orders) == 1
     assert ctx.active_sl_order_id == rep.restored_sl_orders[0]
     assert ctx.active_tp_order_id == rep.restored_tp_orders[0]
-    assert any(title == "对账接管: 已由策略接管已有仓位" for _, title, _ in notifier.events)
+    assert any("策略接管" in title and "BTCUSDT" in title for _, title, _ in notifier.events)
 
 
 def test_reconcile_reuses_existing_sl_and_tp_orders() -> None:

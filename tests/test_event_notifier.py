@@ -159,3 +159,107 @@ def test_human_readable_event_alert_formatters() -> None:
     )
     assert err_title == "🚨 异常告警 | ec_v1 实盘 (5m BTCUSDT)"
     assert err_body == "HTTP 418"
+
+
+def test_human_readable_perpetual_alert_formatters() -> None:
+    from decimal import Decimal
+    from quant_engine.adapters.notifier import (
+        format_perp_adopt_alert,
+        format_perp_offline_close_alert,
+        format_perp_order_alert,
+        format_perp_reconcile_summary,
+        format_perp_signal_alert,
+    )
+
+    sig_title, sig_body = format_perp_signal_alert(
+        mode_label="DEMO",
+        strategy_id="pa_v2.1",
+        timeframe_label="1h",
+        symbol="BTCUSDT",
+        side="LONG",
+        scenario_tag="H2_L2_EMA",
+        quantity=Decimal("0.050"),
+        entry_price=Decimal("47760.2"),
+        order_type="MARKET",
+        stop_loss=Decimal("47043.8"),
+        take_profit=Decimal("49336.3"),
+        exit_mode="FIXED_LIMIT_TP",
+        risk_amount=Decimal("35.82"),
+        ts_event=1_798_042_800_000,
+    )
+    assert sig_title == "📈 做多 | BTCUSDT 1h · 模拟盘"
+    assert "形态：H2_L2_EMA" in sig_body
+    assert "数量：0.050" in sig_body
+    assert "47,760.20 (MARKET)" in sig_body
+    assert "47,043.80 (1.50%)" in sig_body
+    assert "49,336.30（固定限价止盈）" in sig_body
+    assert "风险：35.82 U" in sig_body
+
+    rec_title, rec_body = format_perp_reconcile_summary(
+        mode_label="DEMO",
+        reason="INITIAL",
+        strategy_id="pa_v2.1",
+        timeframe_label="BTCUSDT:1h/ETHUSDT:30m",
+        equity=Decimal("10250.5"),
+        adopted=1,
+        offline_closed=0,
+        restored_sl=0,
+        restored_tp=1,
+        canceled_stale=2,
+        ts_event=1_798_042_800_000,
+    )
+    assert rec_title == "🔄 对账完成 | 模拟盘 (启动)"
+    assert "权益：10,250.50 U" in rec_body
+    assert "接管：1" in rec_body
+    assert "止损 0 · 止盈 1" in rec_body
+    assert "撤陈旧单：2" in rec_body
+
+    adopt_title, adopt_body = format_perp_adopt_alert(
+        mode_label="DEMO",
+        adopted_by_strategy=True,
+        strategy_id="pa_v2.1",
+        timeframe_label="1h",
+        symbol="BTCUSDT",
+        side="LONG",
+        quantity=Decimal("0.079"),
+        entry_price=Decimal("47760.19240506"),
+        sl_status="reused:47043.8",
+        tp_status="placed:49336.3",
+        exit_mode="FIXED_LIMIT_TP",
+        ts_event=1_798_042_800_000,
+    )
+    assert adopt_title == "🔗 策略接管 | BTCUSDT 做多 · 模拟盘"
+    assert "均价：47,760.19" in adopt_body
+    assert "止损：47,043.80（复用已有）" in adopt_body
+    assert "止盈：49,336.30（新挂）" in adopt_body
+    assert "pa_v2.1 (1h) · 固定限价止盈" in adopt_body
+
+    close_title, close_body = format_perp_offline_close_alert(
+        mode_label="DEMO",
+        symbol="BTCUSDT",
+        side="LONG",
+        position_id="adopt_BTCUSDT_1",
+        entry_price=Decimal("47760.2"),
+        exit_price=Decimal("49336.3"),
+        net_pnl=Decimal("120.5"),
+        realized_r=Decimal("2.13"),
+        total_fee=Decimal("4.0"),
+        close_ts=1_798_042_800_000,
+    )
+    assert close_title == "✅ 盈利 +120.50 U | BTCUSDT 做多 · 模拟盘"
+    assert "R值：+2.13R" in close_body
+    assert "47,760.20 → 49,336.30" in close_body
+
+    err_t, err_b = format_perp_order_alert(
+        kind="sl_failed",
+        symbol="BTCUSDT",
+        side="LONG",
+        quantity=Decimal("0.079"),
+        price=Decimal("47043.8"),
+        position_id="adopt_1",
+        error="APIError -2021",
+        ts_event=1_798_042_800_000,
+    )
+    assert err_t == "🚨 补挂止损失败 | BTCUSDT 做多"
+    assert "目标止损：47,043.80" in err_b
+    assert "原因：APIError -2021" in err_b

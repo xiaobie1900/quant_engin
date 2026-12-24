@@ -9,7 +9,13 @@ from quant_engine.adapters.execution_base import (
     ExchangePosition,
     ExecutionAdapter,
 )
-from quant_engine.adapters.notifier import ConsoleNotifier, Notifier
+from quant_engine.adapters.notifier import (
+    ConsoleNotifier,
+    Notifier,
+    format_perp_adopt_alert,
+    format_perp_offline_close_alert,
+    format_perp_order_alert,
+)
 from quant_engine.config import ReconciliationConfig
 from quant_engine.domain.enums import (
     CloseReason,
@@ -64,6 +70,7 @@ class ReconciliationEngine:
         notifier: Notifier | None = None,
         run_id: str = "default",
         adopted_plan_factory: AdoptedPlanFactory | None = None,
+        mode_label: str = "",
     ) -> None:
         self._executor = executor
         self._oms = oms
@@ -73,6 +80,7 @@ class ReconciliationEngine:
         self._notifier = notifier or ConsoleNotifier()
         self._run_id = run_id
         self._adopted_plan_factory = adopted_plan_factory
+        self._mode_label = mode_label
         self.is_reconciling: bool = False
 
     def reconcile(self, reason: str, now_ts_ms: int) -> ReconciliationReport:
@@ -260,11 +268,17 @@ class ReconciliationEngine:
             except Exception as exc:
                 sl_failed = True
                 sl_status = f"failed:{ctx.current_stop_loss}"
-                self._notifier.send(
-                    "对账告警: 接管仓位补挂止损失败",
-                    f"symbol={ex_pos.symbol} side={ex_pos.side.value} sl={ctx.current_stop_loss} err={exc}",
-                    level="CRITICAL",
+                err_title, err_body = format_perp_order_alert(
+                    kind="sl_failed",
+                    symbol=ex_pos.symbol,
+                    side=ex_pos.side.value,
+                    quantity=ex_pos.quantity,
+                    price=ctx.current_stop_loss,
+                    position_id=pos_id,
+                    error=str(exc),
+                    ts_event=now_ts_ms,
                 )
+                self._notifier.send(err_title, err_body, level="CRITICAL")
         else:
             sl_status = "none"
 
@@ -334,30 +348,36 @@ class ReconciliationEngine:
                     tp_status = f"placed:{tp_order.price}"
                 except Exception as exc:
                     tp_status = f"failed:{tp_order.price}"
-                    self._notifier.send(
-                        "对账告警: 接管仓位补挂止盈失败",
-                        f"symbol={ex_pos.symbol} side={ex_pos.side.value} tp={tp_order.price} err={exc}",
-                        level="WARNING",
+                    tp_err_title, tp_err_body = format_perp_order_alert(
+                        kind="tp_failed",
+                        symbol=ex_pos.symbol,
+                        side=ex_pos.side.value,
+                        quantity=tp_order.quantity,
+                        price=tp_order.price,
+                        position_id=pos_id,
+                        error=str(exc),
+                        ts_event=now_ts_ms,
                     )
+                    self._notifier.send(tp_err_title, tp_err_body, level="WARNING")
 
         self._oms.positions[pos_id] = ctx
         report.adopted_ghost_positions.append(pos_id)
-        if adopted_by_strategy:
-            level = "CRITICAL" if sl_failed else "INFO"
-            self._notifier.send(
-                "对账接管: 已由策略接管已有仓位",
-                f"strategy={plan.strategy_id} tf={plan.timeframe_pair} symbol={ex_pos.symbol} "
-                f"side={ex_pos.side.value} qty={ex_pos.quantity} entry={ex_pos.entry_price} "
-                f"sl={sl_status} tp={tp_status} mode={policy.exit_mode.value}",
-                level=level,
-            )
-        else:
-            self._notifier.send(
-                "对账告警: 发现并接管幽灵仓位",
-                f"symbol={ex_pos.symbol} side={ex_pos.side.value} qty={ex_pos.quantity} "
-                f"entry={ex_pos.entry_price} emergency_sl={ctx.current_stop_loss}",
-                level="WARNING",
-            )
+        adopt_title, adopt_body = format_perp_adopt_alert(
+            mode_label=self._mode_label,
+            adopted_by_strategy=adopted_by_strategy,
+            strategy_id=plan.strategy_id,
+            timeframe_label=plan.timeframe_pair,
+            symbol=ex_pos.symbol,
+            side=ex_pos.side.value,
+            quantity=ex_pos.quantity,
+            entry_price=ex_pos.entry_price,
+            sl_status=sl_status,
+            tp_status=tp_status,
+            exit_mode=policy.exit_mode.value,
+            ts_event=now_ts_ms,
+        )
+        level = ("CRITICAL" if sl_failed else "INFO") if adopted_by_strategy else "WARNING"
+        self._notifier.send(adopt_title, adopt_body, level=level)
 
     def _handle_offline_close(
         self, ctx: PositionContext, now_ts_ms: int, report: ReconciliationReport
@@ -415,11 +435,19 @@ class ReconciliationEngine:
         if self._store is not None:
             self._store.save_trade(record, run_id=self._run_id)
         report.settled_offline_closes.append(ctx.position_id)
-        self._notifier.send(
-            "对账结算: 断线期间已平仓",
-            f"position={ctx.position_id} symbol={ctx.plan.symbol} net_pnl={net_pnl:.2f} realized_r={realized_r:.2f}",
-            level="INFO",
+        close_title, close_body = format_perp_offline_close_alert(
+            mode_label=self._mode_label,
+            symbol=ctx.plan.symbol,
+            side=ctx.plan.side.value,
+            position_id=ctx.position_id,
+            entry_price=ctx.avg_entry_price,
+            exit_price=weighted_px,
+            net_pnl=net_pnl,
+            realized_r=realized_r,
+            total_fee=total_fee,
+            close_ts=close_ts,
         )
+        self._notifier.send(close_title, close_body, level="INFO")
 
     def _handle_missing_sl(
         self,
@@ -429,11 +457,15 @@ class ReconciliationEngine:
         report: ReconciliationReport,
     ) -> None:
         if not self._cfg.auto_restore_missing_sl:
-            self._notifier.send(
-                "对账告警: 原生止损单丢失（未开启自动补单）",
-                f"position={ctx.position_id} symbol={ex_pos.symbol}",
-                level="CRITICAL",
+            miss_title, miss_body = format_perp_order_alert(
+                kind="sl_missing",
+                symbol=ex_pos.symbol,
+                side=ex_pos.side.value,
+                quantity=ex_pos.quantity,
+                position_id=ctx.position_id,
+                ts_event=now_ts_ms,
             )
+            self._notifier.send(miss_title, miss_body, level="CRITICAL")
             return
 
         sl_price = ctx.current_stop_loss if ctx.current_stop_loss > ZERO else ctx.plan.initial_stop_loss
@@ -455,8 +487,13 @@ class ReconciliationEngine:
         if self._store is not None:
             self._store.save_order(sl_order, run_id=self._run_id)
         report.restored_sl_orders.append(sl_cid)
-        self._notifier.send(
-            "对账补单: 已恢复原生止损单",
-            f"position={ctx.position_id} symbol={ex_pos.symbol} stop_price={sl_price}",
-            level="WARNING",
+        res_title, res_body = format_perp_order_alert(
+            kind="sl_restored",
+            symbol=ex_pos.symbol,
+            side=ex_pos.side.value,
+            quantity=ex_pos.quantity,
+            price=sl_price,
+            position_id=ctx.position_id,
+            ts_event=now_ts_ms,
         )
+        self._notifier.send(res_title, res_body, level="WARNING")

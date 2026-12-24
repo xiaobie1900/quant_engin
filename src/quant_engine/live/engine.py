@@ -10,7 +10,12 @@ import time
 from quant_engine.adapters.binance_history import BinanceHistoryFetcher
 from quant_engine.adapters.binance_ws import BinanceMainnetWSFeed
 from quant_engine.adapters.execution_base import ExchangeOrder, ExchangePosition, ExecutionAdapter
-from quant_engine.adapters.notifier import ConsoleNotifier, Notifier
+from quant_engine.adapters.notifier import (
+    ConsoleNotifier,
+    Notifier,
+    format_perp_reconcile_summary,
+    format_perp_signal_alert,
+)
 from quant_engine.config import AppConfig
 from quant_engine.domain.enums import EnvMode, OrderType, RiskDecision, Timeframe
 from quant_engine.domain.models import AccountState, Bar, RunRecord, SignalRecord, TradePlan
@@ -108,6 +113,7 @@ class LiveTradingEngine:
 
         self._gate = PortfolioRiskGate(self._effective_risk, self._instruments)
         self._oms = PositionManager(self._instruments)
+        self._mode_label = "DRY_RUN" if dry_run else self._env_mode.value
         self._reconciler = ReconciliationEngine(
             executor=executor,
             oms=self._oms,
@@ -117,6 +123,7 @@ class LiveTradingEngine:
             notifier=self._notifier,
             run_id=self.run_id,
             adopted_plan_factory=self._build_adopted_plan,
+            mode_label=self._mode_label,
         )
         self._account = AccountState(equity=Decimal("10000"))
         self._last_bar_open: dict[str, int] = {}
@@ -204,7 +211,10 @@ class LiveTradingEngine:
     async def on_reconnect(self, reason: str) -> None:
         """Run startup/reconnect reconciliation and refresh account equity."""
         if self._dry_run:
-            self._notifier.send("LiveEngine Dry-Run", f"WS connected ({reason}), skipping exchange reconcile.")
+            self._notifier.send(
+                "🔄 启动就绪 | 只读模拟",
+                f"策略：{self._strategy_id} · {self._tf_label}（跳过交易所对账：{reason}）",
+            )
             return
         now_ms = int(time.time() * 1000)
         report = self._reconciler.reconcile(reason=reason, now_ts_ms=now_ms)
@@ -212,12 +222,20 @@ class LiveTradingEngine:
             self._account.equity = self._executor.get_account_equity()
         except Exception:
             pass
-        self._notifier.send(
-            f"对账完成 ({reason})",
-            f"adopted={len(report.adopted_ghost_positions)} offline_closed={len(report.settled_offline_closes)} "
-            f"restored_sl={len(report.restored_sl_orders)} restored_tp={len(report.restored_tp_orders)} "
-            f"canceled_stale={len(report.canceled_stale_orders)}",
+        title, body = format_perp_reconcile_summary(
+            mode_label=self._mode_label,
+            reason=reason,
+            strategy_id=self._strategy_id,
+            timeframe_label=self._tf_label,
+            equity=self._account.equity,
+            adopted=len(report.adopted_ghost_positions),
+            offline_closed=len(report.settled_offline_closes),
+            restored_sl=len(report.restored_sl_orders),
+            restored_tp=len(report.restored_tp_orders),
+            canceled_stale=len(report.canceled_stale_orders),
+            ts_event=now_ms,
         )
+        self._notifier.send(title, body)
 
     async def on_5m_bar(self, bar: Bar, source: str = "WS") -> None:
         """Process one closed 5m bar from WS feed or REST fallback (deduplicated)."""
@@ -326,10 +344,23 @@ class LiveTradingEngine:
                     self._store.save_order(entry_order, run_id=self.run_id)
                 if not self._dry_run:
                     self._executor.place_order(entry_order)
-                self._notifier.send(
-                    f"新信号执行 ({'DRY-RUN' if self._dry_run else 'DEMO'})",
-                    f"{plan.symbol} {plan.side.value} {plan.scenario_tag} qty={evaluation.approved_quantity} entry={plan.entry_spec.entry_price} sl={plan.initial_stop_loss}",
+                sig_title, sig_body = format_perp_signal_alert(
+                    mode_label=self._mode_label,
+                    strategy_id=engine.strategy_id,
+                    timeframe_label=engine.timeframe_label,
+                    symbol=plan.symbol,
+                    side=plan.side.value,
+                    scenario_tag=plan.scenario_tag,
+                    quantity=evaluation.approved_quantity,
+                    entry_price=plan.entry_spec.entry_price,
+                    order_type=plan.entry_spec.order_type.value,
+                    stop_loss=plan.initial_stop_loss,
+                    take_profit=plan.exit_policy.take_profit_price or plan.exit_policy.partial_tp_price,
+                    exit_mode=plan.exit_policy.exit_mode.value,
+                    risk_amount=evaluation.risk_amount,
+                    ts_event=exec_bar.ts_close,
                 )
+                self._notifier.send(sig_title, sig_body)
             else:
                 print(
                     f"[REJECT] {bar_time_utc} {plan.symbol} {plan.scenario_tag} "

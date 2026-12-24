@@ -20,6 +20,23 @@ _MODE_LABELS: dict[str, str] = {
     "DRY_RUN_SHADOW": "模拟",
     "GATE_TESTNET_V4": "测试网",
     "GATE_MAINNET_V4": "实盘",
+    "DRY_RUN": "只读模拟",
+    "DRY-RUN": "只读模拟",
+    "DEMO": "模拟盘",
+    "MAINNET": "实盘",
+}
+
+_PERP_EXIT_MODE_LABELS: dict[str, str] = {
+    "FIXED_LIMIT_TP": "固定限价止盈",
+    "PARTIAL_THEN_TRAIL": "分批止盈+追踪",
+    "TARGET_THEN_TRAIL": "目标+追踪",
+    "STRUCTURE_TRAIL": "结构追踪",
+}
+
+_PERP_RECONCILE_REASONS: dict[str, str] = {
+    "INITIAL": "启动",
+    "STARTUP": "启动",
+    "WS_RECONNECT": "重连",
 }
 
 _EXEC_MODE_LABELS: dict[str, str] = {
@@ -35,16 +52,17 @@ def format_event_mode_label(mode_label: str) -> str:
     return _MODE_LABELS.get(mode_label.upper(), mode_label)
 
 
-def format_spot_price(price: float) -> str:
-    """Format spot price with readable thousand separators and scale-aware precision."""
-    abs_px = abs(price)
+def format_spot_price(price: float | Decimal) -> str:
+    """Format price with readable thousand separators and scale-aware precision."""
+    px = float(price)
+    abs_px = abs(px)
     if abs_px >= 1000:
-        return f"{price:,.2f}"
+        return f"{px:,.2f}"
     if abs_px >= 10:
-        return f"{price:.2f}"
+        return f"{px:.2f}"
     if abs_px >= 1:
-        return f"{price:.4f}"
-    return f"{price:.5f}"
+        return f"{px:.4f}"
+    return f"{px:.5f}"
 
 
 def _fmt_cst_hm(ts_ms: int) -> str:
@@ -132,6 +150,193 @@ def format_event_error_alert(
     mode_zh = format_event_mode_label(mode_label)
     scope = f" ({horizon_tag} {symbol})" if (horizon_tag and symbol) else ""
     return f"🚨 异常告警 | ec_v1 {mode_zh}{scope}", detail.strip()
+
+
+def _side_zh(side: str) -> str:
+    return "做多" if side.upper() == "LONG" else "做空"
+
+
+def _status_zh(raw_status: str) -> str:
+    """Format reconcile SL/TP status tokens like 'reused:47043.8' into readable Chinese."""
+    if not raw_status or raw_status == "none":
+        return "无"
+    if ":" not in raw_status:
+        return raw_status
+    action, price_str = raw_status.split(":", 1)
+    try:
+        px_fmt = format_spot_price(Decimal(price_str)) if price_str else ""
+    except Exception:
+        px_fmt = price_str
+    action_map = {
+        "reused": "复用已有",
+        "placed": "新挂",
+        "failed": "补挂失败",
+    }
+    label = action_map.get(action, action)
+    return f"{px_fmt}（{label}）" if px_fmt else label
+
+
+def format_perp_signal_alert(
+    *,
+    mode_label: str,
+    strategy_id: str,
+    timeframe_label: str,
+    symbol: str,
+    side: str,
+    scenario_tag: str,
+    quantity: Decimal,
+    entry_price: Decimal,
+    order_type: str,
+    stop_loss: Decimal,
+    take_profit: Decimal | None,
+    exit_mode: str,
+    risk_amount: Decimal,
+    ts_event: int,
+) -> tuple[str, str]:
+    """Format concise (title, body) for a perpetual approved signal execution."""
+    is_long = side.upper() == "LONG"
+    dir_icon = "📈" if is_long else "📉"
+    dir_zh = "做多" if is_long else "做空"
+    mode_zh = format_event_mode_label(mode_label)
+    exit_zh = _PERP_EXIT_MODE_LABELS.get(exit_mode, exit_mode)
+    sl_pct = (abs(entry_price - stop_loss) / entry_price * Decimal("100")) if entry_price > 0 else Decimal("0")
+    tp_desc = f"{format_spot_price(take_profit)}（{exit_zh}）" if take_profit is not None else exit_zh
+    title = f"{dir_icon} {dir_zh} | {symbol} {timeframe_label} · {mode_zh}"
+    body = "\n".join(
+        [
+            f"形态：{scenario_tag}  |  数量：{quantity}",
+            f"入场：{format_spot_price(entry_price)} ({order_type})  |  止损：{format_spot_price(stop_loss)} ({sl_pct:.2f}%)",
+            f"止盈：{tp_desc}",
+            f"风险：{risk_amount:.2f} U  |  {strategy_id} · {_fmt_cst_hm(ts_event)}",
+        ]
+    )
+    return title, body
+
+
+def format_perp_reconcile_summary(
+    *,
+    mode_label: str,
+    reason: str,
+    strategy_id: str,
+    timeframe_label: str,
+    equity: Decimal,
+    adopted: int,
+    offline_closed: int,
+    restored_sl: int,
+    restored_tp: int,
+    canceled_stale: int,
+    ts_event: int,
+) -> tuple[str, str]:
+    """Format concise startup/reconnect reconciliation summary for perpetual engine."""
+    mode_zh = format_event_mode_label(mode_label)
+    reason_zh = _PERP_RECONCILE_REASONS.get(reason.upper(), reason)
+    title = f"🔄 对账完成 | {mode_zh} ({reason_zh})"
+    body = "\n".join(
+        [
+            f"策略：{strategy_id} · {timeframe_label}  |  权益：{equity:,.2f} U",
+            f"接管：{adopted}  |  离线平仓：{offline_closed}  |  撤陈旧单：{canceled_stale}",
+            f"补挂：止损 {restored_sl} · 止盈 {restored_tp}  |  {_fmt_cst_hm(ts_event)}",
+        ]
+    )
+    return title, body
+
+
+def format_perp_adopt_alert(
+    *,
+    mode_label: str,
+    adopted_by_strategy: bool,
+    strategy_id: str,
+    timeframe_label: str,
+    symbol: str,
+    side: str,
+    quantity: Decimal,
+    entry_price: Decimal,
+    sl_status: str,
+    tp_status: str,
+    exit_mode: str,
+    ts_event: int,
+) -> tuple[str, str]:
+    """Format concise alert for adopting an existing exchange position."""
+    side_zh = _side_zh(side)
+    mode_zh = format_event_mode_label(mode_label) if mode_label else ""
+    suffix = f" · {mode_zh}" if mode_zh else ""
+    if adopted_by_strategy:
+        exit_zh = _PERP_EXIT_MODE_LABELS.get(exit_mode, exit_mode)
+        title = f"🔗 策略接管 | {symbol} {side_zh}{suffix}"
+        strat_line = f"策略：{strategy_id} ({timeframe_label}) · {exit_zh}  |  {_fmt_cst_hm(ts_event)}"
+    else:
+        title = f"⚠️ 接管幽灵仓位 | {symbol} {side_zh}{suffix}"
+        strat_line = f"兜底接管（未绑定策略）  |  {_fmt_cst_hm(ts_event)}"
+    body = "\n".join(
+        [
+            f"方向：{side_zh} ({side.upper()})  |  数量：{quantity}  |  均价：{format_spot_price(entry_price)}",
+            f"止损：{_status_zh(sl_status)}  |  止盈：{_status_zh(tp_status)}",
+            strat_line,
+        ]
+    )
+    return title, body
+
+
+def format_perp_offline_close_alert(
+    *,
+    mode_label: str,
+    symbol: str,
+    side: str,
+    position_id: str,
+    entry_price: Decimal,
+    exit_price: Decimal,
+    net_pnl: Decimal,
+    realized_r: Decimal,
+    total_fee: Decimal,
+    close_ts: int,
+) -> tuple[str, str]:
+    """Format concise alert for a position closed while disconnected."""
+    side_zh = _side_zh(side)
+    mode_zh = format_event_mode_label(mode_label) if mode_label else ""
+    suffix = f" · {mode_zh}" if mode_zh else " · 离线平仓"
+    status_icon, status_zh = ("✅", "盈利") if net_pnl > 0 else ("❌", "亏损")
+    title = f"{status_icon} {status_zh} {net_pnl:+.2f} U | {symbol} {side_zh}{suffix}"
+    body = "\n".join(
+        [
+            f"仓位：{position_id}  |  R值：{realized_r:+.2f}R",
+            f"价格：{format_spot_price(entry_price)} → {format_spot_price(exit_price)}  |  费用：{total_fee:.2f} U",
+            f"离线平仓结算  |  {_fmt_cst_hm(close_ts)}",
+        ]
+    )
+    return title, body
+
+
+def format_perp_order_alert(
+    *,
+    kind: str,
+    symbol: str,
+    side: str,
+    quantity: Decimal,
+    price: Decimal | None = None,
+    position_id: str = "",
+    error: str = "",
+    ts_event: int = 0,
+) -> tuple[str, str]:
+    """Format concise operational alert for SL/TP restore or failure."""
+    side_zh = _side_zh(side)
+    kind_meta = {
+        "sl_failed": ("🚨 补挂止损失败", "目标止损"),
+        "tp_failed": ("⚠️ 补挂止盈失败", "目标止盈"),
+        "sl_restored": ("🛡️ 恢复保护止损", "止损位"),
+        "sl_missing": ("🚨 保护止损丢失", ""),
+    }
+    prefix, price_label = kind_meta.get(kind, ("🚨 订单告警", "价格"))
+    title = f"{prefix} | {symbol} {side_zh}"
+    lines = [f"数量：{quantity}" + (f"  |  仓位：{position_id}" if position_id else "")]
+    if price is not None and price_label:
+        lines[0] += f"  |  {price_label}：{format_spot_price(price)}"
+    if kind == "sl_missing":
+        lines.append("未开启自动补单，请立即人工检查！")
+    elif error:
+        lines.append(f"原因：{error}")
+    if ts_event:
+        lines.append(f"时间：{_fmt_cst_hm(ts_event)}")
+    return title, "\n".join(lines)
 
 
 class Notifier(ABC):
