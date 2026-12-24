@@ -175,3 +175,112 @@ def test_reconcile_case_c_missing_sl_and_case_d_stale_order() -> None:
     # Case D canceled orphan entry order
     assert rep.canceled_stale_orders == ["orphan_entry_1"]
     assert ex.canceled_orders == [("BTCUSDT", "orphan_entry_1")]
+
+
+def test_reconcile_adopts_position_with_strategy_plan_and_places_tp() -> None:
+    ex = _FakeExecutor(
+        positions=[ExchangePosition("BTCUSDT", Side.LONG, Decimal("0.079"), Decimal("47760.2"))]
+    )
+    oms = PositionManager(_instruments())
+    notifier = _CaptureNotifier()
+
+    def _factory(ex_pos: ExchangePosition, _orders: list[ExchangeOrder], now_ts_ms: int) -> TradePlan:
+        return TradePlan(
+            signal_id=f"adopt_pa21_{ex_pos.symbol}_{now_ts_ms}",
+            symbol=ex_pos.symbol,
+            side=ex_pos.side,
+            scenario_tag="ADOPTED_POSITION",
+            source=SignalSource.PYTHON_PA,
+            ts_event=now_ts_ms,
+            entry_spec=EntrySpec(OrderType.MARKET, ex_pos.entry_price),
+            initial_stop_loss=Decimal("47043.8"),
+            exit_policy=ExitPolicySpec(
+                ExitMode.FIXED_LIMIT_TP,
+                take_profit_price=Decimal("49336.3"),
+                time_stop_bars=72,
+                enable_premise_invalidation=False,
+            ),
+            regime=MarketRegime.TREND_PULLBACK,
+            strategy_id="pa_v2.1",
+            strategy_version="2.1",
+            timeframe_pair="1h",
+        )
+
+    rec = ReconciliationEngine(
+        ex, oms, _instruments(), notifier=notifier, adopted_plan_factory=_factory
+    )
+    rep = rec.reconcile("INITIAL", now_ts_ms=5000)
+
+    assert len(rep.adopted_ghost_positions) == 1
+    pos_id = rep.adopted_ghost_positions[0]
+    assert pos_id.startswith("adopt_")
+    ctx = oms.positions[pos_id]
+    assert ctx.plan.strategy_id == "pa_v2.1"
+    assert ctx.plan.timeframe_pair == "1h"
+    assert ctx.plan.scenario_tag == "ADOPTED_POSITION"
+    assert ctx.plan.exit_policy.exit_mode is ExitMode.FIXED_LIMIT_TP
+    assert len(rep.restored_sl_orders) == 1
+    assert len(rep.restored_tp_orders) == 1
+    assert ctx.active_sl_order_id == rep.restored_sl_orders[0]
+    assert ctx.active_tp_order_id == rep.restored_tp_orders[0]
+    assert any(title == "对账接管: 已由策略接管已有仓位" for _, title, _ in notifier.events)
+
+
+def test_reconcile_reuses_existing_sl_and_tp_orders() -> None:
+    ex = _FakeExecutor(
+        positions=[ExchangePosition("BTCUSDT", Side.LONG, Decimal("0.079"), Decimal("47760.2"))],
+        open_orders=[
+            ExchangeOrder(
+                symbol="BTCUSDT",
+                client_order_id="existing_sl_1",
+                exchange_order_id="algo_1",
+                side=Side.SHORT,
+                order_type=OrderType.STOP_MARKET,
+                quantity=Decimal("0.079"),
+                stop_price=Decimal("47043.8"),
+                reduce_only=True,
+                update_time_ms=100,
+            ),
+            ExchangeOrder(
+                symbol="BTCUSDT",
+                client_order_id="existing_tp_1",
+                exchange_order_id="ord_2",
+                side=Side.SHORT,
+                order_type=OrderType.LIMIT,
+                quantity=Decimal("0.079"),
+                price=Decimal("49500.0"),
+                reduce_only=True,
+                update_time_ms=101,
+            ),
+        ],
+    )
+    oms = PositionManager(_instruments())
+    rec = ReconciliationEngine(ex, oms, _instruments())
+    rep = rec.reconcile("STARTUP", now_ts_ms=6000)
+
+    assert len(rep.adopted_ghost_positions) == 1
+    assert rep.restored_sl_orders == []
+    assert rep.restored_tp_orders == []
+    assert ex.placed_orders == []
+    ctx = oms.positions[rep.adopted_ghost_positions[0]]
+    assert ctx.active_sl_order_id == "existing_sl_1"
+    assert ctx.active_tp_order_id == "existing_tp_1"
+    assert ctx.current_stop_loss == Decimal("47043.8")
+
+
+def test_reconcile_handles_sl_placement_error_gracefully() -> None:
+    class _RejectingSlExecutor(_FakeExecutor):
+        def place_order(self, order: OrderSpec) -> str:
+            raise RuntimeError("APIError -2021: Order would immediately trigger.")
+
+    ex = _RejectingSlExecutor(
+        positions=[ExchangePosition("BTCUSDT", Side.LONG, Decimal("0.079"), Decimal("47760.2"))]
+    )
+    oms = PositionManager(_instruments())
+    notifier = _CaptureNotifier()
+    rec = ReconciliationEngine(ex, oms, _instruments(), notifier=notifier)
+    rep = rec.reconcile("STARTUP", now_ts_ms=7000)
+
+    assert len(rep.adopted_ghost_positions) == 1
+    assert rep.restored_sl_orders == []
+    assert any(level == "CRITICAL" and "补挂止损失败" in title for level, title, _ in notifier.events)

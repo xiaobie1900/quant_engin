@@ -1,5 +1,6 @@
 """Startup and WebSocket-reconnect ReconciliationEngine (Cases A / B / C / D)."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -29,11 +30,15 @@ from quant_engine.domain.models import (
     TradePlan,
     TradeRecord,
     round_price_tick,
+    round_to_step,
 )
 from quant_engine.oms.position_sm import PositionManager
 from quant_engine.storage.sqlite_store import SQLiteStore
 
 ZERO = Decimal("0")
+
+
+AdoptedPlanFactory = Callable[[ExchangePosition, list[ExchangeOrder], int], TradePlan | None]
 
 
 @dataclass(slots=True)
@@ -42,6 +47,7 @@ class ReconciliationReport:
     adopted_ghost_positions: list[str] = field(default_factory=list)
     settled_offline_closes: list[str] = field(default_factory=list)
     restored_sl_orders: list[str] = field(default_factory=list)
+    restored_tp_orders: list[str] = field(default_factory=list)
     canceled_stale_orders: list[str] = field(default_factory=list)
 
 
@@ -57,6 +63,7 @@ class ReconciliationEngine:
         store: SQLiteStore | None = None,
         notifier: Notifier | None = None,
         run_id: str = "default",
+        adopted_plan_factory: AdoptedPlanFactory | None = None,
     ) -> None:
         self._executor = executor
         self._oms = oms
@@ -65,6 +72,7 @@ class ReconciliationEngine:
         self._store = store
         self._notifier = notifier or ConsoleNotifier()
         self._run_id = run_id
+        self._adopted_plan_factory = adopted_plan_factory
         self.is_reconciling: bool = False
 
     def reconcile(self, reason: str, now_ts_ms: int) -> ReconciliationReport:
@@ -115,10 +123,47 @@ class ReconciliationEngine:
             self.is_reconciling = False
 
     @staticmethod
-    def _has_active_sl(symbol: str, ex_orders: list[ExchangeOrder]) -> bool:
-        return any(
-            o.symbol == symbol and o.reduce_only and o.order_type is OrderType.STOP_MARKET
+    def _find_active_sl(
+        symbol: str, ex_orders: list[ExchangeOrder], pos_side: Side | None = None
+    ) -> ExchangeOrder | None:
+        matches = [
+            o
             for o in ex_orders
+            if o.symbol == symbol
+            and o.reduce_only
+            and o.order_type is OrderType.STOP_MARKET
+            and (pos_side is None or o.side is pos_side.opposite)
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda o: o.update_time_ms)
+
+    @staticmethod
+    def _find_active_tp(
+        symbol: str, ex_orders: list[ExchangeOrder], pos_side: Side | None = None
+    ) -> ExchangeOrder | None:
+        matches = [
+            o
+            for o in ex_orders
+            if o.symbol == symbol
+            and o.reduce_only
+            and o.order_type is OrderType.LIMIT
+            and (pos_side is None or o.side is pos_side.opposite)
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda o: o.update_time_ms)
+
+    @staticmethod
+    def _has_active_sl(symbol: str, ex_orders: list[ExchangeOrder]) -> bool:
+        return ReconciliationEngine._find_active_sl(symbol, ex_orders) is not None
+
+    @staticmethod
+    def _is_protective_sl(side: Side, entry_price: Decimal, sl_price: Decimal | None) -> bool:
+        if sl_price is None or sl_price <= ZERO:
+            return False
+        return (side is Side.LONG and sl_price < entry_price) or (
+            side is Side.SHORT and sl_price > entry_price
         )
 
     def _handle_ghost_position(
@@ -130,28 +175,42 @@ class ReconciliationEngine:
     ) -> None:
         inst = self._instruments.get(ex_pos.symbol)
         tick = inst.tick_size if inst else Decimal("0.1")
-        if ex_pos.side is Side.LONG:
-            emergency_sl = round_price_tick(
-                ex_pos.entry_price * (Decimal("1") - self._cfg.emergency_sl_pct), tick
-            )
+        existing_sl = self._find_active_sl(ex_pos.symbol, ex_orders, ex_pos.side)
+        existing_tp = self._find_active_tp(ex_pos.symbol, ex_orders, ex_pos.side)
+
+        adopted_plan: TradePlan | None = None
+        if self._adopted_plan_factory is not None:
+            adopted_plan = self._adopted_plan_factory(ex_pos, ex_orders, now_ts_ms)
+
+        if adopted_plan is not None:
+            adopted_by_strategy = True
+            pos_id = f"adopt_{ex_pos.symbol}_{now_ts_ms}"
+            plan = adopted_plan
+            initial_sl = plan.initial_stop_loss
         else:
-            emergency_sl = round_price_tick(
-                ex_pos.entry_price * (Decimal("1") + self._cfg.emergency_sl_pct), tick
+            adopted_by_strategy = False
+            if ex_pos.side is Side.LONG:
+                initial_sl = round_price_tick(
+                    ex_pos.entry_price * (Decimal("1") - self._cfg.emergency_sl_pct), tick
+                )
+            else:
+                initial_sl = round_price_tick(
+                    ex_pos.entry_price * (Decimal("1") + self._cfg.emergency_sl_pct), tick
+                )
+            pos_id = f"ghost_{ex_pos.symbol}_{now_ts_ms}"
+            plan = TradePlan(
+                signal_id=f"reconcile_{pos_id}",
+                symbol=ex_pos.symbol,
+                side=ex_pos.side,
+                scenario_tag="RECONCILED_GHOST",
+                source=SignalSource.PYTHON_PA,
+                ts_event=now_ts_ms,
+                entry_spec=EntrySpec(OrderType.MARKET, ex_pos.entry_price),
+                initial_stop_loss=initial_sl,
+                exit_policy=ExitPolicySpec(ExitMode.TARGET_THEN_TRAIL),
+                regime=MarketRegime.RANGE_SWEEP,
             )
 
-        pos_id = f"ghost_{ex_pos.symbol}_{now_ts_ms}"
-        plan = TradePlan(
-            signal_id=f"reconcile_{pos_id}",
-            symbol=ex_pos.symbol,
-            side=ex_pos.side,
-            scenario_tag="RECONCILED_GHOST",
-            source=SignalSource.PYTHON_PA,
-            ts_event=now_ts_ms,
-            entry_spec=EntrySpec(OrderType.MARKET, ex_pos.entry_price),
-            initial_stop_loss=emergency_sl,
-            exit_policy=ExitPolicySpec(ExitMode.TARGET_THEN_TRAIL),
-            regime=MarketRegime.RANGE_SWEEP,
-        )
         ctx = PositionContext(
             position_id=pos_id,
             plan=plan,
@@ -159,11 +218,19 @@ class ReconciliationEngine:
             state=PositionState.OPEN_INITIAL,
             filled_qty=ex_pos.quantity,
             avg_entry_price=ex_pos.entry_price,
-            current_stop_loss=emergency_sl,
+            current_stop_loss=initial_sl,
             open_ts=now_ts_ms,
+            entry_rationale=plan.rationale,
         )
 
-        if not self._has_active_sl(ex_pos.symbol, ex_orders) and self._cfg.auto_place_emergency_sl:
+        # 1. Bind existing protective SL order or place a new one
+        sl_failed = False
+        if existing_sl is not None:
+            ctx.active_sl_order_id = existing_sl.client_order_id
+            if self._is_protective_sl(ex_pos.side, ex_pos.entry_price, existing_sl.stop_price):
+                ctx.current_stop_loss = existing_sl.stop_price  # type: ignore[assignment]
+            sl_status = f"reused:{ctx.current_stop_loss}"
+        elif self._cfg.auto_place_emergency_sl:
             sl_cid = f"emg_sl_{ex_pos.symbol}_{now_ts_ms}"
             sl_order = OrderSpec(
                 client_order_id=sl_cid,
@@ -173,23 +240,124 @@ class ReconciliationEngine:
                 purpose=OrderPurpose.INITIAL_SL,
                 order_type=OrderType.STOP_MARKET,
                 quantity=ex_pos.quantity,
-                stop_price=emergency_sl,
+                stop_price=ctx.current_stop_loss,
                 reduce_only=True,
                 ts_event=now_ts_ms,
+                reason_code="ADOPT_SL_PROTECT" if adopted_by_strategy else "EMERGENCY_SL_PROTECT",
+                reason_detail=(
+                    f"策略 {plan.strategy_id} 接管已有仓位，补挂保护止损 {ctx.current_stop_loss}"
+                    if adopted_by_strategy
+                    else f"接管幽灵仓位，补挂应急止损 {ctx.current_stop_loss}"
+                ),
             )
-            self._executor.place_order(sl_order)
-            ctx.active_sl_order_id = sl_cid
-            if self._store is not None:
-                self._store.save_order(sl_order, run_id=self._run_id)
-            report.restored_sl_orders.append(sl_cid)
+            try:
+                self._executor.place_order(sl_order)
+                ctx.active_sl_order_id = sl_cid
+                if self._store is not None:
+                    self._store.save_order(sl_order, run_id=self._run_id)
+                report.restored_sl_orders.append(sl_cid)
+                sl_status = f"placed:{ctx.current_stop_loss}"
+            except Exception as exc:
+                sl_failed = True
+                sl_status = f"failed:{ctx.current_stop_loss}"
+                self._notifier.send(
+                    "对账告警: 接管仓位补挂止损失败",
+                    f"symbol={ex_pos.symbol} side={ex_pos.side.value} sl={ctx.current_stop_loss} err={exc}",
+                    level="CRITICAL",
+                )
+        else:
+            sl_status = "none"
+
+        # 2. Bind existing LIMIT TP order or place strategy TP when applicable
+        tp_status = "none"
+        policy = plan.exit_policy
+        if existing_tp is not None:
+            ctx.active_tp_order_id = existing_tp.client_order_id
+            if policy.exit_mode is ExitMode.PARTIAL_THEN_TRAIL and policy.use_limit_partial_tp:
+                ctx.partial_tp_order_id = existing_tp.client_order_id
+            tp_status = f"reused:{existing_tp.price if existing_tp.price is not None else ''}"
+        elif adopted_by_strategy:
+            tp_order: OrderSpec | None = None
+            is_partial_tp = False
+            if policy.exit_mode is ExitMode.FIXED_LIMIT_TP and policy.take_profit_price is not None:
+                tp_cid = f"adopt_tp_{ex_pos.symbol}_{now_ts_ms}"
+                tp_order = OrderSpec(
+                    client_order_id=tp_cid,
+                    position_id=pos_id,
+                    symbol=ex_pos.symbol,
+                    side=ex_pos.side.opposite,
+                    purpose=OrderPurpose.LIMIT_TP,
+                    order_type=OrderType.LIMIT,
+                    quantity=ex_pos.quantity,
+                    price=policy.take_profit_price,
+                    reduce_only=True,
+                    ts_event=now_ts_ms,
+                    reason_code="ADOPT_FIXED_LIMIT_TP",
+                    reason_detail=f"策略 {plan.strategy_id} 接管已有仓位，补挂全仓限价止盈 {policy.take_profit_price}",
+                )
+            elif (
+                policy.exit_mode is ExitMode.PARTIAL_THEN_TRAIL
+                and policy.use_limit_partial_tp
+                and policy.partial_tp_price is not None
+                and policy.partial_close_pct > ZERO
+                and inst is not None
+            ):
+                partial_qty = round_to_step(ex_pos.quantity * policy.partial_close_pct, inst.step_size)
+                if ZERO < partial_qty < ex_pos.quantity:
+                    is_partial_tp = True
+                    tp_cid = f"adopt_tp_{ex_pos.symbol}_{now_ts_ms}"
+                    tp_order = OrderSpec(
+                        client_order_id=tp_cid,
+                        position_id=pos_id,
+                        symbol=ex_pos.symbol,
+                        side=ex_pos.side.opposite,
+                        purpose=OrderPurpose.LIMIT_TP,
+                        order_type=OrderType.LIMIT,
+                        quantity=partial_qty,
+                        price=policy.partial_tp_price,
+                        reduce_only=True,
+                        ts_event=now_ts_ms,
+                        reason_code="ADOPT_PARTIAL_LIMIT_TP",
+                        reason_detail=(
+                            f"策略 {plan.strategy_id} 接管已有仓位，补挂分批限价止盈 {policy.partial_tp_price}"
+                        ),
+                    )
+            if tp_order is not None:
+                try:
+                    self._executor.place_order(tp_order)
+                    ctx.active_tp_order_id = tp_order.client_order_id
+                    if is_partial_tp:
+                        ctx.partial_tp_order_id = tp_order.client_order_id
+                    if self._store is not None:
+                        self._store.save_order(tp_order, run_id=self._run_id)
+                    report.restored_tp_orders.append(tp_order.client_order_id)
+                    tp_status = f"placed:{tp_order.price}"
+                except Exception as exc:
+                    tp_status = f"failed:{tp_order.price}"
+                    self._notifier.send(
+                        "对账告警: 接管仓位补挂止盈失败",
+                        f"symbol={ex_pos.symbol} side={ex_pos.side.value} tp={tp_order.price} err={exc}",
+                        level="WARNING",
+                    )
 
         self._oms.positions[pos_id] = ctx
         report.adopted_ghost_positions.append(pos_id)
-        self._notifier.send(
-            "对账告警: 发现并接管幽灵仓位",
-            f"symbol={ex_pos.symbol} side={ex_pos.side.value} qty={ex_pos.quantity} entry={ex_pos.entry_price} emergency_sl={emergency_sl}",
-            level="WARNING",
-        )
+        if adopted_by_strategy:
+            level = "CRITICAL" if sl_failed else "INFO"
+            self._notifier.send(
+                "对账接管: 已由策略接管已有仓位",
+                f"strategy={plan.strategy_id} tf={plan.timeframe_pair} symbol={ex_pos.symbol} "
+                f"side={ex_pos.side.value} qty={ex_pos.quantity} entry={ex_pos.entry_price} "
+                f"sl={sl_status} tp={tp_status} mode={policy.exit_mode.value}",
+                level=level,
+            )
+        else:
+            self._notifier.send(
+                "对账告警: 发现并接管幽灵仓位",
+                f"symbol={ex_pos.symbol} side={ex_pos.side.value} qty={ex_pos.quantity} "
+                f"entry={ex_pos.entry_price} emergency_sl={ctx.current_stop_loss}",
+                level="WARNING",
+            )
 
     def _handle_offline_close(
         self, ctx: PositionContext, now_ts_ms: int, report: ReconciliationReport

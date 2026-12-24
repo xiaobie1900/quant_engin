@@ -3,8 +3,18 @@
 from decimal import Decimal
 from typing import Any
 
-from quant_engine.domain.enums import Timeframe
-from quant_engine.domain.models import Bar, ContextSnapshot, InstrumentSpec, TradePlan
+from quant_engine.domain.enums import ExitMode, OrderType, Side, SignalSource, Timeframe, TrailMode
+from quant_engine.domain.models import (
+    Bar,
+    ContextSnapshot,
+    DecisionRationale,
+    EntrySpec,
+    ExitPolicySpec,
+    InstrumentSpec,
+    PlanRationale,
+    TradePlan,
+    round_price_tick,
+)
 from quant_engine.strategy.htf_context import KeyZoneRegistry
 from quant_engine.strategy.pa_v2_1.advisor import PaV21PositionAdvisor
 from quant_engine.strategy.pa_v2_1.anatomy import BarFeatures
@@ -32,7 +42,11 @@ from quant_engine.strategy.pa_v2_1.traders_equation import (
     TradersEquationPlanner,
     cycle_to_legacy_regime,
 )
-from quant_engine.strategy.ports import OpposingLevelProvider, PositionAdvisor
+from quant_engine.strategy.ports import (
+    OpposingLevelProvider,
+    PositionAdvisor,
+    resolve_adopted_stop_loss,
+)
 from quant_engine.strategy.registry import default_strategy_registry
 
 ZERO = Decimal("0")
@@ -208,6 +222,114 @@ class PaV21Engine:
             self._last_signal_bar_index = feat.bar_index
             return [best_plan]
         return []
+
+    def build_adopted_plan(
+        self,
+        symbol: str,
+        side: Side,
+        entry_price: Decimal,
+        instrument: InstrumentSpec,
+        now_ts_ms: int,
+        fallback_sl_pct: Decimal = Decimal("0.015"),
+        existing_sl_price: Decimal | None = None,
+    ) -> TradePlan:
+        """Build a PA_V2.1-managed TradePlan to take over an existing exchange position."""
+        tick = instrument.tick_size
+        atr = self.ctx.atr_value
+        min_sl_dist = (
+            atr * self.cfg.min_sl_atr
+            if (atr is not None and atr > ZERO and self.cfg.min_sl_atr > ZERO)
+            else ZERO
+        )
+        sl_price, sl_source = resolve_adopted_stop_loss(
+            entry_price=entry_price,
+            side=side,
+            tick_size=tick,
+            fallback_sl_pct=fallback_sl_pct,
+            existing_sl_price=existing_sl_price,
+            min_sl_dist=min_sl_dist,
+        )
+        stop_dist = abs(entry_price - sl_price)
+        target_r = self.cfg.swing_target_r
+        tp_price = round_price_tick(
+            entry_price + stop_dist * target_r if side is Side.LONG else entry_price - stop_dist * target_r,
+            tick,
+        )
+
+        if self.cfg.swing_exit_mode == "fixed_tp":
+            exit_policy = ExitPolicySpec(
+                exit_mode=ExitMode.FIXED_LIMIT_TP,
+                take_profit_price=tp_price,
+                be_trigger_r=self.cfg.be_trigger_r,
+                be_fee_buffer_r=self.cfg.be_fee_buffer_r,
+                time_stop_bars=self.cfg.time_stop_bars,
+                enable_premise_invalidation=False,
+            )
+            tp_summary = f"策略接管采用固定Maker止盈 {tp_price} ({target_r:.2f}R)"
+        else:
+            partial_r = min(target_r, max(self.cfg.partial_r_min, target_r * self.cfg.partial_r_frac))
+            partial_tp = round_price_tick(
+                entry_price + stop_dist * partial_r if side is Side.LONG else entry_price - stop_dist * partial_r,
+                tick,
+            )
+            exit_policy = ExitPolicySpec(
+                exit_mode=ExitMode.PARTIAL_THEN_TRAIL,
+                take_profit_price=tp_price,
+                partial_tp_price=partial_tp,
+                partial_close_pct=self.cfg.partial_close_pct,
+                use_limit_partial_tp=self.cfg.partial_close_pct > ZERO,
+                be_trigger_r=self.cfg.be_trigger_r,
+                be_fee_buffer_r=self.cfg.be_fee_buffer_r,
+                move_to_breakeven_on_trigger=True,
+                trail_mode=TrailMode.STRUCTURE_SWING,
+                time_stop_bars=self.cfg.time_stop_bars,
+                enable_premise_invalidation=False,
+            )
+            tp_summary = (
+                f"策略接管采用分批止盈 {partial_tp}({partial_r:.2f}R) + 追踪止损（参考目标 {tp_price}/{target_r:.2f}R）"
+            )
+
+        rationale = PlanRationale(
+            signal=DecisionRationale(
+                code="ADOPTED_BY_PA_V2_1",
+                summary=f"启动时由 {self.strategy_id} ({self.timeframe_label}) 接管交易所已有仓位，sl_source={sl_source}",
+                tags=("ADOPTED_POSITION", self._last_cycle_state.cycle.value),
+                evidence={
+                    "entry_price": str(entry_price),
+                    "sl_price": str(sl_price),
+                    "sl_source": sl_source,
+                    "atr14": str(atr) if atr is not None else "",
+                    "swing_exit_mode": self.cfg.swing_exit_mode,
+                },
+            ),
+            stop_loss=DecisionRationale(
+                code=sl_source,
+                summary=f"接管止损位 {sl_price}（来源：{sl_source}）",
+                evidence={"sl_price": str(sl_price)},
+            ),
+            take_profit=DecisionRationale(
+                code="ADOPTED_TP_POLICY",
+                summary=tp_summary,
+                evidence={"tp_price": str(tp_price), "reward_r": f"{target_r:.2f}"},
+            ),
+        )
+        return TradePlan(
+            signal_id=f"adopt_pa21_{symbol}_{now_ts_ms}",
+            symbol=symbol,
+            side=side,
+            scenario_tag="ADOPTED_POSITION",
+            source=SignalSource.PYTHON_PA,
+            ts_event=now_ts_ms,
+            entry_spec=EntrySpec(OrderType.MARKET, entry_price, cancel_if_price_breaks=None),
+            initial_stop_loss=sl_price,
+            exit_policy=exit_policy,
+            regime=cycle_to_legacy_regime(self._last_cycle_state.cycle),
+            notes=rationale.signal.summary,
+            strategy_id=self.strategy_id,
+            strategy_version=self.strategy_version,
+            timeframe_pair=self.timeframe_label,
+            rationale=rationale,
+        )
 
     def build_snapshot(self, snapshot_id: str, ts_event: int) -> ContextSnapshot:
         """Persist single-TF EMA20, swings, TR boundaries, Always-In direction, and 5-state cycle."""

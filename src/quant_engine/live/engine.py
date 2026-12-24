@@ -9,11 +9,11 @@ import time
 
 from quant_engine.adapters.binance_history import BinanceHistoryFetcher
 from quant_engine.adapters.binance_ws import BinanceMainnetWSFeed
-from quant_engine.adapters.execution_base import ExecutionAdapter
+from quant_engine.adapters.execution_base import ExchangeOrder, ExchangePosition, ExecutionAdapter
 from quant_engine.adapters.notifier import ConsoleNotifier, Notifier
 from quant_engine.config import AppConfig
-from quant_engine.domain.enums import EnvMode, RiskDecision, Timeframe
-from quant_engine.domain.models import AccountState, Bar, RunRecord, SignalRecord
+from quant_engine.domain.enums import EnvMode, OrderType, RiskDecision, Timeframe
+from quant_engine.domain.models import AccountState, Bar, RunRecord, SignalRecord, TradePlan
 from quant_engine.oms.position_sm import PositionManager
 from quant_engine.oms.reconciliation import ReconciliationEngine
 from quant_engine.risk.portfolio_gate import PortfolioRiskGate
@@ -116,6 +116,7 @@ class LiveTradingEngine:
             store=store,
             notifier=self._notifier,
             run_id=self.run_id,
+            adopted_plan_factory=self._build_adopted_plan,
         )
         self._account = AccountState(equity=Decimal("10000"))
         self._last_bar_open: dict[str, int] = {}
@@ -164,6 +165,42 @@ class LiveTradingEngine:
             # Persist recent warmup bars so the live review chart displays context immediately
             self._store.save_bars_bulk(historical_5m_bars[-120:], run_id=self.run_id)
 
+    def _build_adopted_plan(
+        self,
+        ex_pos: ExchangePosition,
+        ex_orders: list[ExchangeOrder],
+        now_ts_ms: int,
+    ) -> TradePlan | None:
+        """Delegate takeover of an existing exchange position to the active symbol strategy engine."""
+        engine = self._engines.get(ex_pos.symbol)
+        instrument = self._instruments.get(ex_pos.symbol)
+        if engine is None or instrument is None:
+            return None
+        builder = getattr(engine, "build_adopted_plan", None)
+        if not callable(builder):
+            return None
+        sl_orders = [
+            o
+            for o in ex_orders
+            if o.symbol == ex_pos.symbol
+            and o.reduce_only
+            and o.order_type is OrderType.STOP_MARKET
+            and o.side is ex_pos.side.opposite
+            and o.stop_price is not None
+        ]
+        existing_sl_price = (
+            max(sl_orders, key=lambda o: o.update_time_ms).stop_price if sl_orders else None
+        )
+        return builder(
+            symbol=ex_pos.symbol,
+            side=ex_pos.side,
+            entry_price=ex_pos.entry_price,
+            instrument=instrument,
+            now_ts_ms=now_ts_ms,
+            fallback_sl_pct=self._cfg.reconciliation.emergency_sl_pct,
+            existing_sl_price=existing_sl_price,
+        )
+
     async def on_reconnect(self, reason: str) -> None:
         """Run startup/reconnect reconciliation and refresh account equity."""
         if self._dry_run:
@@ -177,8 +214,9 @@ class LiveTradingEngine:
             pass
         self._notifier.send(
             f"对账完成 ({reason})",
-            f"ghost={len(report.adopted_ghost_positions)} offline_closed={len(report.settled_offline_closes)} "
-            f"restored_sl={len(report.restored_sl_orders)} canceled_stale={len(report.canceled_stale_orders)}",
+            f"adopted={len(report.adopted_ghost_positions)} offline_closed={len(report.settled_offline_closes)} "
+            f"restored_sl={len(report.restored_sl_orders)} restored_tp={len(report.restored_tp_orders)} "
+            f"canceled_stale={len(report.canceled_stale_orders)}",
         )
 
     async def on_5m_bar(self, bar: Bar, source: str = "WS") -> None:
@@ -225,10 +263,13 @@ class LiveTradingEngine:
         if self._reconciler.is_reconciling:
             return
 
-        # Update active position state machines (TTL, trailing SL, advisor hook, premise, time stop)
-        oms_bar = exec_bar if (exec_bar is not None and engine.position_advisor is not None) else bar
+        if exec_bar is None:
+            return
+
+        # Update active position state machines strictly on closed exec_tf bars
+        # (prevents 5m bars from polluting single-TF 30m/1h ChartContext or bars_held counts)
         oms_orders, oms_cancels = self._oms.on_bar(
-            oms_bar, list(engine.exec_bars), advisor=engine.position_advisor
+            exec_bar, list(engine.exec_bars), advisor=engine.position_advisor
         )
         if not self._dry_run:
             for cid in oms_cancels:
@@ -237,9 +278,6 @@ class LiveTradingEngine:
                 if self._store is not None:
                     self._store.save_order(ord_spec, run_id=self.run_id)
                 self._executor.place_order(ord_spec)
-
-        if exec_bar is None:
-            return
 
         # Evaluate strategy engine on closed execution-timeframe bar
         snapshot_id = f"live_{bar.symbol}_{exec_bar.ts_close}"

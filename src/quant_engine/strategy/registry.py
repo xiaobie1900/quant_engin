@@ -1,14 +1,26 @@
 """Strategy engine protocol, registry, and zero-regression pa_v1_mvp wrapper."""
 
+from decimal import Decimal
 from typing import Any, Callable, Protocol, runtime_checkable
 
-from quant_engine.domain.enums import Timeframe
-from quant_engine.domain.models import Bar, ContextSnapshot, InstrumentSpec, TradePlan
+from quant_engine.domain.enums import ExitMode, OrderType, Side, SignalSource, Timeframe
+from quant_engine.domain.models import (
+    Bar,
+    ContextSnapshot,
+    DecisionRationale,
+    EntrySpec,
+    ExitPolicySpec,
+    InstrumentSpec,
+    PlanRationale,
+    TradePlan,
+    round_price_tick,
+)
 from quant_engine.strategy.htf_context import HTFContextEngine, KeyZoneRegistry
 from quant_engine.strategy.ports import (
     KeyZoneOpposingAdapter,
     OpposingLevelProvider,
     PositionAdvisor,
+    resolve_adopted_stop_loss,
 )
 from quant_engine.strategy.scenarios.base import ScenarioPlugin
 from quant_engine.strategy.scenarios.breakout_ail import BreakoutAILScenario
@@ -140,6 +152,75 @@ class PaV1MvpEngine:
             if plan is not None:
                 plans.append(plan)
         return plans
+
+    def build_adopted_plan(
+        self,
+        symbol: str,
+        side: Side,
+        entry_price: Decimal,
+        instrument: InstrumentSpec,
+        now_ts_ms: int,
+        fallback_sl_pct: Decimal = Decimal("0.015"),
+        existing_sl_price: Decimal | None = None,
+    ) -> TradePlan:
+        """Build a pa_v1_mvp-managed TradePlan to take over an existing exchange position."""
+        tick = instrument.tick_size
+        sl_price, sl_source = resolve_adopted_stop_loss(
+            entry_price=entry_price,
+            side=side,
+            tick_size=tick,
+            fallback_sl_pct=fallback_sl_pct,
+            existing_sl_price=existing_sl_price,
+        )
+        stop_dist = abs(entry_price - sl_price)
+        tp_price = round_price_tick(
+            entry_price + stop_dist * Decimal("2.0")
+            if side is Side.LONG
+            else entry_price - stop_dist * Decimal("2.0"),
+            tick,
+        )
+        rationale = PlanRationale(
+            signal=DecisionRationale(
+                code="ADOPTED_BY_PA_V1_MVP",
+                summary=f"启动时由 {self.strategy_id} ({self.timeframe_label}) 接管交易所已有仓位，sl_source={sl_source}",
+                tags=("ADOPTED_POSITION", self.ctx.regime.value),
+                evidence={
+                    "entry_price": str(entry_price),
+                    "sl_price": str(sl_price),
+                    "sl_source": sl_source,
+                },
+            ),
+            stop_loss=DecisionRationale(
+                code=sl_source,
+                summary=f"接管止损位 {sl_price}（来源：{sl_source}）",
+                evidence={"sl_price": str(sl_price)},
+            ),
+        )
+        return TradePlan(
+            signal_id=f"adopt_pa1_{symbol}_{now_ts_ms}",
+            symbol=symbol,
+            side=side,
+            scenario_tag="ADOPTED_POSITION",
+            source=SignalSource.PYTHON_PA,
+            ts_event=now_ts_ms,
+            entry_spec=EntrySpec(OrderType.MARKET, entry_price),
+            initial_stop_loss=sl_price,
+            exit_policy=ExitPolicySpec(
+                exit_mode=ExitMode.TARGET_THEN_TRAIL,
+                take_profit_price=tp_price,
+                trail_trigger_r=Decimal("1.0"),
+                partial_close_pct=Decimal("0.5"),
+                move_to_breakeven_on_trigger=True,
+                time_stop_bars=24,
+                enable_premise_invalidation=True,
+            ),
+            regime=self.ctx.regime,
+            notes=rationale.signal.summary,
+            strategy_id=self.strategy_id,
+            strategy_version=self.strategy_version,
+            timeframe_pair=self.timeframe_label,
+            rationale=rationale,
+        )
 
     def build_snapshot(self, snapshot_id: str, ts_event: int) -> ContextSnapshot:
         return self.ctx.build_snapshot(snapshot_id, ts_event)

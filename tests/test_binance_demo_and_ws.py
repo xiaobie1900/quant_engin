@@ -102,3 +102,106 @@ def test_live_engine_handles_none_exec_tf_and_records_per_symbol_tfs(tmp_path) -
         assert set(params["exec_tfs_by_symbol"].keys()) == set(cfg.instrument_map().keys())
     finally:
         store.close()
+
+
+def test_live_engine_adopts_existing_position_with_strategy_and_ignores_5m_bar_for_1h_advisor(
+    tmp_path,
+) -> None:
+    import asyncio
+
+    from quant_engine.adapters.execution_base import ExchangeOrder, ExchangePosition, ExecutionAdapter
+    from quant_engine.config import AppConfig
+    from quant_engine.domain.enums import ExitMode
+    from quant_engine.domain.models import Bar
+    from quant_engine.live.engine import LiveTradingEngine
+    from quant_engine.storage.sqlite_store import SQLiteStore
+
+    class _MockDemoExecutor(ExecutionAdapter):
+        def __init__(self) -> None:
+            self.placed: list[OrderSpec] = []
+            self.canceled: list[tuple[str, str]] = []
+            self.positions = [
+                ExchangePosition("BTCUSDT", Side.LONG, Decimal("0.079"), Decimal("47760.2"))
+            ]
+            self.open_orders: list[ExchangeOrder] = [
+                ExchangeOrder(
+                    symbol="BTCUSDT",
+                    client_order_id="old_sl_1",
+                    exchange_order_id="algo_1",
+                    side=Side.SHORT,
+                    order_type=OrderType.STOP_MARKET,
+                    quantity=Decimal("0.079"),
+                    stop_price=Decimal("47043.8"),
+                    reduce_only=True,
+                    update_time_ms=100,
+                )
+            ]
+
+        def place_order(self, order: OrderSpec) -> str:
+            self.placed.append(order)
+            return f"ex_{len(self.placed)}"
+
+        def cancel_order(self, symbol: str, client_order_id: str) -> None:
+            self.canceled.append((symbol, client_order_id))
+
+        def get_positions(self) -> list[ExchangePosition]:
+            return list(self.positions)
+
+        def get_open_orders(self, symbol: str | None = None) -> list[ExchangeOrder]:
+            return [o for o in self.open_orders if symbol is None or o.symbol == symbol]
+
+        def get_user_trades(self, symbol: str, start_time_ms: int | None = None):
+            return []
+
+        def get_account_equity(self) -> Decimal:
+            return Decimal("10000")
+
+    cfg = AppConfig.from_yaml("config/settings.example.yaml")
+    store = SQLiteStore(tmp_path / "demo_adopt.db")
+    ex = _MockDemoExecutor()
+    try:
+        engine = LiveTradingEngine(
+            config=cfg,
+            executor=ex,
+            store=store,
+            dry_run=False,
+            strategy_id="pa_v2.1",
+            exec_tf=Timeframe.H1,
+        )
+        asyncio.run(engine.on_reconnect("INITIAL"))
+
+        active = list(engine._oms.active_positions().values())
+        assert len(active) == 1
+        ctx = active[0]
+        assert ctx.plan.strategy_id == "pa_v2.1"
+        assert ctx.plan.timeframe_pair == "1h"
+        assert ctx.plan.scenario_tag == "ADOPTED_POSITION"
+        assert ctx.plan.exit_policy.exit_mode is ExitMode.FIXED_LIMIT_TP
+        assert ctx.active_sl_order_id == "old_sl_1"
+        assert ctx.current_stop_loss == Decimal("47043.8")
+        # Fixed TP order placed automatically for BTCUSDT pa_v2.1 config; no duplicate SL placed
+        assert len(ex.placed) == 1
+        assert ex.placed[0].order_type is OrderType.LIMIT
+        assert ex.placed[0].purpose is OrderPurpose.LIMIT_TP
+        assert ex.placed[0].reduce_only is True
+
+        # Feed an intermediate 5m bar (12:00-12:05 UTC): must NOT advance bars_held or pollute 1h ChartContext
+        base_ts = 1797422400000  # aligned to exact hour boundary UTC
+        btc_eng = engine._engines["BTCUSDT"]
+        before_exec_bars = len(btc_eng.exec_bars)
+        m5_bar = Bar(
+            symbol="BTCUSDT",
+            timeframe=Timeframe.M5,
+            ts_open=base_ts,
+            ts_close=base_ts + Timeframe.M5.interval_ms - 1,
+            open=Decimal("47800"),
+            high=Decimal("47850"),
+            low=Decimal("47750"),
+            close=Decimal("47820"),
+            volume=Decimal("10"),
+        )
+        asyncio.run(engine.on_5m_bar(m5_bar, source="WS"))
+        assert ctx.bars_held == 0
+        assert len(btc_eng.exec_bars) == before_exec_bars
+    finally:
+        store.close()

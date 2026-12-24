@@ -73,3 +73,47 @@ class PositionAdvisor(Protocol):
     ) -> PositionAdvice | None:
         """Inspect an open position and optionally return a stop/exit management directive."""
         ...
+
+
+def resolve_adopted_stop_loss(
+    entry_price: Decimal,
+    side: Side,
+    tick_size: Decimal,
+    fallback_sl_pct: Decimal,
+    existing_sl_price: Decimal | None = None,
+    min_sl_dist: Decimal = Decimal("0"),
+) -> tuple[Decimal, str]:
+    """Compute a strictly protective stop-loss for an adopted exchange position.
+
+    Returns (stop_loss_price, source_label). Reuses an existing exchange SL when
+    it sits on the protective side of entry_price; otherwise falls back to
+    max(entry_price * fallback_sl_pct, min_sl_dist).
+    """
+    from quant_engine.domain.models import round_price_tick
+
+    zero = Decimal("0")
+    if existing_sl_price is not None and existing_sl_price > zero:
+        is_protective = (
+            (side is Side.LONG and existing_sl_price < entry_price)
+            or (side is Side.SHORT and existing_sl_price > entry_price)
+        )
+        if is_protective:
+            rounded = round_price_tick(existing_sl_price, tick_size)
+            if (side is Side.LONG and rounded < entry_price) or (side is Side.SHORT and rounded > entry_price):
+                return rounded, "REUSED_EXCHANGE_SL"
+
+    fallback_dist = entry_price * fallback_sl_pct
+    if min_sl_dist > fallback_dist:
+        sl_dist = min_sl_dist
+        source = "STRATEGY_MIN_ATR_SL"
+    else:
+        sl_dist = fallback_dist
+        source = "FALLBACK_PCT_SL"
+
+    raw_sl = (entry_price - sl_dist) if side is Side.LONG else (entry_price + sl_dist)
+    sl_price = round_price_tick(raw_sl, tick_size)
+    if side is Side.LONG and sl_price >= entry_price:
+        sl_price = round_price_tick(entry_price - tick_size, tick_size)
+    elif side is Side.SHORT and sl_price <= entry_price:
+        sl_price = round_price_tick(entry_price + tick_size, tick_size)
+    return sl_price, source

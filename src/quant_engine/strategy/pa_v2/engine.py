@@ -33,6 +33,7 @@ from quant_engine.strategy.ports import (
     KeyZoneOpposingAdapter,
     OpposingLevelProvider,
     PositionAdvisor,
+    resolve_adopted_stop_loss,
 )
 from quant_engine.strategy.pa_v2.setups import (
     BreakoutRetestFlipDetector,
@@ -504,6 +505,93 @@ class PaV2Engine:
             strategy_version=self.strategy_version,
             timeframe_pair=self.timeframe_pair,
             rationale=plan_rationale,
+        )
+
+    def build_adopted_plan(
+        self,
+        symbol: str,
+        side: Side,
+        entry_price: Decimal,
+        instrument: InstrumentSpec,
+        now_ts_ms: int,
+        fallback_sl_pct: Decimal = Decimal("0.015"),
+        existing_sl_price: Decimal | None = None,
+    ) -> TradePlan:
+        """Build a PA_V2-managed TradePlan to take over an existing exchange position."""
+        tick = instrument.tick_size
+        sl_price, sl_source = resolve_adopted_stop_loss(
+            entry_price=entry_price,
+            side=side,
+            tick_size=tick,
+            fallback_sl_pct=fallback_sl_pct,
+            existing_sl_price=existing_sl_price,
+        )
+        stop_dist = abs(entry_price - sl_price)
+        tp_price = round_price_tick(
+            entry_price + stop_dist * self.cfg.fixed_tp_r
+            if side is Side.LONG
+            else entry_price - stop_dist * self.cfg.fixed_tp_r,
+            tick,
+        )
+        partial_tp = round_price_tick(
+            entry_price + stop_dist * self.cfg.partial_target_r
+            if side is Side.LONG
+            else entry_price - stop_dist * self.cfg.partial_target_r,
+            tick,
+        )
+        exit_policy = ExitPolicySpec(
+            exit_mode=ExitMode.PARTIAL_THEN_TRAIL,
+            take_profit_price=tp_price,
+            partial_tp_price=partial_tp,
+            partial_close_pct=self.cfg.partial_close_pct,
+            use_limit_partial_tp=self.cfg.use_limit_partial_tp,
+            be_trigger_r=self.cfg.be_trigger_r,
+            be_fee_buffer_r=self.cfg.be_fee_buffer_r,
+            move_to_breakeven_on_trigger=True,
+            trail_mode=self.cfg.trail_mode,
+            trail_lookback_bars=self.cfg.trail_lookback_bars,
+            time_stop_bars=self.cfg.time_stop_bars,
+            premise_invalid_bars=self.cfg.premise_invalid_bars,
+            enable_premise_invalidation=self.cfg.enable_premise_invalidation,
+        )
+        rationale = PlanRationale(
+            signal=DecisionRationale(
+                code="ADOPTED_BY_PA_V2",
+                summary=f"启动时由 {self.strategy_id} ({self.timeframe_label}) 接管交易所已有仓位，sl_source={sl_source}",
+                tags=("ADOPTED_POSITION", self.cycle.value),
+                evidence={
+                    "entry_price": str(entry_price),
+                    "sl_price": str(sl_price),
+                    "sl_source": sl_source,
+                },
+            ),
+            stop_loss=DecisionRationale(
+                code=sl_source,
+                summary=f"接管止损位 {sl_price}（来源：{sl_source}）",
+                evidence={"sl_price": str(sl_price)},
+            ),
+            take_profit=DecisionRationale(
+                code="ADOPTED_TP_POLICY",
+                summary=f"策略接管采用分批止盈 {partial_tp} + 结构追踪（参考目标 {tp_price}）",
+                evidence={"tp_price": str(tp_price), "partial_tp": str(partial_tp)},
+            ),
+        )
+        return TradePlan(
+            signal_id=f"adopt_pa2_{symbol}_{now_ts_ms}",
+            symbol=symbol,
+            side=side,
+            scenario_tag="ADOPTED_POSITION",
+            source=SignalSource.PYTHON_PA,
+            ts_event=now_ts_ms,
+            entry_spec=EntrySpec(OrderType.MARKET, entry_price),
+            initial_stop_loss=sl_price,
+            exit_policy=exit_policy,
+            regime=_cycle_to_regime(self.cycle),
+            notes=rationale.signal.summary,
+            strategy_id=self.strategy_id,
+            strategy_version=self.strategy_version,
+            timeframe_pair=self.timeframe_label,
+            rationale=rationale,
         )
 
     def build_snapshot(self, snapshot_id: str, ts_event: int) -> ContextSnapshot:
