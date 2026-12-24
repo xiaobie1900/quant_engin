@@ -152,6 +152,8 @@ class BinanceDemoExecutor(ExecutionAdapter):
             amt = Decimal(str(row.get("positionAmt", "0")))
             if amt == ZERO:
                 continue
+            raw_lev = row.get("leverage")
+            lev = Decimal(str(raw_lev)) if raw_lev not in (None, "") else None
             result.append(
                 ExchangePosition(
                     symbol=str(row["symbol"]),
@@ -159,6 +161,7 @@ class BinanceDemoExecutor(ExecutionAdapter):
                     quantity=abs(amt),
                     entry_price=Decimal(str(row.get("entryPrice", "0"))),
                     unrealized_pnl=Decimal(str(row.get("unRealizedProfit", "0"))),
+                    leverage=lev if (lev is not None and lev > ZERO) else None,
                 )
             )
         return result

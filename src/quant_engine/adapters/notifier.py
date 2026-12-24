@@ -156,6 +156,54 @@ def _side_zh(side: str) -> str:
     return "做多" if side.upper() == "LONG" else "做空"
 
 
+def _base_asset(symbol: str) -> str:
+    return symbol[:-4] if symbol.upper().endswith("USDT") else symbol
+
+
+def _format_leverage_tag(leverage: Decimal | None, source: str = "") -> str:
+    if leverage is None or leverage <= 0:
+        return "未知"
+    lev_num = leverage.normalize()
+    lev_str = f"{int(lev_num)}x" if lev_num == int(lev_num) else f"{lev_num:.1f}x"
+    return f"{lev_str}（{source}）" if source else lev_str
+
+
+def _format_position_lines(
+    *,
+    symbol: str,
+    quantity: Decimal,
+    ref_price: Decimal | None,
+    equity: Decimal | None,
+    leverage: Decimal | None,
+    leverage_source: str,
+    prefix_label: str = "仓位",
+) -> list[str]:
+    """Build U-denominated notional, margin, weight, and leverage lines."""
+    base = _base_asset(symbol)
+    lev_tag = _format_leverage_tag(leverage, leverage_source)
+    if ref_price is None or ref_price <= 0:
+        return [f"{prefix_label}：{quantity} {base}  |  杠杆：{lev_tag}"]
+
+    notional = quantity * ref_price
+    lines = [
+        f"{prefix_label}：{notional:,.2f} U（{quantity} {base}）  |  杠杆：{lev_tag}"
+    ]
+    margin_parts: list[str] = []
+    if leverage is not None and leverage > 0:
+        margin = notional / leverage
+        if equity is not None and equity > 0:
+            margin_pct = margin / equity * Decimal("100")
+            margin_parts.append(f"保证金：{margin:,.2f} U（占权益 {margin_pct:.2f}%）")
+        else:
+            margin_parts.append(f"保证金：{margin:,.2f} U")
+    if equity is not None and equity > 0:
+        weight_pct = notional / equity * Decimal("100")
+        margin_parts.append(f"权重：{weight_pct:.2f}%")
+    if margin_parts:
+        lines.append("  |  ".join(margin_parts))
+    return lines
+
+
 def _status_zh(raw_status: str) -> str:
     """Format reconcile SL/TP status tokens like 'reused:47043.8' into readable Chinese."""
     if not raw_status or raw_status == "none":
@@ -192,8 +240,11 @@ def format_perp_signal_alert(
     exit_mode: str,
     risk_amount: Decimal,
     ts_event: int,
+    equity: Decimal | None = None,
+    leverage: Decimal | None = None,
+    leverage_source: str = "配置",
 ) -> tuple[str, str]:
-    """Format concise (title, body) for a perpetual approved signal execution."""
+    """Format concise U-denominated (title, body) for a perpetual approved signal execution."""
     is_long = side.upper() == "LONG"
     dir_icon = "📈" if is_long else "📉"
     dir_zh = "做多" if is_long else "做空"
@@ -202,9 +253,18 @@ def format_perp_signal_alert(
     sl_pct = (abs(entry_price - stop_loss) / entry_price * Decimal("100")) if entry_price > 0 else Decimal("0")
     tp_desc = f"{format_spot_price(take_profit)}（{exit_zh}）" if take_profit is not None else exit_zh
     title = f"{dir_icon} {dir_zh} | {symbol} {timeframe_label} · {mode_zh}"
+    pos_lines = _format_position_lines(
+        symbol=symbol,
+        quantity=quantity,
+        ref_price=entry_price,
+        equity=equity,
+        leverage=leverage,
+        leverage_source=leverage_source,
+    )
     body = "\n".join(
         [
-            f"形态：{scenario_tag}  |  数量：{quantity}",
+            f"形态：{scenario_tag}",
+            *pos_lines,
             f"入场：{format_spot_price(entry_price)} ({order_type})  |  止损：{format_spot_price(stop_loss)} ({sl_pct:.2f}%)",
             f"止盈：{tp_desc}",
             f"风险：{risk_amount:.2f} U  |  {strategy_id} · {_fmt_cst_hm(ts_event)}",
@@ -255,8 +315,11 @@ def format_perp_adopt_alert(
     tp_status: str,
     exit_mode: str,
     ts_event: int,
+    equity: Decimal | None = None,
+    leverage: Decimal | None = None,
+    leverage_source: str = "交易所",
 ) -> tuple[str, str]:
-    """Format concise alert for adopting an existing exchange position."""
+    """Format concise U-denominated alert for adopting an existing exchange position."""
     side_zh = _side_zh(side)
     mode_zh = format_event_mode_label(mode_label) if mode_label else ""
     suffix = f" · {mode_zh}" if mode_zh else ""
@@ -267,10 +330,18 @@ def format_perp_adopt_alert(
     else:
         title = f"⚠️ 接管幽灵仓位 | {symbol} {side_zh}{suffix}"
         strat_line = f"兜底接管（未绑定策略）  |  {_fmt_cst_hm(ts_event)}"
+    pos_lines = _format_position_lines(
+        symbol=symbol,
+        quantity=quantity,
+        ref_price=entry_price,
+        equity=equity,
+        leverage=leverage,
+        leverage_source=leverage_source,
+    )
     body = "\n".join(
         [
-            f"方向：{side_zh} ({side.upper()})  |  数量：{quantity}  |  均价：{format_spot_price(entry_price)}",
-            f"止损：{_status_zh(sl_status)}  |  止盈：{_status_zh(tp_status)}",
+            *pos_lines,
+            f"均价：{format_spot_price(entry_price)}  |  止损：{_status_zh(sl_status)}  |  止盈：{_status_zh(tp_status)}",
             strat_line,
         ]
     )
@@ -289,21 +360,37 @@ def format_perp_offline_close_alert(
     realized_r: Decimal,
     total_fee: Decimal,
     close_ts: int,
+    quantity: Decimal | None = None,
+    equity: Decimal | None = None,
+    leverage: Decimal | None = None,
+    leverage_source: str = "",
 ) -> tuple[str, str]:
-    """Format concise alert for a position closed while disconnected."""
+    """Format concise U-denominated alert for a position closed while disconnected."""
     side_zh = _side_zh(side)
     mode_zh = format_event_mode_label(mode_label) if mode_label else ""
     suffix = f" · {mode_zh}" if mode_zh else " · 离线平仓"
     status_icon, status_zh = ("✅", "盈利") if net_pnl > 0 else ("❌", "亏损")
     title = f"{status_icon} {status_zh} {net_pnl:+.2f} U | {symbol} {side_zh}{suffix}"
-    body = "\n".join(
+    lines: list[str] = []
+    if quantity is not None and quantity > 0:
+        lines.extend(
+            _format_position_lines(
+                symbol=symbol,
+                quantity=quantity,
+                ref_price=entry_price,
+                equity=equity,
+                leverage=leverage,
+                leverage_source=leverage_source,
+            )
+        )
+    lines.extend(
         [
-            f"仓位：{position_id}  |  R值：{realized_r:+.2f}R",
+            f"仓位ID：{position_id}  |  R值：{realized_r:+.2f}R",
             f"价格：{format_spot_price(entry_price)} → {format_spot_price(exit_price)}  |  费用：{total_fee:.2f} U",
             f"离线平仓结算  |  {_fmt_cst_hm(close_ts)}",
         ]
     )
-    return title, body
+    return title, "\n".join(lines)
 
 
 def format_perp_order_alert(
@@ -316,8 +403,12 @@ def format_perp_order_alert(
     position_id: str = "",
     error: str = "",
     ts_event: int = 0,
+    entry_price: Decimal | None = None,
+    equity: Decimal | None = None,
+    leverage: Decimal | None = None,
+    leverage_source: str = "",
 ) -> tuple[str, str]:
-    """Format concise operational alert for SL/TP restore or failure."""
+    """Format concise U-denominated operational alert for SL/TP restore or failure."""
     side_zh = _side_zh(side)
     kind_meta = {
         "sl_failed": ("🚨 补挂止损失败", "目标止损"),
@@ -327,9 +418,22 @@ def format_perp_order_alert(
     }
     prefix, price_label = kind_meta.get(kind, ("🚨 订单告警", "价格"))
     title = f"{prefix} | {symbol} {side_zh}"
-    lines = [f"数量：{quantity}" + (f"  |  仓位：{position_id}" if position_id else "")]
+    ref_price = entry_price if (entry_price is not None and entry_price > 0) else price
+    lines = _format_position_lines(
+        symbol=symbol,
+        quantity=quantity,
+        ref_price=ref_price,
+        equity=equity,
+        leverage=leverage,
+        leverage_source=leverage_source,
+    )
+    meta_parts: list[str] = []
+    if position_id:
+        meta_parts.append(f"仓位ID：{position_id}")
     if price is not None and price_label:
-        lines[0] += f"  |  {price_label}：{format_spot_price(price)}"
+        meta_parts.append(f"{price_label}：{format_spot_price(price)}")
+    if meta_parts:
+        lines.append("  |  ".join(meta_parts))
     if kind == "sl_missing":
         lines.append("未开启自动补单，请立即人工检查！")
     elif error:

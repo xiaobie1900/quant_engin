@@ -124,6 +124,7 @@ class LiveTradingEngine:
             run_id=self.run_id,
             adopted_plan_factory=self._build_adopted_plan,
             mode_label=self._mode_label,
+            default_leverage=self._effective_risk.max_leverage,
         )
         self._account = AccountState(equity=Decimal("10000"))
         self._last_bar_open: dict[str, int] = {}
@@ -359,6 +360,9 @@ class LiveTradingEngine:
                     exit_mode=plan.exit_policy.exit_mode.value,
                     risk_amount=evaluation.risk_amount,
                     ts_event=exec_bar.ts_close,
+                    equity=self._account.equity,
+                    leverage=self._effective_risk.max_leverage,
+                    leverage_source="配置",
                 )
                 self._notifier.send(sig_title, sig_body)
             else:

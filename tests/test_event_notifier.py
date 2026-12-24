@@ -186,10 +186,16 @@ def test_human_readable_perpetual_alert_formatters() -> None:
         exit_mode="FIXED_LIMIT_TP",
         risk_amount=Decimal("35.82"),
         ts_event=1_798_042_800_000,
+        equity=Decimal("10000"),
+        leverage=Decimal("8"),
+        leverage_source="配置",
     )
     assert sig_title == "📈 做多 | BTCUSDT 1h · 模拟盘"
     assert "形态：H2_L2_EMA" in sig_body
-    assert "数量：0.050" in sig_body
+    assert "仓位：2,388.01 U（0.050 BTC）" in sig_body
+    assert "杠杆：8x（配置）" in sig_body
+    assert "保证金：298.50 U（占权益 2.99%）" in sig_body
+    assert "权重：23.88%" in sig_body
     assert "47,760.20 (MARKET)" in sig_body
     assert "47,043.80 (1.50%)" in sig_body
     assert "49,336.30（固定限价止盈）" in sig_body
@@ -227,8 +233,15 @@ def test_human_readable_perpetual_alert_formatters() -> None:
         tp_status="placed:49336.3",
         exit_mode="FIXED_LIMIT_TP",
         ts_event=1_798_042_800_000,
+        equity=Decimal("10000"),
+        leverage=Decimal("20"),
+        leverage_source="交易所",
     )
     assert adopt_title == "🔗 策略接管 | BTCUSDT 做多 · 模拟盘"
+    assert "仓位：3,773.06 U（0.079 BTC）" in adopt_body
+    assert "杠杆：20x（交易所）" in adopt_body
+    assert "保证金：188.65 U（占权益 1.89%）" in adopt_body
+    assert "权重：37.73%" in adopt_body
     assert "均价：47,760.19" in adopt_body
     assert "止损：47,043.80（复用已有）" in adopt_body
     assert "止盈：49,336.30（新挂）" in adopt_body
@@ -245,8 +258,14 @@ def test_human_readable_perpetual_alert_formatters() -> None:
         realized_r=Decimal("2.13"),
         total_fee=Decimal("4.0"),
         close_ts=1_798_042_800_000,
+        quantity=Decimal("0.079"),
+        equity=Decimal("10000"),
+        leverage=Decimal("8"),
+        leverage_source="配置",
     )
     assert close_title == "✅ 盈利 +120.50 U | BTCUSDT 做多 · 模拟盘"
+    assert "仓位：3,773.06 U（0.079 BTC）" in close_body
+    assert "保证金：471.63 U（占权益 4.72%）" in close_body
     assert "R值：+2.13R" in close_body
     assert "47,760.20 → 49,336.30" in close_body
 
@@ -259,7 +278,13 @@ def test_human_readable_perpetual_alert_formatters() -> None:
         position_id="adopt_1",
         error="APIError -2021",
         ts_event=1_798_042_800_000,
+        entry_price=Decimal("47760.2"),
+        equity=Decimal("10000"),
+        leverage=Decimal("20"),
+        leverage_source="交易所",
     )
     assert err_t == "🚨 补挂止损失败 | BTCUSDT 做多"
+    assert "仓位：3,773.06 U（0.079 BTC）" in err_b
+    assert "杠杆：20x（交易所）" in err_b
     assert "目标止损：47,043.80" in err_b
     assert "原因：APIError -2021" in err_b

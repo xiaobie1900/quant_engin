@@ -71,6 +71,7 @@ class ReconciliationEngine:
         run_id: str = "default",
         adopted_plan_factory: AdoptedPlanFactory | None = None,
         mode_label: str = "",
+        default_leverage: Decimal | None = None,
     ) -> None:
         self._executor = executor
         self._oms = oms
@@ -81,6 +82,7 @@ class ReconciliationEngine:
         self._run_id = run_id
         self._adopted_plan_factory = adopted_plan_factory
         self._mode_label = mode_label
+        self._default_leverage = default_leverage
         self.is_reconciling: bool = False
 
     def reconcile(self, reason: str, now_ts_ms: int) -> ReconciliationReport:
@@ -90,6 +92,13 @@ class ReconciliationEngine:
         try:
             ex_positions = {p.symbol: p for p in self._executor.get_positions()}
             ex_orders = self._executor.get_open_orders()
+            account_equity: Decimal | None = None
+            try:
+                eq_val = self._executor.get_account_equity()
+                if eq_val > ZERO:
+                    account_equity = eq_val
+            except Exception:
+                account_equity = None
 
             open_states = {PositionState.OPEN_INITIAL, PositionState.OPEN_TRAILING, PositionState.CLOSING}
             local_open_by_symbol: dict[str, list[PositionContext]] = {}
@@ -104,19 +113,19 @@ class ReconciliationEngine:
             # Case A: Exchange has position, local has none (Ghost Position)
             for symbol, ex_pos in ex_positions.items():
                 if symbol not in local_open_by_symbol:
-                    self._handle_ghost_position(ex_pos, ex_orders, now_ts_ms, report)
+                    self._handle_ghost_position(ex_pos, ex_orders, now_ts_ms, report, account_equity=account_equity)
 
             # Case B: Local has open position, exchange position is gone (Closed while offline)
             for symbol, local_list in list(local_open_by_symbol.items()):
                 if symbol not in ex_positions:
                     for ctx in local_list:
-                        self._handle_offline_close(ctx, now_ts_ms, report)
+                        self._handle_offline_close(ctx, now_ts_ms, report, account_equity=account_equity)
 
             # Case C: Exchange has position & local tracks it, but protective SL order is missing
             for symbol, ex_pos in ex_positions.items():
                 for ctx in local_open_by_symbol.get(symbol, []):
                     if not self._has_active_sl(symbol, ex_orders):
-                        self._handle_missing_sl(ctx, ex_pos, now_ts_ms, report)
+                        self._handle_missing_sl(ctx, ex_pos, now_ts_ms, report, account_equity=account_equity)
 
             # Case D: Stale or untracked entry orders resting on exchange
             for ex_ord in ex_orders:
@@ -174,13 +183,22 @@ class ReconciliationEngine:
             side is Side.SHORT and sl_price > entry_price
         )
 
+    def _resolve_leverage(self, ex_pos: ExchangePosition | None = None) -> tuple[Decimal | None, str]:
+        if ex_pos is not None and ex_pos.leverage is not None and ex_pos.leverage > ZERO:
+            return ex_pos.leverage, "交易所"
+        if self._default_leverage is not None and self._default_leverage > ZERO:
+            return self._default_leverage, "配置"
+        return None, ""
+
     def _handle_ghost_position(
         self,
         ex_pos: ExchangePosition,
         ex_orders: list[ExchangeOrder],
         now_ts_ms: int,
         report: ReconciliationReport,
+        account_equity: Decimal | None = None,
     ) -> None:
+        lev, lev_src = self._resolve_leverage(ex_pos)
         inst = self._instruments.get(ex_pos.symbol)
         tick = inst.tick_size if inst else Decimal("0.1")
         existing_sl = self._find_active_sl(ex_pos.symbol, ex_orders, ex_pos.side)
@@ -277,6 +295,10 @@ class ReconciliationEngine:
                     position_id=pos_id,
                     error=str(exc),
                     ts_event=now_ts_ms,
+                    entry_price=ex_pos.entry_price,
+                    equity=account_equity,
+                    leverage=lev,
+                    leverage_source=lev_src,
                 )
                 self._notifier.send(err_title, err_body, level="CRITICAL")
         else:
@@ -357,6 +379,10 @@ class ReconciliationEngine:
                         position_id=pos_id,
                         error=str(exc),
                         ts_event=now_ts_ms,
+                        entry_price=ex_pos.entry_price,
+                        equity=account_equity,
+                        leverage=lev,
+                        leverage_source=lev_src,
                     )
                     self._notifier.send(tp_err_title, tp_err_body, level="WARNING")
 
@@ -375,13 +401,21 @@ class ReconciliationEngine:
             tp_status=tp_status,
             exit_mode=policy.exit_mode.value,
             ts_event=now_ts_ms,
+            equity=account_equity,
+            leverage=lev,
+            leverage_source=lev_src,
         )
         level = ("CRITICAL" if sl_failed else "INFO") if adopted_by_strategy else "WARNING"
         self._notifier.send(adopt_title, adopt_body, level=level)
 
     def _handle_offline_close(
-        self, ctx: PositionContext, now_ts_ms: int, report: ReconciliationReport
+        self,
+        ctx: PositionContext,
+        now_ts_ms: int,
+        report: ReconciliationReport,
+        account_equity: Decimal | None = None,
     ) -> None:
+        lev, lev_src = self._resolve_leverage()
         trades = self._executor.get_user_trades(ctx.plan.symbol, start_time_ms=ctx.open_ts)
         closing_side = ctx.plan.side.opposite
         exit_trades = [t for t in trades if t.side is closing_side]
@@ -446,6 +480,10 @@ class ReconciliationEngine:
             realized_r=realized_r,
             total_fee=total_fee,
             close_ts=close_ts,
+            quantity=qty,
+            equity=account_equity,
+            leverage=lev,
+            leverage_source=lev_src,
         )
         self._notifier.send(close_title, close_body, level="INFO")
 
@@ -455,7 +493,9 @@ class ReconciliationEngine:
         ex_pos: ExchangePosition,
         now_ts_ms: int,
         report: ReconciliationReport,
+        account_equity: Decimal | None = None,
     ) -> None:
+        lev, lev_src = self._resolve_leverage(ex_pos)
         if not self._cfg.auto_restore_missing_sl:
             miss_title, miss_body = format_perp_order_alert(
                 kind="sl_missing",
@@ -464,6 +504,10 @@ class ReconciliationEngine:
                 quantity=ex_pos.quantity,
                 position_id=ctx.position_id,
                 ts_event=now_ts_ms,
+                entry_price=ex_pos.entry_price,
+                equity=account_equity,
+                leverage=lev,
+                leverage_source=lev_src,
             )
             self._notifier.send(miss_title, miss_body, level="CRITICAL")
             return
@@ -495,5 +539,9 @@ class ReconciliationEngine:
             price=sl_price,
             position_id=ctx.position_id,
             ts_event=now_ts_ms,
+            entry_price=ex_pos.entry_price,
+            equity=account_equity,
+            leverage=lev,
+            leverage_source=lev_src,
         )
         self._notifier.send(res_title, res_body, level="WARNING")

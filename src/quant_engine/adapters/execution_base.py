@@ -17,6 +17,7 @@ class ExchangePosition:
     quantity: Decimal
     entry_price: Decimal
     unrealized_pnl: Decimal = Decimal("0")
+    leverage: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
