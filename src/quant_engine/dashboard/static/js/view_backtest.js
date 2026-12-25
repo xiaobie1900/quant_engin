@@ -211,13 +211,13 @@ function renderResults(result) {
     const rCfg = result.risk_config;
     const rLvl = result.risk_level || "default";
     const metaPreset = appMeta?.risk_presets?.[rLvl];
-    const badgeInfo = RISK_LEVEL_BADGE[rLvl] || { short: "配置默认", icon: "⚙️", cls: "moderate" };
+    const badgeInfo = RISK_LEVEL_BADGE[rLvl] || { short: "YAML 冠军默认", icon: "🏆", cls: "moderate" };
     const rLabel = metaPreset?.label || badgeInfo.short;
 
     const sLvl = result.strategy_level || "";
     const sProf = result.strategy_profile_params;
     const sMeta = appMeta?.strategy_profiles?.["pa_v2.1"]?.[sLvl];
-    const sBadge = RISK_LEVEL_BADGE[sLvl] || { short: "币种快照默认", icon: "⚙️", cls: "moderate" };
+    const sBadge = RISK_LEVEL_BADGE[sLvl] || { short: "V2 冠军快照", icon: "🏆", cls: "moderate" };
     const sRow = sLvl
       ? `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:6px;border-top:1px dashed var(--border-subtle);">
            <div style="display:flex;align-items:center;gap:8px;">
@@ -232,6 +232,14 @@ function renderResults(result) {
          </div>`
       : "";
 
+    const fmtCap = (v) => (Number(v) <= 0 ? "不限" : `${v}单`);
+    const sizingTag =
+      rCfg && rCfg.sizing_mode && rCfg.sizing_mode !== "fixed"
+        ? `分数凯利 f=${rCfg.kelly_fraction} (${(Number(rCfg.kelly_min_risk_pct) * 100).toFixed(1)}~${(Number(rCfg.kelly_max_risk_pct) * 100).toFixed(1)}%)`
+        : rCfg
+          ? `单笔 ${(Number(rCfg.risk_per_trade_pct) * 100).toFixed(2)}%`
+          : "";
+
     html += `
       <div class="card">
         <div class="card-body" style="padding:10px 14px;display:flex;flex-direction:column;gap:8px;">
@@ -240,10 +248,10 @@ function renderResults(result) {
               ? `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
                   <div style="display:flex;align-items:center;gap:8px;">
                     <span class="risk-tier-pill ${escHtml(badgeInfo.cls)}">${badgeInfo.icon} 账户风控: ${escHtml(rLabel)}</span>
-                    <span class="muted" style="font-size:12px;">${escHtml(metaPreset?.description || "使用配置文件默认风控参数")}</span>
+                    <span class="muted" style="font-size:12px;">${escHtml(metaPreset?.description || "使用 YAML 策略级冠军风控（含凯利仓位与多单并发）")}</span>
                   </div>
                   <div class="mono muted" style="font-size:11.5px;">
-                    单笔 ${(Number(rCfg.risk_per_trade_pct) * 100).toFixed(2)}% · ${escHtml(rCfg.max_leverage)}x · 组合 ${(Number(rCfg.max_portfolio_risk_pct) * 100).toFixed(1)}% · 相关性 ${(Number(rCfg.max_correlated_risk_pct) * 100).toFixed(1)}% · 日熔断 -${(Number(rCfg.daily_loss_limit_pct) * 100).toFixed(1)}%/${escHtml(rCfg.max_consecutive_losses)}连亏 · 费损≤${(Number(rCfg.max_fee_to_risk_ratio) * 100).toFixed(0)}%
+                    ${escHtml(sizingTag)} · ${escHtml(rCfg.max_leverage)}x · 组合 ${(Number(rCfg.max_portfolio_risk_pct) * 100).toFixed(1)}% · 同向 ${(Number(rCfg.max_correlated_risk_pct) * 100).toFixed(1)}% · 并发(品种/周期) ${fmtCap(rCfg.max_positions_per_symbol)}/${fmtCap(rCfg.max_positions_per_tf)} · ${rCfg.allow_hedge ? "允许对冲" : "禁对冲"} · 日熔断 -${(Number(rCfg.daily_loss_limit_pct) * 100).toFixed(1)}%
                   </div>
                 </div>`
               : ""
@@ -330,15 +338,17 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
 
   const configuredSymbols = (meta?.symbols || []).map((s) => s.symbol);
   if (configuredSymbols.length) {
-    state.symbols = configuredSymbols.slice(0, 2);
+    state.symbols = [...configuredSymbols];
   }
+
+  const allExecTfs = meta?.exec_timeframes || ["5m", "15m", "30m", "1h", "4h", "1d"];
 
   container.innerHTML = `
     <div class="lab-grid">
       <div class="card">
         <div class="card-header">
           <div class="card-title">🧪 回测实验参数配置</div>
-          <span class="badge BACKTEST">run_backtest.py</span>
+          <button type="button" class="btn btn-sm" id="bt-load-champ" title="一键选中 PA_V2.1 V2 无限多单并发冠军参数（4标的 + 分品种多周期 + 分数凯利无限多单 + 冠军快照）">🏆 冠军预设</button>
         </div>
         <div class="card-body">
           <div class="form-group">
@@ -375,7 +385,10 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
           </div>
 
           <div class="form-group">
-            <span class="form-label">交易对多选</span>
+            <div class="form-label">
+              <span>交易对多选（含加密 + 贵金属）</span>
+              <button type="button" class="btn btn-sm" id="bt-sym-all" style="padding:1px 6px;">全选 4 标的</button>
+            </div>
             <div class="chip-group">
               ${configuredSymbols
                 .map(
@@ -390,14 +403,22 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
             <span class="form-label" id="bt-tf-label">周期对配置 (exec_tf × ctx_tf)</span>
             <div class="form-row-2" id="bt-tf-row">
               <select id="bt-exec-tf">
-                <option value="" ${state.exec_tf === "" ? "selected" : ""}>执行: 配置默认 (按币种多周期)</option>
-                ${["5m", "15m", "30m", "1h", "4h", "1d"].map((t) => `<option value="${t}" ${t === state.exec_tf ? "selected" : ""}>执行: ${t}</option>`).join("")}
+                <option value="" ${state.exec_tf === "" ? "selected" : ""}>🏆 执行: 配置默认 (分品种多周期)</option>
+                ${allExecTfs.map((t) => `<option value="${t}" ${t === state.exec_tf ? "selected" : ""}>执行: ${t}</option>`).join("")}
               </select>
               <select id="bt-ctx-tf">
                 ${["1h", "4h", "1d"].map((t) => `<option value="${t}" ${t === state.ctx_tf ? "selected" : ""}>背景: ${t}</option>`).join("")}
               </select>
             </div>
-            <div class="muted mono" id="bt-tf-hint" style="font-size:11px;margin-top:3px;display:none;"></div>
+            <div class="chip-group" id="bt-multi-tf-chips" style="margin-top:6px;display:none;">
+              ${allExecTfs
+                .map(
+                  (t) =>
+                    `<label class="check-chip"><input type="checkbox" class="bt-tf-chk" value="${t}" /> ${t}</label>`
+                )
+                .join("")}
+            </div>
+            <div class="muted mono" id="bt-tf-hint" style="font-size:11px;margin-top:4px;display:none;"></div>
             <div class="preset-row" id="bt-preset-row"></div>
           </div>
 
@@ -407,7 +428,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
               <span class="muted mono" id="bt-risk-badge" style="font-weight:500;"></span>
             </div>
             <div class="segmented" id="bt-risk-seg" style="width:100%;">
-              <button type="button" class="active" data-risk="" style="flex:1;" title="不传 --risk-level，使用 YAML 策略级固化最优风控">🏆 默认</button>
+              <button type="button" class="active" data-risk="" style="flex:1;" title="不传 --risk-level，使用 YAML 策略级冠军风控（分数凯利 + 单品种无限多单并发）">🏆 冠军风控</button>
               <button type="button" data-risk="conservative" style="flex:1;">🛡️ 保守</button>
               <button type="button" data-risk="moderate" style="flex:1;">⚖️ 中等</button>
               <button type="button" data-risk="aggressive" style="flex:1;">🔥 激进</button>
@@ -426,7 +447,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
               <span class="muted mono" id="bt-pa-badge" style="font-weight:500;"></span>
             </div>
             <div class="segmented" id="bt-pa-seg" style="width:100%;">
-              <button type="button" class="active" data-pa-level="" style="flex:1;" title="使用 YAML active_snapshots 分币种固化最优冠军快照">🏆 冠军快照</button>
+              <button type="button" class="active" data-pa-level="" style="flex:1;" title="使用 YAML active_snapshots V2 无限多单并发冠军快照">🏆 V2冠军快照</button>
               <button type="button" data-pa-level="conservative" style="flex:1;">🛡️ 保守</button>
               <button type="button" data-pa-level="moderate" style="flex:1;">⚖️ 中等</button>
               <button type="button" data-pa-level="aggressive" style="flex:1;">🔥 激进</button>
@@ -489,43 +510,66 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     </div>
   `;
 
+  function syncMultiTfChipsFromState() {
+    const selected = state.exec_tf ? state.exec_tf.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    container.querySelectorAll(".bt-tf-chk").forEach((chk) => {
+      chk.checked = selected.includes(chk.value);
+    });
+    const execSel = document.getElementById("bt-exec-tf");
+    if (execSel) {
+      execSel.value = selected.length <= 1 ? (selected[0] || "") : "";
+    }
+  }
+
   function syncTfControls() {
     const showCtx = needsCtxTf();
     const labelEl = document.getElementById("bt-tf-label");
     const rowEl = document.getElementById("bt-tf-row");
     const ctxSel = document.getElementById("bt-ctx-tf");
+    const execSel = document.getElementById("bt-exec-tf");
+    const multiChips = document.getElementById("bt-multi-tf-chips");
     const hintEl = document.getElementById("bt-tf-hint");
     const presetRow = document.getElementById("bt-preset-row");
 
     if (labelEl) {
       labelEl.textContent = showCtx
         ? "周期对配置 (exec_tf × ctx_tf)"
-        : "执行周期配置 (exec_tf · 纯单周期，无大周期)";
+        : "执行周期配置 (不勾选 = YAML 分品种多周期；勾选可自定义多周期并发)";
     }
     if (rowEl) {
+      rowEl.style.display = showCtx ? "grid" : "none";
       rowEl.style.gridTemplateColumns = showCtx ? "1fr 1fr" : "1fr";
     }
     if (ctxSel) {
       ctxSel.style.display = showCtx ? "" : "none";
     }
+    if (multiChips) {
+      multiChips.style.display = showCtx ? "none" : "flex";
+    }
+    syncMultiTfChipsFromState();
+
     if (hintEl) {
       if (!showCtx) {
-        const multiMap = appMeta?.strategy_exec_tfs_multi || {};
-        const tfMap = appMeta?.strategy_exec_tfs || {};
-        const pairs = state.symbols
-          .map((sym) => {
-            const key = `${state.strategy}:${sym}`;
-            const multi = multiMap[key];
-            if (Array.isArray(multi) && multi.length > 0) {
-              return `${sym}:[${multi.join(",")}]`;
-            }
-            const mapped = tfMap[key];
-            return mapped ? `${sym}:${mapped}` : null;
-          })
-          .filter(Boolean);
-        hintEl.textContent = pairs.length
-          ? `纯单周期多轨并行 · 配置默认周期: ${pairs.join(" / ")}`
-          : "已消除大周期依赖 · 仅使用单一执行周期 K 线";
+        if (state.exec_tf) {
+          hintEl.textContent = `自定义多周期并发覆盖: 所有选中标的均运行 [${state.exec_tf}]（清空勾选即恢复 YAML 分品种默认）`;
+        } else {
+          const multiMap = appMeta?.strategy_exec_tfs_multi || {};
+          const tfMap = appMeta?.strategy_exec_tfs || {};
+          const pairs = state.symbols
+            .map((sym) => {
+              const key = `${state.strategy}:${sym}`;
+              const multi = multiMap[key];
+              if (Array.isArray(multi) && multi.length > 0) {
+                return `${sym}:[${multi.join(",")}]`;
+              }
+              const mapped = tfMap[key];
+              return mapped ? `${sym}:${mapped}` : null;
+            })
+            .filter(Boolean);
+          hintEl.textContent = pairs.length
+            ? `🏆 YAML 冠军多周期: ${pairs.join(" / ")}`
+            : "已消除大周期依赖 · 支持多周期轨道并行";
+        }
         hintEl.style.display = "block";
       } else {
         hintEl.style.display = "none";
@@ -534,28 +578,37 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     if (presetRow) {
       if (showCtx) {
         presetRow.innerHTML = `
-          <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="1h">15m+1h</button>
-          <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="4h">15m+4h</button>
-          <button class="btn btn-sm bt-tf-preset" data-exec="5m" data-ctx="1h">5m+1h</button>
+          <button type="button" class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="1h">15m+1h</button>
+          <button type="button" class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="4h">15m+4h</button>
+          <button type="button" class="btn btn-sm bt-tf-preset" data-exec="5m" data-ctx="1h">5m+1h</button>
         `;
       } else {
-        presetRow.innerHTML = `
-          <button class="btn btn-sm bt-tf-preset" data-exec="" data-ctx="">配置默认(多周期)</button>
-          <button class="btn btn-sm bt-tf-preset" data-exec="5m" data-ctx="">5m</button>
-          <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="">15m</button>
-          <button class="btn btn-sm bt-tf-preset" data-exec="30m" data-ctx="">30m</button>
-          <button class="btn btn-sm bt-tf-preset" data-exec="1h" data-ctx="">1h</button>
-          <button class="btn btn-sm bt-tf-preset" data-exec="4h" data-ctx="">4h</button>
-        `;
+        const cur = state.exec_tf || "";
+        const presets = [
+          { exec: "", label: "🏆 配置默认(多周期)" },
+          { exec: "4h,1d", label: "4h+1d" },
+          { exec: "5m,15m", label: "5m+15m" },
+          { exec: "15m,1h", label: "15m+1h" },
+          { exec: "4h", label: "4h" },
+          { exec: "1h", label: "1h" },
+          { exec: "15m", label: "15m" },
+        ];
+        presetRow.innerHTML = presets
+          .map(
+            (p) =>
+              `<button type="button" class="btn btn-sm bt-tf-preset ${cur === p.exec ? "btn-primary" : ""}" data-exec="${p.exec}" data-ctx="">${p.label}</button>`
+          )
+          .join("");
       }
       presetRow.querySelectorAll(".bt-tf-preset").forEach((btn) => {
         btn.addEventListener("click", () => {
           state.exec_tf = btn.dataset.exec;
-          document.getElementById("bt-exec-tf").value = state.exec_tf;
+          if (execSel) execSel.value = state.exec_tf;
           if (btn.dataset.ctx) {
             state.ctx_tf = btn.dataset.ctx;
             document.getElementById("bt-ctx-tf").value = state.ctx_tf;
           }
+          syncTfControls();
           updateCliPreview();
         });
       });
@@ -582,6 +635,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
       document.getElementById("bt-single-strategy-group").style.display = state.mode === "single" ? "flex" : "none";
       document.getElementById("bt-compare-strategy-group").style.display = state.mode === "compare" ? "flex" : "none";
       syncTfControls();
+      syncRiskPreview();
       updateCliPreview();
     });
   });
@@ -601,6 +655,8 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
       document.getElementById("bt-ctx-tf").value = recCtx;
     }
     syncTfControls();
+    syncRiskPreview();
+    syncPaProfilePreview();
     updateCliPreview();
   });
 
@@ -613,6 +669,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     chk.addEventListener("change", () => {
       state.compareStrategies = Array.from(container.querySelectorAll(".bt-cmp-strat:checked")).map((el) => el.value);
       syncTfControls();
+      syncRiskPreview();
       updateCliPreview();
     });
   });
@@ -625,8 +682,27 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     });
   });
 
+  document.getElementById("bt-sym-all")?.addEventListener("click", () => {
+    state.symbols = [...configuredSymbols];
+    container.querySelectorAll(".bt-sym-chk").forEach((chk) => {
+      chk.checked = true;
+    });
+    syncTfControls();
+    updateCliPreview();
+  });
+
+  container.querySelectorAll(".bt-tf-chk").forEach((chk) => {
+    chk.addEventListener("change", () => {
+      const picked = Array.from(container.querySelectorAll(".bt-tf-chk:checked")).map((el) => el.value);
+      state.exec_tf = picked.join(",");
+      syncTfControls();
+      updateCliPreview();
+    });
+  });
+
   document.getElementById("bt-exec-tf").addEventListener("change", (e) => {
     state.exec_tf = e.target.value;
+    syncTfControls();
     updateCliPreview();
   });
   document.getElementById("bt-ctx-tf").addEventListener("change", (e) => {
@@ -636,15 +712,22 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
 
   function syncRiskPreview() {
     const presets = appMeta?.risk_presets || {};
-    const preset = presets[state.risk_level];
-    const p = preset?.params || appMeta?.risk || {};
+    const preset = state.risk_level ? presets[state.risk_level] : null;
+    const stratKey = state.mode === "single" ? state.strategy : (hasPaV21() ? "pa_v2.1" : state.compareStrategies[0]);
+    const stratDefaultRisk = appMeta?.strategy_risks?.[stratKey] || appMeta?.risk || {};
+    const p = preset?.params || stratDefaultRisk;
     const badgeEl = document.getElementById("bt-risk-badge");
     const previewEl = document.getElementById("bt-risk-preview");
-    const info = RISK_LEVEL_BADGE[state.risk_level] || RISK_LEVEL_BADGE.moderate;
+    const isKelly = p.sizing_mode && p.sizing_mode !== "fixed";
+    const fmtCap = (v) => (Number(v) <= 0 ? "不限" : `${v}单`);
     if (badgeEl) {
-      badgeEl.textContent = p.risk_per_trade_pct
-        ? `${(Number(p.risk_per_trade_pct) * 100).toFixed(2)}% / ${p.max_leverage}x`
-        : info.short;
+      if (isKelly) {
+        badgeEl.textContent = `凯利 f=${p.kelly_fraction} / ${p.max_leverage}x`;
+      } else if (p.risk_per_trade_pct) {
+        badgeEl.textContent = `${(Number(p.risk_per_trade_pct) * 100).toFixed(2)}% / ${p.max_leverage}x`;
+      } else {
+        badgeEl.textContent = "默认";
+      }
     }
     if (previewEl) {
       if (!p.risk_per_trade_pct) {
@@ -652,15 +735,24 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
         return;
       }
       const pct = (v, digits = 1) => `${(Number(v) * 100).toFixed(digits)}%`;
+      const desc =
+        preset?.description ||
+        (isKelly
+          ? `YAML ${stratKey} 冠军风控：分数凯利 + 无限多单并发（由组合与相关性总风险上限兜底）`
+          : `YAML ${stratKey || "全局"} 默认风控参数`);
+      const sizingVal = isKelly
+        ? `凯利 ${pct(p.kelly_min_risk_pct, 1)}~${pct(p.kelly_max_risk_pct, 1)}`
+        : `固定 ${pct(p.risk_per_trade_pct, 2)}`;
+      const ddThrottle = Number(p.drawdown_reduce_threshold_pct) > 0 ? `${pct(p.drawdown_reduce_threshold_pct, 0)}降仓` : "关闭";
       previewEl.innerHTML = `
-        <div class="risk-preview-desc">${escHtml(preset?.description || "")}</div>
+        <div class="risk-preview-desc">${escHtml(desc)}</div>
         <div class="risk-preview-grid">
-          <div class="risk-kv"><span class="rk">单笔风险</span><span class="rv">${pct(p.risk_per_trade_pct, 2)}</span></div>
+          <div class="risk-kv"><span class="rk">仓位模型</span><span class="rv">${escHtml(sizingVal)}</span></div>
           <div class="risk-kv"><span class="rk">最大杠杆</span><span class="rv">${escHtml(p.max_leverage)}x</span></div>
           <div class="risk-kv"><span class="rk">组合 / 同向</span><span class="rv">${pct(p.max_portfolio_risk_pct, 1)} / ${pct(p.max_correlated_risk_pct, 1)}</span></div>
-          <div class="risk-kv"><span class="rk">最小SL / RR</span><span class="rv">${pct(p.min_stop_loss_pct, 2)} / ${escHtml(p.min_rr_ratio)}R</span></div>
-          <div class="risk-kv"><span class="rk">日熔断 / 连亏</span><span class="rv">-${pct(p.daily_loss_limit_pct, 1)} / ${escHtml(p.max_consecutive_losses)}笔</span></div>
-          <div class="risk-kv"><span class="rk">费损占1R上限</span><span class="rv">≤ ${pct(p.max_fee_to_risk_ratio, 0)}</span></div>
+          <div class="risk-kv"><span class="rk">单品种 / 周期</span><span class="rv">${fmtCap(p.max_positions_per_symbol)} / ${fmtCap(p.max_positions_per_tf)}</span></div>
+          <div class="risk-kv"><span class="rk">回撤降仓 / 对冲</span><span class="rv">${escHtml(ddThrottle)} · ${p.allow_hedge ? "允许" : "禁止"}</span></div>
+          <div class="risk-kv"><span class="rk">日熔断 / 费损</span><span class="rv">-${pct(p.daily_loss_limit_pct, 1)} / ≤${pct(p.max_fee_to_risk_ratio, 0)}</span></div>
         </div>
       `;
     }
@@ -682,10 +774,45 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     const prof = state.strategy_level ? profiles[state.strategy_level] : null;
     const badgeEl = document.getElementById("bt-pa-badge");
     const previewEl = document.getElementById("bt-pa-preview");
+    const setupKeys = [
+      "enable_h2_l2_ema",
+      "enable_h1_l1_tight",
+      "enable_first_ema_gap",
+      "enable_breakout_pullback",
+      "enable_failed_breakout",
+      "enable_tr_fade",
+      "enable_wedge_reversal",
+      "enable_double_top_bottom",
+      "enable_mtr",
+      "enable_bo_follow_through",
+      "enable_tr_breakout",
+      "enable_compression_breakout",
+    ];
     if (!state.strategy_level) {
-      if (badgeEl) badgeEl.textContent = "分币种快照";
+      const champ = appMeta?.pa_champion;
+      const cp = champ?.params || {};
+      if (badgeEl) {
+        badgeEl.textContent = cp.swing_target_r
+          ? `${cp.entry_order_mode || "limit_pullback"} / ${cp.swing_target_r}R`
+          : "V2 冠军快照";
+      }
       if (previewEl) {
-        previewEl.innerHTML = `<div class="risk-preview-desc">使用配置文件 active_snapshots 中按币种固化的 PA_V2.1 参数快照。</div>`;
+        const enabledCount = champ?.enabled_setup_count ?? setupKeys.filter((k) => !!cp[k]).length;
+        const totalCount = champ?.total_setup_count ?? setupKeys.length;
+        const verTag = champ?.active_version?.version_id
+          ? ` · 已入库版本 ${champ.active_version.version_id}（已归档旧版 ${champ.archived_version_count || 0} 条）`
+          : "";
+        previewEl.innerHTML = `
+          <div class="risk-preview-desc">🏆 ${escHtml(champ?.label || "V2 无限多单并发通用冠军")}（四标的共享零过拟合参数${escHtml(verTag)}）</div>
+          <div class="risk-preview-grid">
+            <div class="risk-kv"><span class="rk">启用 Setup</span><span class="rv">${enabledCount} / ${totalCount}</span></div>
+            <div class="risk-kv"><span class="rk">入场模式</span><span class="rv">${escHtml(cp.entry_order_mode || "limit_pullback")}(${escHtml(cp.limit_entry_retrace || "0.35")})</span></div>
+            <div class="risk-kv"><span class="rk">大势慢均线</span><span class="rv">EMA${escHtml(cp.slow_ema_period ?? 100)} (${escHtml(cp.slow_ema_filter_mode || "trend_only")})</span></div>
+            <div class="risk-kv"><span class="rk">止盈 / 棘轮</span><span class="rv">${escHtml(cp.swing_target_r || "3.80")}R / ${escHtml(cp.profit_lock_trigger_r || "1.60")}→+${escHtml(cp.profit_lock_sl_r || "0.80")}R</span></div>
+            <div class="risk-kv"><span class="rk">最小SL / 缓冲</span><span class="rv">${escHtml(cp.min_sl_atr || "2.80")} / ${escHtml(cp.sl_buffer_atr || "0.24")}ATR</span></div>
+            <div class="risk-kv"><span class="rk">冷却 / TTL</span><span class="rv">${escHtml(cp.min_bars_between_signals ?? 3)}K / ${escHtml(cp.entry_ttl_bars ?? 4)}K</span></div>
+          </div>
+        `;
       }
       return;
     }
@@ -698,22 +825,11 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
         previewEl.innerHTML = `<div class="risk-preview-desc">加载 PA_V2.1 参数预设中...</div>`;
         return;
       }
-      const setupKeys = [
-        "enable_h2_l2_ema",
-        "enable_h1_l1_tight",
-        "enable_first_ema_gap",
-        "enable_breakout_pullback",
-        "enable_failed_breakout",
-        "enable_tr_fade",
-        "enable_wedge_reversal",
-        "enable_double_top_bottom",
-        "enable_mtr",
-      ];
       const enabledCount = setupKeys.filter((k) => !!p[k]).length;
       previewEl.innerHTML = `
         <div class="risk-preview-desc">${escHtml(prof.description || "")}</div>
         <div class="risk-preview-grid">
-          <div class="risk-kv"><span class="rk">启用 Setup</span><span class="rv">${enabledCount} / 9</span></div>
+          <div class="risk-kv"><span class="rk">启用 Setup</span><span class="rv">${enabledCount} / ${setupKeys.length}</span></div>
           <div class="risk-kv"><span class="rk">实体 / CLV</span><span class="rv">${escHtml(p.trend_bar_body_ratio)} / ${escHtml(p.signal_bar_clv_min)}</span></div>
           <div class="risk-kv"><span class="rk">SL缓冲 / EV</span><span class="rv">${escHtml(p.sl_buffer_atr)}ATR / ${escHtml(p.min_ev_r)}R</span></div>
           <div class="risk-kv"><span class="rk">目标 Scalp/Sw</span><span class="rv">${escHtml(p.scalp_target_r)} / ${escHtml(p.swing_target_r)}R</span></div>
@@ -734,6 +850,39 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     });
   });
   syncPaProfilePreview();
+
+  // One-click load V2 Champion preset
+  document.getElementById("bt-load-champ")?.addEventListener("click", () => {
+    const champSyms = appMeta?.pa_champion?.symbols?.length ? [...appMeta.pa_champion.symbols] : [...configuredSymbols];
+    state.mode = "single";
+    state.strategy = "pa_v2.1";
+    state.symbols = champSyms;
+    state.exec_tf = "";
+    state.risk_level = "";
+    state.strategy_level = "";
+    state.data_mode = "cache";
+    state.days = null;
+    state.save_db = true;
+
+    container.querySelectorAll("#bt-mode-seg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === "single"));
+    document.getElementById("bt-single-strategy-group").style.display = "flex";
+    document.getElementById("bt-compare-strategy-group").style.display = "none";
+    document.getElementById("bt-strategy-sel").value = "pa_v2.1";
+    container.querySelectorAll(".bt-sym-chk").forEach((chk) => {
+      chk.checked = state.symbols.includes(chk.value);
+    });
+    container.querySelectorAll("#bt-risk-seg button").forEach((b) => b.classList.toggle("active", b.dataset.risk === ""));
+    container.querySelectorAll("#bt-pa-seg button").forEach((b) => b.classList.toggle("active", (b.dataset.paLevel || "") === ""));
+    document.getElementById("bt-data-mode").value = "cache";
+    document.getElementById("bt-save-db").checked = true;
+
+    syncTfControls();
+    syncRiskPreview();
+    syncPaProfilePreview();
+    syncDaysControls();
+    updateCliPreview();
+    showToast("已一键加载 PA_V2.1 V2 无限多单并发冠军参数（4标的 + 分品种多周期 + 分数凯利）", "success");
+  });
 
   function syncDaysControls() {
     const isRefresh = state.data_mode === "refresh";

@@ -74,13 +74,13 @@ PA_STRATEGY_META: dict[str, dict[str, Any]] = {
         "summary": "5 层多周期结构化 PA（HTF BOS/CHoCH + PDH/PDL 关键区 + L3 信号K评分），包含 4 个 Setup（H2_L2 / BO_RETEST / FAILED_BO / MTR）。",
     },
     "pa_v2.1": {
-        "label": "pa_v2.1 (纯单周期 Al Brooks 主力)",
+        "label": "pa_v2.1 (Al Brooks 纯单周期 · 多周期多单并发主力)",
         "single_tf": True,
         "default_exec_tf": "",
         "default_ctx_tf": None,
-        "default_evo_tfs": ["5m", "15m", "30m", "1h"],
+        "default_evo_tfs": ["15m", "1h", "4h", "1d"],
         "has_strategy_level": True,
-        "summary": "纯单周期锁定（零 HTF 噪音），L0~L6 七层流水线 + 11 个 Brooks Setup + L6 主动持仓顾问，支持三档底层参数等级与分币种固化周期。",
+        "summary": "纯单周期轨道锁定（零 HTF 噪音），支持分品种多周期并行与单品种无限多单并发（由分数凯利 + 组合/相关性上限兜底），包含 L0~L6 七层流水线、12 个 Brooks Setup 与利润棘轮主动持仓顾问。",
     },
 }
 
@@ -584,6 +584,73 @@ def create_app(
         pa_strategies = [
             s for s in default_strategy_registry.list_strategies() if s not in EVENT_STRATEGY_IDS
         ]
+        strategy_risks = {
+            sid: cfg.resolve_risk_config(None, strategy_id=sid).to_summary_dict()
+            for sid in pa_strategies
+        }
+        pa_symbols = [s.symbol for s in cfg.symbols]
+        pa_exec_tfs_by_symbol = {
+            sym: [tf.value for tf in cfg.strategy.resolve_exec_tfs("pa_v2.1", sym, None)]
+            for sym in pa_symbols
+        }
+        # Representative champion snapshot (first configured symbol's resolved PA_V2.1 active snapshot)
+        rep_sym = pa_symbols[0] if pa_symbols else "BTCUSDT"
+        rep_inst = cfg.instrument_map().get(rep_sym)
+        champ_params = cfg.strategy.resolve_params(
+            strategy_id="pa_v2.1",
+            symbol=rep_sym,
+            asset_class=rep_inst.asset_class if rep_inst else None,
+            strategy_level=None,
+            exec_tf=None,
+        )
+        setup_flags = [
+            "enable_h2_l2_ema",
+            "enable_h1_l1_tight",
+            "enable_first_ema_gap",
+            "enable_breakout_pullback",
+            "enable_failed_breakout",
+            "enable_tr_fade",
+            "enable_wedge_reversal",
+            "enable_double_top_bottom",
+            "enable_mtr",
+            "enable_bo_follow_through",
+            "enable_tr_breakout",
+            "enable_compression_breakout",
+        ]
+        enabled_setups = [k.replace("enable_", "").upper() for k in setup_flags if champ_params.get(k)]
+        # Look up latest ACTIVE & ARCHIVED param_versions for pa_v2.1 in backtest store
+        active_pv_meta: dict[str, Any] | None = None
+        archived_count = 0
+        bt_store = stores.get(EnvMode.BACKTEST)
+        if bt_store is not None:
+            try:
+                pvs = bt_store.list_param_versions(strategy_id="pa_v2.1")
+                archived_count = sum(1 for pv in pvs if pv.status == "ARCHIVED")
+                active_pv = next((pv for pv in pvs if pv.status == "ACTIVE"), None)
+                if active_pv is not None:
+                    active_pv_meta = {
+                        "version_id": active_pv.version_id,
+                        "created_at": active_pv.created_at,
+                        "source_experiment_id": active_pv.source_experiment_id,
+                        "notes": active_pv.notes,
+                    }
+            except Exception:
+                active_pv_meta = None
+
+        pa_champion = {
+            "strategy_id": "pa_v2.1",
+            "label": "V2 无限多单并发通用冠军",
+            "symbols": pa_symbols,
+            "exec_tfs_by_symbol": pa_exec_tfs_by_symbol,
+            "risk": strategy_risks.get("pa_v2.1", cfg.risk.to_summary_dict()),
+            "enabled_setups": enabled_setups,
+            "enabled_setup_count": len(enabled_setups),
+            "total_setup_count": len(setup_flags),
+            "params": champ_params,
+            "recommended_warmup_bars": 3000,
+            "active_version": active_pv_meta,
+            "archived_version_count": archived_count,
+        }
         return {
             "app_name": "Quant Engine Studio",
             "default_strategy": cfg.strategy.default_strategy_id,
@@ -594,6 +661,8 @@ def create_app(
             },
             "strategies": pa_strategies,
             "pa_strategy_meta": {k: PA_STRATEGY_META[k] for k in pa_strategies if k in PA_STRATEGY_META},
+            "strategy_risks": strategy_risks,
+            "pa_champion": pa_champion,
             "symbols": [
                 {
                     "symbol": s.symbol,

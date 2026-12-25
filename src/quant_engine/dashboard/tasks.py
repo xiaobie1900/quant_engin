@@ -518,10 +518,13 @@ class WorkbenchTaskManager:
 
     def submit_backtest(self, req: BacktestJobRequest) -> JobSnapshot:
         self._validate_symbols(req.symbols)
-        effective_risk = self._cfg.resolve_risk_config(req.risk_level)
+        primary_strat = req.strategy if req.mode == "single" else (
+            "pa_v2.1" if "pa_v2.1" in req.compare_strategies else None
+        )
+        effective_risk = self._cfg.resolve_risk_config(req.risk_level, strategy_id=primary_strat)
         cli = build_backtest_cli(req)
         tf_desc = (
-            (req.exec_tf or "配置默认")
+            (req.exec_tf or "配置默认(多周期)")
             if req.strategy == "pa_v2.1"
             else f"{req.exec_tf or '配置默认'}+{req.ctx_tf or '1h'}"
         )
@@ -540,29 +543,43 @@ class WorkbenchTaskManager:
         )
         title = f"{label} · {','.join(req.symbols)}"
 
+        def _parse_exec_tfs(raw: str | None) -> list[Timeframe] | None:
+            if not raw or not raw.strip():
+                return None
+            parsed = [Timeframe(tok.strip()) for tok in raw.split(",") if tok.strip()]
+            return list(dict.fromkeys(parsed)) if parsed else None
+
         def _worker(job: _JobState) -> dict[str, Any]:
             instruments = self._cfg.instrument_map()
             initial_equity = Decimal(str(req.initial_equity))
             run_tag = f"{datetime.now(timezone.utc).strftime('%m%d_%H%M%S')}_{job.job_id.rsplit('_', 1)[-1][:4]}"
-            explicit_exec_tf = Timeframe(req.exec_tf) if req.exec_tf else None
+            explicit_exec_tfs = _parse_exec_tfs(req.exec_tf)
             ctx_tf = Timeframe(req.ctx_tf) if req.ctx_tf else None
             strategy_list = list(req.compare_strategies) if req.mode == "compare" else [req.strategy]
             total_steps = max(1, len(req.symbols) * len(strategy_list))
             done_steps = 0
 
-            risk_label = RISK_LEVEL_META.get(req.risk_level or "", {}).get("label", "配置文件默认")
+            risk_label = RISK_LEVEL_META.get(req.risk_level or "", {}).get("label", "YAML 冠军策略默认")
+            max_sym_str = "不限" if effective_risk.max_positions_per_symbol <= 0 else str(effective_risk.max_positions_per_symbol)
+            max_tf_str = "不限" if effective_risk.max_positions_per_tf <= 0 else str(effective_risk.max_positions_per_tf)
+            sizing_str = (
+                f"分数凯利(f={effective_risk.kelly_fraction}, {float(effective_risk.kelly_min_risk_pct)*100:.1f}~{float(effective_risk.kelly_max_risk_pct)*100:.1f}%)"
+                if effective_risk.sizing_mode != "fixed"
+                else f"固定({float(effective_risk.risk_per_trade_pct)*100:.2f}%)"
+            )
             self._append_log(
                 job,
-                f"风控等级: {risk_label} | 单笔={float(effective_risk.risk_per_trade_pct)*100:.2f}% "
+                f"风控等级: {risk_label} | 仓位={sizing_str} "
                 f"杠杆={effective_risk.max_leverage}x 组合={float(effective_risk.max_portfolio_risk_pct)*100:.2f}% "
                 f"相关性={float(effective_risk.max_correlated_risk_pct)*100:.2f}% "
-                f"费损≤{float(effective_risk.max_fee_to_risk_ratio)*100:.0f}% "
+                f"并发(品种/周期)={max_sym_str}/{max_tf_str} 对冲={'开' if effective_risk.allow_hedge else '关'} "
+                f"回撤降仓={float(effective_risk.drawdown_reduce_threshold_pct)*100:.0f}% "
                 f"日熔断=-{float(effective_risk.daily_loss_limit_pct)*100:.1f}%/{effective_risk.max_consecutive_losses}连亏",
             )
             has_v21 = ("pa_v2.1" in strategy_list)
             effective_strategy_profile: dict[str, Any] | None = None
             if has_v21:
-                strat_lvl_label = PA_V21_PROFILE_META.get(req.strategy_level or "", {}).get("label", "币种快照默认")
+                strat_lvl_label = PA_V21_PROFILE_META.get(req.strategy_level or "", {}).get("label", "V2 冠军快照 (active_snapshots)")
                 if req.strategy_level:
                     effective_strategy_profile = self._cfg.strategy.all_strategy_profiles("pa_v2.1").get(req.strategy_level)
                     if effective_strategy_profile:
@@ -601,12 +618,12 @@ class WorkbenchTaskManager:
                         if job.cancel_event.is_set():
                             break
                         is_single_tf = strat_id == "pa_v2.1"
-                        if strat_id == "pa_v1_mvp" and (req.mode == "compare" or explicit_exec_tf is None):
+                        if strat_id == "pa_v1_mvp" and (req.mode == "compare" or not explicit_exec_tfs):
                             strat_exec_tfs = [Timeframe.M5]
+                        elif explicit_exec_tfs:
+                            strat_exec_tfs = list(explicit_exec_tfs) if is_single_tf else [explicit_exec_tfs[0]]
                         else:
-                            strat_exec_tfs = self._cfg.strategy.resolve_exec_tfs(
-                                strat_id, symbol, explicit_exec_tf
-                            )
+                            strat_exec_tfs = self._cfg.strategy.resolve_exec_tfs(strat_id, symbol, None)
                         strat_ctx_tf: Timeframe | None = (
                             None
                             if is_single_tf
@@ -1083,9 +1100,9 @@ class LiveDaemonController:
                 "started_at": started_at,
                 "uptime_seconds": uptime,
                 "dry_run": req.dry_run if req else True,
-                "strategy": req.strategy if req else "pa_v1_mvp",
-                "exec_tf": req.exec_tf if req else "5m",
-                "ctx_tf": req.ctx_tf if req else "1h",
+                "strategy": req.strategy if req else "pa_v2.1",
+                "exec_tf": req.exec_tf if req else None,
+                "ctx_tf": req.ctx_tf if req else None,
                 "risk_level": req.risk_level if req else None,
                 "strategy_level": req.strategy_level if req else None,
                 "warmup_bars": req.warmup_bars if req else 300,

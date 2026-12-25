@@ -35,6 +35,31 @@ EventExecutionModeLiteral = Literal[
 EventSizingModeLiteral = Literal["fixed_pct", "fractional_kelly", "controlled_ladder"]
 
 
+VALID_EXEC_TIMEFRAMES = frozenset({"5m", "15m", "30m", "1h", "4h", "1d"})
+
+
+def _normalize_exec_tf_spec(v: str | None) -> str | None:
+    """Validate and deduplicate single or comma-separated exec_tf string (e.g. '5m,15m')."""
+    if v is None:
+        return None
+    cleaned = v.strip()
+    if not cleaned:
+        return None
+    parts: list[str] = []
+    for raw in cleaned.split(","):
+        tok = raw.strip()
+        if not tok:
+            continue
+        if tok not in VALID_EXEC_TIMEFRAMES:
+            allowed = ", ".join(sorted(VALID_EXEC_TIMEFRAMES))
+            raise ValueError(f"Unsupported exec_tf '{tok}'. Allowed: {allowed}")
+        if tok not in parts:
+            parts.append(tok)
+    if not parts:
+        return None
+    return ",".join(parts)
+
+
 class BacktestJobRequest(BaseModel):
     """Validated parameters for submitting a backtest or A/B comparison job."""
 
@@ -42,11 +67,11 @@ class BacktestJobRequest(BaseModel):
         default_factory=lambda: ["BTCUSDT", "ETHUSDT", "XAUUSDT", "XAGUSDT"], min_length=1, max_length=20
     )
     mode: Literal["single", "compare"] = "single"
-    strategy: StrategyIdLiteral = "pa_v2"
+    strategy: StrategyIdLiteral = "pa_v2.1"
     compare_strategies: list[StrategyIdLiteral] = Field(
         default_factory=lambda: ["pa_v1_mvp", "pa_v2"], min_length=2, max_length=4
     )
-    exec_tf: ExecTimeframeLiteral | None = "15m"
+    exec_tf: str | None = "15m"
     ctx_tf: CtxTimeframeLiteral | None = "1h"
     data_mode: Literal["cache", "update", "refresh"] = "cache"
     days: int | None = Field(default=None, ge=1, le=3650)
@@ -63,6 +88,11 @@ class BacktestJobRequest(BaseModel):
         if not cleaned:
             raise ValueError("At least one symbol is required")
         return cleaned
+
+    @field_validator("exec_tf")
+    @classmethod
+    def _clean_exec_tf(cls, v: str | None) -> str | None:
+        return _normalize_exec_tf_spec(v)
 
     @model_validator(mode="after")
     def _normalize_single_tf(self) -> "BacktestJobRequest":
@@ -174,13 +204,18 @@ class LiveDaemonStartRequest(BaseModel):
     """Validated parameters for starting the managed live/demo engine subprocess."""
 
     dry_run: bool = True
-    warmup_bars: int = Field(default=300, ge=50, le=5000)
-    strategy: StrategyIdLiteral = "pa_v1_mvp"
-    exec_tf: ExecTimeframeLiteral | None = "5m"
+    warmup_bars: int = Field(default=300, ge=50, le=50000)
+    strategy: StrategyIdLiteral = "pa_v2.1"
+    exec_tf: str | None = None
     ctx_tf: CtxTimeframeLiteral | None = "1h"
     risk_level: RiskLevelLiteral | None = None
     strategy_level: RiskLevelLiteral | None = None
     skip_preflight: bool = False
+
+    @field_validator("exec_tf")
+    @classmethod
+    def _clean_exec_tf(cls, v: str | None) -> str | None:
+        return _normalize_exec_tf_spec(v)
 
     @model_validator(mode="after")
     def _normalize_single_tf(self) -> "LiveDaemonStartRequest":

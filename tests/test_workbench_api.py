@@ -742,5 +742,119 @@ def test_detect_system_proxy_ignores_standalone_no_proxy(monkeypatch) -> None:
     assert factory._resolved_proxy() == "http://127.0.0.1:7897"
 
 
+def test_workbench_v2_champion_meta_and_multi_tf_jobs(tmp_path: Path) -> None:
+    """Verify workbench meta exposes pa_champion/strategy_risks and API accepts comma-separated multi-TF exec_tf."""
+    from quant_engine.dashboard.schemas import BacktestJobRequest, LiveDaemonStartRequest
+    from quant_engine.dashboard.tasks import build_backtest_cli, build_live_cli
+
+    # 1. Comma-separated multi-TF validation & deduplication
+    bt_req = BacktestJobRequest(
+        symbols=["BTCUSDT"],
+        mode="single",
+        strategy="pa_v2.1",
+        exec_tf="5m, 15m, 5m",
+        ctx_tf="1h",
+    )
+    assert bt_req.exec_tf == "5m,15m"
+    assert bt_req.ctx_tf is None
+    assert "--exec-tf 5m,15m" in build_backtest_cli(bt_req)
+
+    live_req = LiveDaemonStartRequest(
+        dry_run=True,
+        warmup_bars=3000,
+        strategy="pa_v2.1",
+        exec_tf="4h,1d",
+    )
+    assert live_req.exec_tf == "4h,1d"
+    assert live_req.ctx_tf is None
+    live_cli = build_live_cli(live_req)
+    assert "--exec-tf 4h,1d" in live_cli
+    assert "--warmup-bars 3000" in live_cli
+
+    # 2. Load actual settings.example.yaml and verify /api/workbench/meta & multi-TF backtest execution
+    pq_dir = tmp_path / "parquet"
+    bt_db = tmp_path / "backtest.db"
+    ParquetBarStore(pq_dir).write_bars("BTCUSDT", Timeframe.M5, _make_bars("BTCUSDT", 80))
+
+    yaml_path = Path(__file__).resolve().parents[1] / "config" / "settings.example.yaml"
+    cfg = AppConfig.from_yaml(yaml_path)
+    cfg.storage.parquet_dir = pq_dir
+    cfg.storage.backtest_db_path = bt_db
+
+    # Seed ACTIVE + ARCHIVED param_versions to verify metadata count
+    st = SQLiteStore(bt_db)
+    st.save_param_version(
+        ParamVersionRecord(
+            version_id="pa_v2_1_BTCUSDT_v1",
+            strategy_id="pa_v2.1",
+            symbol="BTCUSDT",
+            timeframe_pair="4h",
+            created_at=1000,
+            params_json='{"entry_order_mode": "stop"}',
+            status="ARCHIVED",
+            notes="Archived V1",
+        )
+    )
+    st.save_param_version(
+        ParamVersionRecord(
+            version_id="pa_v2_1_BTCUSDT_v2",
+            strategy_id="pa_v2.1",
+            symbol="BTCUSDT",
+            timeframe_pair="4h",
+            created_at=2000,
+            params_json='{"entry_order_mode": "limit_pullback"}',
+            status="ACTIVE",
+            notes="Active V2",
+        )
+    )
+    st.close()
+
+    with TestClient(create_app({EnvMode.BACKTEST: bt_db}, app_config=cfg)) as client:
+        meta = client.get("/api/workbench/meta").json()
+        assert "strategy_risks" in meta
+        v21_risk = meta["strategy_risks"]["pa_v2.1"]
+        assert v21_risk["sizing_mode"] == "fractional_kelly"
+        assert v21_risk["max_positions_per_symbol"] == 0
+        assert v21_risk["max_positions_per_tf"] == 0
+        assert v21_risk["allow_hedge"] is True
+
+        champ = meta["pa_champion"]
+        assert champ["strategy_id"] == "pa_v2.1"
+        assert set(champ["symbols"]) == {"BTCUSDT", "ETHUSDT", "XAUUSDT", "XAGUSDT"}
+        assert champ["exec_tfs_by_symbol"]["BTCUSDT"] == ["4h"]
+        assert champ["exec_tfs_by_symbol"]["ETHUSDT"] == ["4h", "1d"]
+        assert champ["total_setup_count"] == 12
+        assert champ["enabled_setup_count"] == 3
+        assert champ["params"]["entry_order_mode"] == "limit_pullback"
+        assert champ["active_version"]["version_id"] == "pa_v2_1_BTCUSDT_v2"
+        assert champ["archived_version_count"] == 1
+
+        # Invalid exec_tf rejected with 422
+        bad = client.post(
+            "/api/jobs/backtest",
+            json={"symbols": ["BTCUSDT"], "strategy": "pa_v2.1", "exec_tf": "5m,99m"},
+        )
+        assert bad.status_code == 422
+
+        # Real multi-TF "5m,15m" backtest succeeds and reports strategy-scoped Kelly risk_config
+        ok = client.post(
+            "/api/jobs/backtest",
+            json={
+                "symbols": ["BTCUSDT"],
+                "mode": "single",
+                "strategy": "pa_v2.1",
+                "exec_tf": "5m,15m",
+                "data_mode": "cache",
+                "save_db": False,
+            },
+        )
+        assert ok.status_code == 200
+        done = _wait_job(client, ok.json()["job_id"])
+        assert done["status"] == "SUCCEEDED", done.get("error")
+        assert done["result"]["symbols"][0]["strategies"][0]["timeframe_pair"] == "5m,15m"
+        assert done["result"]["risk_config"]["sizing_mode"] == "fractional_kelly"
+        assert done["result"]["risk_config"]["max_positions_per_symbol"] == 0
+
+
 
 

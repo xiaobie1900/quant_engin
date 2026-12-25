@@ -215,7 +215,8 @@ export async function refreshParamVersions() {
           <td class="mono">${escHtml(pv.symbol)}</td>
           <td class="mono">${escHtml(pv.timeframe_pair)}</td>
           <td><span class="badge ${escHtml(pv.status)}">${escHtml(pv.status)}</span></td>
-          <td class="mono" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;" title="${escHtml(JSON.stringify(pv.params))}">${escHtml(JSON.stringify(pv.params))}</td>
+          <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;font-size:11.5px;" title="${escHtml(pv.notes || "")}">${escHtml(pv.notes || "-")}</td>
+          <td class="mono" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;" title="${escHtml(JSON.stringify(pv.params))}">${escHtml(JSON.stringify(pv.params))}</td>
           <td>
             <div style="display:flex;gap:6px;">
               ${
@@ -235,9 +236,9 @@ export async function refreshParamVersions() {
       .join("");
 
     container.innerHTML = `
-      <div class="table-wrap" style="max-height:260px;">
+      <div class="table-wrap" style="max-height:300px;">
         <table>
-          <thead><tr><th>创建时间</th><th>版本 ID</th><th>策略</th><th>标的</th><th>周期对</th><th>状态</th><th>参数快照</th><th>人工审批</th></tr></thead>
+          <thead><tr><th>创建时间</th><th>版本 ID</th><th>策略</th><th>标的</th><th>周期</th><th>状态</th><th>简介 / 归档说明</th><th>参数快照</th><th>人工审批</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>
@@ -430,11 +431,11 @@ export function initEvolutionView(meta, { onJumpToChart } = {}) {
         ? `<div class="risk-preview-desc">${escHtml(sMeta.summary)}</div>`
         : `<div class="risk-preview-desc">策略 ${escHtml(state.strategy)} 演进搜索</div>`;
     }
-    const options = isSingle ? ["5m", "15m", "30m", "1h"] : ["5m+1h", "15m+1h", "15m+4h", "30m+4h"];
+    const options = isSingle ? ["5m", "15m", "30m", "1h", "4h", "1d"] : ["5m+1h", "15m+1h", "15m+4h", "30m+4h"];
     state.tf_pairs = sMeta?.default_evo_tfs
       ? [...sMeta.default_evo_tfs]
       : isSingle
-        ? ["5m", "15m", "30m", "1h"]
+        ? ["15m", "1h", "4h", "1d"]
         : ["5m+1h", "15m+1h", "15m+4h"];
     group.innerHTML = options
       .map(

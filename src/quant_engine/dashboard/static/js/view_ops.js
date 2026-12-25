@@ -150,9 +150,10 @@ function renderLiveStatus(st) {
   }
   if (metaLine) {
     if (st.running) {
-      const tfLabel = st.ctx_tf ? `${st.exec_tf}+${st.ctx_tf}` : `${st.exec_tf}`;
-      const riskLabel = st.risk_level || "default";
-      const stratLvlPart = st.strategy === "pa_v2.1" ? ` · 参数: ${st.strategy_level || "snapshots"}` : "";
+      const execLabel = st.exec_tf || "分品种多周期(YAML)";
+      const tfLabel = st.ctx_tf ? `${execLabel}+${st.ctx_tf}` : `${execLabel}`;
+      const riskLabel = st.risk_level || "冠军默认";
+      const stratLvlPart = st.strategy === "pa_v2.1" ? ` · 参数: ${st.strategy_level || "V2冠军快照"}` : "";
       metaLine.textContent = `模式: ${st.dry_run ? "DRY-RUN" : "DEMO"} · 策略: ${st.strategy} (${tfLabel}) · 风控: ${riskLabel}${stratLvlPart} · run_id: ${st.run_id || "初始化中..."}`;
     } else {
       metaLine.textContent = "实时引擎未启动";
@@ -211,7 +212,17 @@ function renderEnvRiskCard(meta) {
   const host = document.getElementById("ops-env-risk-body");
   if (!host || !meta) return;
   const env = meta.environment || {};
-  const risk = meta.risk || {};
+  const defStrat = meta.default_strategy || "pa_v2.1";
+  const risk = meta.strategy_risks?.[defStrat] || meta.risk || {};
+  const isKelly = risk.sizing_mode && risk.sizing_mode !== "fixed";
+  const fmtCap = (v) => (Number(v) <= 0 ? "不限 (0)" : `${v} 单`);
+  const sizingDesc = isKelly
+    ? `分数凯利 f=${risk.kelly_fraction} (${(Number(risk.kelly_min_risk_pct) * 100).toFixed(1)}~${(Number(risk.kelly_max_risk_pct) * 100).toFixed(1)}%)`
+    : `固定比例 ${(Number(risk.risk_per_trade_pct) * 100).toFixed(2)}%`;
+  const ddThrottle =
+    Number(risk.drawdown_reduce_threshold_pct) > 0
+      ? `≥${(Number(risk.drawdown_reduce_threshold_pct) * 100).toFixed(0)}% 自动降仓`
+      : "关闭";
 
   const badgeFor = (val) => {
     const ok = val && !String(val).startsWith("未配置");
@@ -258,15 +269,15 @@ function renderEnvRiskCard(meta) {
       </div>
     </div>
 
-    <div class="form-label" style="margin-bottom:5px;">组合风控 6 道闸门生效参数 (只读)</div>
+    <div class="form-label" style="margin-bottom:5px;">组合风控 6 道闸门生效参数 (${escHtml(defStrat)} 冠军风控 · 只读)</div>
     <div class="table-wrap" style="border:1px solid var(--border-subtle);border-radius:6px;">
       <table>
         <thead><tr><th>风控项</th><th>生效值</th><th>风控项</th><th>生效值</th></tr></thead>
         <tbody>
-          <tr><td>单笔风险上限</td><td class="num">${(Number(risk.risk_per_trade_pct) * 100).toFixed(2)}%</td><td>总在途风险上限</td><td class="num">${(Number(risk.max_portfolio_risk_pct) * 100).toFixed(2)}%</td></tr>
-          <tr><td>同向相关性上限</td><td class="num">${(Number(risk.max_correlated_risk_pct) * 100).toFixed(2)}%</td><td>最小盈亏比 R:R</td><td class="num">${escHtml(risk.min_rr_ratio)}</td></tr>
-          <tr><td>单日亏损熔断</td><td class="num">${(Number(risk.daily_loss_limit_pct) * 100).toFixed(2)}%</td><td>连亏熔断笔数</td><td class="num">${escHtml(risk.max_consecutive_losses)} 笔</td></tr>
-          <tr><td>最大名义杠杆</td><td class="num">${escHtml(risk.max_leverage)}x</td><td>费损占比上限</td><td class="num">${(Number(risk.max_fee_to_risk_ratio) * 100).toFixed(1)}% (1R)</td></tr>
+          <tr><td>仓位计算模型</td><td class="num">${escHtml(sizingDesc)}</td><td>总在途风险上限</td><td class="num">${(Number(risk.max_portfolio_risk_pct) * 100).toFixed(2)}%</td></tr>
+          <tr><td>同向相关性上限</td><td class="num">${(Number(risk.max_correlated_risk_pct) * 100).toFixed(2)}%</td><td>回撤自适应降仓</td><td class="num">${escHtml(ddThrottle)}</td></tr>
+          <tr><td>单品种 / 单周期并发</td><td class="num">${escHtml(fmtCap(risk.max_positions_per_symbol))} / ${escHtml(fmtCap(risk.max_positions_per_tf))}</td><td>同品种双向对冲</td><td class="num">${risk.allow_hedge ? "允许" : "禁止"}</td></tr>
+          <tr><td>单日亏损熔断</td><td class="num">-${(Number(risk.daily_loss_limit_pct) * 100).toFixed(1)}% / ${escHtml(risk.max_consecutive_losses)}连亏</td><td>最大杠杆 / 费损上限</td><td class="num">${escHtml(risk.max_leverage)}x / ≤${(Number(risk.max_fee_to_risk_ratio) * 100).toFixed(0)}%</td></tr>
         </tbody>
       </table>
     </div>
@@ -322,7 +333,10 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
             <span>📡 模拟盘实时引擎控制台</span>
             <span class="badge ARCHIVED" id="ops-live-badge">STOPPED</span>
           </div>
-          <button class="btn btn-sm" id="ops-live-jump" disabled>📈 查看实时 K 线</button>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" class="btn btn-sm" id="ops-live-load-champ" title="一键恢复 PA_V2.1 V2 无限多单并发冠军启动参数">🏆 冠军预设</button>
+            <button class="btn btn-sm" id="ops-live-jump" disabled>📈 查看实时 K 线</button>
+          </div>
         </div>
         <div class="card-body">
           <div class="form-row-2" style="margin-bottom:8px;">
@@ -330,7 +344,7 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
               <option value="dry" selected>Dry-Run (仅监听主网行情不发单)</option>
               <option value="demo">正式连接模拟盘发单 (DEMO)</option>
             </select>
-            <input type="number" id="ops-live-warmup" value="300" min="50" max="5000" title="预热 5m K 线根数" placeholder="预热 K 线根数" />
+            <input type="number" id="ops-live-warmup" value="${meta?.pa_champion?.recommended_warmup_bars || 3000}" min="50" max="50000" title="预热 5m K 线根数（4h/1d 冠军周期建议 ≥ 3000）" placeholder="预热 5m K 线根数" />
           </div>
           <div id="ops-live-tf-grid" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px;">
             <select id="ops-live-strategy">
@@ -339,8 +353,11 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
                 .join("")}
             </select>
             <select id="ops-live-exec-tf">
-              <option value="">执行: 配置默认 (按币种多周期)</option>
-              ${["5m", "15m", "30m", "1h", "4h", "1d"].map((t) => `<option value="${t}" ${t === "15m" ? "selected" : ""}>执行: ${t}</option>`).join("")}
+              <option value="" selected>🏆 执行: 配置默认 (分品种多周期)</option>
+              <option value="4h,1d">多周期并发: 4h,1d</option>
+              <option value="5m,15m">多周期并发: 5m,15m</option>
+              <option value="15m,1h">多周期并发: 15m,1h</option>
+              ${["5m", "15m", "30m", "1h", "4h", "1d"].map((t) => `<option value="${t}">单周期: ${t}</option>`).join("")}
             </select>
             <select id="ops-live-ctx-tf">
               ${["1h", "4h", "1d"].map((t) => `<option value="${t}">背景: ${t}</option>`).join("")}
@@ -349,13 +366,13 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
           <div class="risk-preview-card" id="ops-live-strategy-hint" style="margin-bottom:8px;"></div>
           <div id="ops-live-level-grid" class="form-row-2" style="margin-bottom:10px;">
             <select id="ops-live-risk-level" title="组合风控等级">
-              <option value="" selected>🏆 风控: YAML 冠军策略默认</option>
-              <option value="conservative">风控: 保守 (0.5% / 3x)</option>
-              <option value="moderate">风控: 稳健 (1.0% / 5x)</option>
-              <option value="aggressive">风控: 激进 (2.0% / 8x)</option>
+              <option value="" selected>🏆 风控: YAML 冠军策略默认 (分数凯利+无限多单)</option>
+              <option value="conservative">风控: 保守 (0.5% / 3x / 多单不限)</option>
+              <option value="moderate">风控: 稳健 (1.0% / 5x / 多单不限)</option>
+              <option value="aggressive">风控: 激进 (2.0% / 8x / 多单不限)</option>
             </select>
             <select id="ops-live-strategy-level" title="PA_V2.1 底层策略参数档位">
-              <option value="" selected>🏆 底层参数: 分币种固化冠军快照</option>
+              <option value="" selected>🏆 底层参数: V2 无限多单冠军快照</option>
               <option value="conservative">底层参数: 保守 (严选信号)</option>
               <option value="moderate">底层参数: 稳健 (均衡)</option>
               <option value="aggressive">底层参数: 激进 (高频)</option>
@@ -419,7 +436,7 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
   // Live daemon start/stop
   const singleTfList = meta?.single_tf_strategies || ["pa_v2.1"];
   function buildLiveCliPreview() {
-    const strat = document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp";
+    const strat = document.getElementById("ops-live-strategy")?.value || "pa_v2.1";
     const isSingle = singleTfList.includes(strat);
     const execTf = document.getElementById("ops-live-exec-tf")?.value || "";
     const ctxTf = document.getElementById("ops-live-ctx-tf")?.value || "1h";
@@ -437,7 +454,7 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
     return parts.join(" ");
   }
   function syncLiveCtxVisibility(fromStrategyChange = false) {
-    const strat = document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp";
+    const strat = document.getElementById("ops-live-strategy")?.value || "pa_v2.1";
     const isSingle = singleTfList.includes(strat);
     const isPaV21 = strat === "pa_v2.1";
     const execSel = document.getElementById("ops-live-exec-tf");
@@ -456,7 +473,31 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
     if (lvlGrid) lvlGrid.style.gridTemplateColumns = isPaV21 ? "1fr 1fr" : "1fr";
     if (hintEl) {
       const sMeta = meta?.pa_strategy_meta?.[strat];
-      hintEl.innerHTML = `<div class="risk-preview-desc">${escHtml(sMeta?.summary || strat)}</div><div class="mono muted" style="font-size:10.5px;margin-top:4px;word-break:break-all;">${escHtml(buildLiveCliPreview())}</div>`;
+      const execVal = execSel?.value || "";
+      const riskLvl = document.getElementById("ops-live-risk-level")?.value || "";
+      const stratLvl = isPaV21 ? (document.getElementById("ops-live-strategy-level")?.value || "") : "";
+      const effRisk = riskLvl
+        ? meta?.risk_presets?.[riskLvl]?.params
+        : (meta?.strategy_risks?.[strat] || meta?.risk);
+      const fmtCap = (v) => (Number(v) <= 0 ? "不限" : `${v}单`);
+      let detailLine = "";
+      if (isPaV21) {
+        const tfMap = meta?.pa_champion?.exec_tfs_by_symbol || {};
+        const tfSummary = execVal
+          ? `全部标的覆盖 [${execVal}]`
+          : Object.entries(tfMap).map(([sym, tfs]) => `${sym}:[${tfs.join(",")}]`).join(" / ");
+        const cp = meta?.pa_champion?.params || {};
+        const paramSummary = stratLvl
+          ? `底层档位: ${stratLvl}`
+          : `🏆 V2冠军: ${cp.entry_order_mode || "limit_pullback"}(${cp.limit_entry_retrace || "0.35"}) · EMA${cp.slow_ema_period ?? 100} · ${cp.swing_target_r || "3.80"}R · 棘轮${cp.profit_lock_trigger_r || "1.60"}→+${cp.profit_lock_sl_r || "0.80"}R`;
+        const riskSummary = effRisk
+          ? (effRisk.sizing_mode && effRisk.sizing_mode !== "fixed"
+              ? `分数凯利 f=${effRisk.kelly_fraction} · 并发 ${fmtCap(effRisk.max_positions_per_symbol)}/${fmtCap(effRisk.max_positions_per_tf)} · 组合 ${(Number(effRisk.max_portfolio_risk_pct) * 100).toFixed(1)}%`
+              : `固定 ${(Number(effRisk.risk_per_trade_pct) * 100).toFixed(2)}% · 并发 ${fmtCap(effRisk.max_positions_per_symbol)}/${fmtCap(effRisk.max_positions_per_tf)}`)
+          : "";
+        detailLine = `<div class="mono" style="font-size:11px;margin-top:4px;color:var(--text-primary);">${escHtml(paramSummary)}</div><div class="mono muted" style="font-size:10.5px;margin-top:2px;">周期: ${escHtml(tfSummary)} · 风控: ${escHtml(riskSummary)}</div>`;
+      }
+      hintEl.innerHTML = `<div class="risk-preview-desc">${escHtml(sMeta?.summary || strat)}</div>${detailLine}<div class="mono muted" style="font-size:10.5px;margin-top:4px;word-break:break-all;">${escHtml(buildLiveCliPreview())}</div>`;
     }
     if (!latestLiveStatus?.running) setActiveCli(buildLiveCliPreview());
   }
@@ -471,17 +512,31 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
   ].forEach((id) => {
     document.getElementById(id)?.addEventListener("change", () => syncLiveCtxVisibility(false));
   });
+  document.getElementById("ops-live-load-champ")?.addEventListener("click", () => {
+    const stratEl = document.getElementById("ops-live-strategy");
+    const execEl = document.getElementById("ops-live-exec-tf");
+    const riskEl = document.getElementById("ops-live-risk-level");
+    const stratLvlEl = document.getElementById("ops-live-strategy-level");
+    const warmupEl = document.getElementById("ops-live-warmup");
+    if (stratEl) stratEl.value = "pa_v2.1";
+    if (execEl) execEl.value = "";
+    if (riskEl) riskEl.value = "";
+    if (stratLvlEl) stratLvlEl.value = "";
+    if (warmupEl) warmupEl.value = String(meta?.pa_champion?.recommended_warmup_bars || 3000);
+    syncLiveCtxVisibility(false);
+    showToast("已一键恢复 PA_V2.1 V2 无限多单并发冠军启动参数（分品种多周期 + 分数凯利 + V2冠军快照）", "success");
+  });
   syncLiveCtxVisibility(true);
 
   document.getElementById("ops-live-start")?.addEventListener("click", async () => {
-    const strat = document.getElementById("ops-live-strategy")?.value || "pa_v1_mvp";
+    const strat = document.getElementById("ops-live-strategy")?.value || "pa_v2.1";
     const isSingle = singleTfList.includes(strat);
     const riskLvl = document.getElementById("ops-live-risk-level")?.value || "";
     const stratLvl = strat === "pa_v2.1" ? (document.getElementById("ops-live-strategy-level")?.value || "") : "";
     const execVal = document.getElementById("ops-live-exec-tf")?.value || "";
     const payload = {
       dry_run: document.getElementById("ops-live-mode")?.value === "dry",
-      warmup_bars: Number(document.getElementById("ops-live-warmup")?.value) || 300,
+      warmup_bars: Number(document.getElementById("ops-live-warmup")?.value) || 3000,
       strategy: strat,
       exec_tf: execVal || (isSingle ? null : (strat === "pa_v1_mvp" ? "5m" : "15m")),
       ctx_tf: isSingle ? null : (document.getElementById("ops-live-ctx-tf")?.value || "1h"),
