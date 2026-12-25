@@ -9,6 +9,7 @@ from quant_engine.strategy.pa_v2_1.setups.base import (
     BrooksSetupCandidate,
     BrooksSetupType,
     TradeStyle,
+    is_overextended_from_ema,
     passes_brooks_discipline,
 )
 
@@ -33,6 +34,7 @@ class H1L1TightDetector:
             and ev.bar_count.h_triggered_now
             and bar.low > ema
             and ev.ctx.bull_ema_gap_count >= 2
+            and not is_overextended_from_ema(ev, Side.LONG)
             and passes_brooks_discipline(ev, Side.LONG)
         ):
             return BrooksSetupCandidate(
@@ -59,6 +61,7 @@ class H1L1TightDetector:
             and ev.bar_count.l_triggered_now
             and bar.high < ema
             and ev.ctx.bear_ema_gap_count >= 2
+            and not is_overextended_from_ema(ev, Side.SHORT)
             and passes_brooks_discipline(ev, Side.SHORT)
         ):
             return BrooksSetupCandidate(

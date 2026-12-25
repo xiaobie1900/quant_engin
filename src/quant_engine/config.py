@@ -136,6 +136,7 @@ class RiskConfig(BaseModel):
     max_portfolio_risk_pct: Decimal = Decimal("0.025")
     max_correlated_risk_pct: Decimal = Decimal("0.018")
     max_positions_per_symbol: int = 1
+    max_positions_per_tf: int = 1
     allow_hedge: bool = False
     min_stop_loss_pct: Decimal = Decimal("0.0025")
     min_rr_ratio: Decimal = Decimal("1.5")
@@ -145,6 +146,18 @@ class RiskConfig(BaseModel):
     max_signal_staleness_ms: int = 10_000
     # Phase 2: friction-to-risk gate (set to "0" or >= "1" to disable; default 0.15 = 15% of 1R)
     max_fee_to_risk_ratio: Decimal = Decimal("0.15")
+    # Position sizing mode: fixed | fractional_kelly | adaptive_kelly
+    sizing_mode: str = "fixed"
+    kelly_fraction: Decimal = Decimal("0.25")
+    kelly_min_risk_pct: Decimal = Decimal("0.005")
+    kelly_max_risk_pct: Decimal = Decimal("0.025")
+    kelly_default_win_rate: Decimal = Decimal("0.48")
+    kelly_default_payoff_r: Decimal = Decimal("2.00")
+    kelly_max_payoff_r: Decimal = Decimal("3.00")
+    kelly_prior_weight: int = 20
+    kelly_lookback_trades: int = 40
+    # Drawdown-adaptive risk throttling: >= threshold -> 0.5x; >= 2*threshold -> 0.25x (0 = disabled)
+    drawdown_reduce_threshold_pct: Decimal = Decimal("0.08")
 
     def to_summary_dict(self) -> dict[str, Any]:
         """Serialize risk settings as JSON-safe primitives for APIs and run metadata."""
@@ -153,6 +166,7 @@ class RiskConfig(BaseModel):
             "max_portfolio_risk_pct": str(self.max_portfolio_risk_pct),
             "max_correlated_risk_pct": str(self.max_correlated_risk_pct),
             "max_positions_per_symbol": self.max_positions_per_symbol,
+            "max_positions_per_tf": self.max_positions_per_tf,
             "allow_hedge": self.allow_hedge,
             "min_stop_loss_pct": str(self.min_stop_loss_pct),
             "min_rr_ratio": str(self.min_rr_ratio),
@@ -161,6 +175,11 @@ class RiskConfig(BaseModel):
             "max_leverage": str(self.max_leverage),
             "max_signal_staleness_ms": self.max_signal_staleness_ms,
             "max_fee_to_risk_ratio": str(self.max_fee_to_risk_ratio),
+            "sizing_mode": self.sizing_mode,
+            "kelly_fraction": str(self.kelly_fraction),
+            "kelly_min_risk_pct": str(self.kelly_min_risk_pct),
+            "kelly_max_risk_pct": str(self.kelly_max_risk_pct),
+            "drawdown_reduce_threshold_pct": str(self.drawdown_reduce_threshold_pct),
         }
 
 
@@ -254,12 +273,29 @@ class SymbolOverride(BaseModel):
 
 
 class StrategySymbolConfig(BaseModel):
-    """Per-symbol configuration nested under a strategy (Strategy : Symbol = 1 : N)."""
+    """Per-symbol configuration nested under a strategy (Strategy : Symbol = 1 : N).
+
+    Supports both legacy single ``exec_tf`` and multi-timeframe ``exec_tfs`` (e.g. ``["15m", "1h"]``),
+    plus optional per-timeframe parameter overrides via ``tf_params`` (e.g. ``{"15m": {...}}``).
+    """
 
     exec_tf: Timeframe | None = None
+    exec_tfs: list[Timeframe] = Field(default_factory=list)
     ctx_tf: Timeframe | None = None
     risk: dict[str, Any] = Field(default_factory=dict)
     params: dict[str, Any] = Field(default_factory=dict)
+    tf_params: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _normalize_exec_tfs(self) -> "StrategySymbolConfig":
+        if self.exec_tfs:
+            deduped = list(dict.fromkeys(self.exec_tfs))
+            self.exec_tfs = deduped
+            if self.exec_tf is None:
+                self.exec_tf = deduped[0]
+        elif self.exec_tf is not None:
+            self.exec_tfs = [self.exec_tf]
+        return self
 
 
 class StrategyEntryConfig(BaseModel):
@@ -315,6 +351,8 @@ class StrategyProfileConfig(BaseModel):
                 "min_bar_atr": "0.25",
                 "signal_bar_clv_min": "0.60",
                 # L1: 单周期上下文与结构
+                "slow_ema_period": 0,
+                "slow_ema_filter_mode": "off",
                 "ema_slope_lookback": 10,
                 "minor_swing_lr": 2,
                 "major_swing_lr": 5,
@@ -324,11 +362,13 @@ class StrategyProfileConfig(BaseModel):
                 "ema_gap_streak_min": 20,
                 # L2: Always-In 与 5 态市场周期
                 "ai_consec_trend_bars": 2,
+                "single_bar_bo_atr": "0",
+                "preserve_ai_with_slow_ema": False,
                 "tight_channel_max_pb_atr": "1.30",
                 "barbwire_lookback": 5,
                 "barbwire_doji_count": 3,
                 "barbwire_overlap_min": "0.62",
-                # L4: 九大 Brooks Setup 开关
+                # L4: 十二大 Brooks Setup 开关与阈值
                 "enable_h2_l2_ema": True,
                 "enable_h1_l1_tight": True,
                 "enable_first_ema_gap": True,
@@ -338,9 +378,34 @@ class StrategyProfileConfig(BaseModel):
                 "enable_wedge_reversal": True,
                 "enable_double_top_bottom": True,
                 "enable_mtr": True,
-                # L5: 交易者方程与目标规划
+                "enable_bo_follow_through": False,
+                "enable_tr_breakout": False,
+                "enable_compression_breakout": False,
+                "h2_near_ema_atr": "0.85",
+                "enable_h3_l3_flag": False,
+                "h1_max_bars_since_bo": 8,
+                "bo_pb_min_break_atr": "0.20",
+                "fbo_min_range_atr": "0.35",
+                "tr_discipline_mode": "strict",
+                "tr_bo_min_bars_in_range": 12,
+                "tr_bo_min_close_beyond_atr": "0.20",
+                "comp_lookback": 6,
+                "comp_max_height_atr": "2.40",
+                "comp_min_break_atr": "0.15",
+                "max_ema_dist_atr": "0",
+                # L5: 交易者方程、止损几何、对向封顶、入场/出场模式与先验胜率
+                "min_sl_atr": "0",
+                "max_sl_atr": "0",
+                "opposing_cap_mode": "nearest",
+                "opposing_min_touches": 1,
+                "use_measured_move_target": False,
+                "entry_order_mode": "stop",
+                "limit_entry_retrace": "0.38",
+                "swing_exit_mode": "partial_trail",
                 "scalp_target_r": "1.50",
                 "swing_target_r": "2.20",
+                "partial_r_min": "1.20",
+                "partial_r_frac": "0.65",
                 "min_ev_r": "0.02",
                 "wr_tight_trend": "0.58",
                 "wr_broad_pullback": "0.52",
@@ -348,10 +413,21 @@ class StrategyProfileConfig(BaseModel):
                 "wr_tr_fade": "0.56",
                 "wr_failed_bo": "0.58",
                 "wr_reversal_2nd": "0.42",
+                "wr_bo_follow": "0.50",
+                "wr_tr_breakout": "0.48",
+                "wr_comp_breakout": "0.52",
                 # L6: PA 驱动持仓顾问
+                "profit_lock_trigger_r": "0",
+                "profit_lock_sl_r": "0.40",
+                "trail_mode": "minor_swing",
                 "trail_buffer_atr": "0.15",
+                "trail_atr_mult": "2.50",
+                "time_stop_min_mfe_r": "0.5",
                 "enable_weak_ft_tighten": False,
                 "enable_strong_reversal_exit": True,
+                "enable_ai_flip_exit": True,
+                "reversal_exit_adverse_bars": 2,
+                "reversal_exit_max_bars_held": 8,
             },
             "pa_v2": {
                 "enable_h2_l2": True,
@@ -419,8 +495,10 @@ class StrategyProfileConfig(BaseModel):
     symbol_overrides: dict[str, SymbolOverride] = Field(default_factory=dict)
     strategy_exec_tfs: dict[str, Timeframe] = Field(
         default_factory=lambda: {
-            "pa_v2.1:BTCUSDT": Timeframe.H1,
-            "pa_v2.1:ETHUSDT": Timeframe.M30,
+            "pa_v2.1:BTCUSDT": Timeframe.H4,
+            "pa_v2.1:ETHUSDT": Timeframe.H4,
+            "pa_v2.1:XAUUSDT": Timeframe.H4,
+            "pa_v2.1:XAGUSDT": Timeframe.H4,
         }
     )
     strategy_profiles: dict[str, dict[str, dict[str, Any]]] = Field(
@@ -428,77 +506,81 @@ class StrategyProfileConfig(BaseModel):
     )
     active_snapshots: dict[str, dict[str, Any]] = Field(
         default_factory=lambda: {
-            "pa_v2.1:BTCUSDT": {
+            sym_key: {
                 "enable_h2_l2_ema": True,
-                "enable_h1_l1_tight": False,
-                "enable_first_ema_gap": True,
-                "enable_breakout_pullback": True,
-                "enable_failed_breakout": True,
-                "enable_tr_fade": True,
-                "enable_wedge_reversal": False,
-                "enable_double_top_bottom": True,
-                "enable_mtr": False,
-                "enable_bo_follow_through": False,
-                "enable_tr_breakout": True,
-                "entry_order_mode": "market_close",
-                "limit_entry_retrace": "0.30",
-                "entry_ttl_bars": 4,
-                "min_bars_between_signals": 0,
-                "ai_consec_trend_bars": 1,
-                "signal_bar_clv_min": "0.56",
-                "trend_bar_body_ratio": "0.58",
-                "min_bar_atr": "0.30",
-                "climax_bar_atr": "2.80",
-                "h2_near_ema_atr": "0.50",
-                "tr_discipline_mode": "relaxed",
-                "tr_bo_min_bars_in_range": 6,
-                "tr_bo_min_close_beyond_atr": "0.20",
-                "sl_buffer_atr": "0.20",
-                "min_sl_atr": "3.20",
-                "max_sl_atr": "0.00",
-                "opposing_cap_mode": "off",
-                "opposing_min_touches": 4,
-                "slow_ema_period": 0,
-                "slow_ema_filter_mode": "off",
-                "swing_exit_mode": "fixed_tp",
-                "scalp_target_r": "2.00",
-                "swing_target_r": "2.20",
-                "partial_close_pct": "0.50",
-                "min_ev_r": "0.00",
-                "be_trigger_r": "9.90",
-                "be_fee_buffer_r": "0.08",
-                "trail_mode": "minor_swing",
-                "trail_buffer_atr": "0.15",
-                "trail_atr_mult": "2.40",
-                "time_stop_bars": 72,
-                "time_stop_min_mfe_r": "0.50",
-                "enable_strong_reversal_exit": False,
-                "enable_ai_flip_exit": False,
-                "enable_weak_ft_tighten": False,
-            },
-            "pa_v2.1:ETHUSDT": {
-                "enable_h2_l2_ema": True,
+                "enable_h3_l3_flag": True,
                 "enable_h1_l1_tight": False,
                 "enable_first_ema_gap": False,
-                "enable_breakout_pullback": False,
-                "enable_failed_breakout": True,
+                "enable_breakout_pullback": True,
+                "enable_failed_breakout": False,
                 "enable_tr_fade": False,
-                "enable_wedge_reversal": True,
-                "enable_double_top_bottom": True,
-                "enable_mtr": True,
-                "signal_bar_clv_min": "0.55",
-                "sl_buffer_atr": "0.30",
-                "scalp_target_r": "1.20",
-                "swing_target_r": "2.60",
-                "partial_close_pct": "0.50",
-                "be_trigger_r": "1.80",
-                "trail_buffer_atr": "0.15",
-                "time_stop_bars": 20,
-                "enable_strong_reversal_exit": False,
+                "enable_wedge_reversal": False,
+                "enable_double_top_bottom": False,
+                "enable_mtr": False,
+                "enable_bo_follow_through": False,
+                "enable_tr_breakout": False,
+                "enable_compression_breakout": True,
+                "trend_bar_body_ratio": "0.50",
+                "trend_bar_clv_min": "0.62",
+                "signal_bar_clv_min": "0.58",
+                "climax_bar_atr": "2.80",
+                "min_bar_atr": "0.25",
+                "slow_ema_period": 0,
+                "slow_ema_filter_mode": "off",
+                "ai_consec_trend_bars": 2,
+                "single_bar_bo_atr": "1.00",
+                "preserve_ai_with_slow_ema": False,
+                "tr_discipline_mode": "relaxed",
+                "h2_near_ema_atr": "0.90",
+                "bo_pb_min_break_atr": "0.20",
+                "comp_lookback": 6,
+                "comp_max_height_atr": "2.40",
+                "comp_min_break_atr": "0.15",
+                "max_ema_dist_atr": "0.00",
+                "sl_buffer_atr": "0.22",
+                "min_sl_atr": "3.00",
+                "max_sl_atr": "0.00",
+                "opposing_cap_mode": "off",
+                "opposing_min_touches": 2,
+                "entry_order_mode": "stop",
+                "entry_ttl_bars": 3,
+                "min_bars_between_signals": 1,
+                "swing_exit_mode": "fixed_tp",
+                "scalp_target_r": "2.40",
+                "swing_target_r": "3.00",
+                "min_ev_r": "0.00",
+                "be_trigger_r": "9.90",
+                "profit_lock_trigger_r": "2.20",
+                "profit_lock_sl_r": "0.60",
+                "trail_mode": "atr",
+                "trail_buffer_atr": "0.18",
+                "trail_atr_mult": "2.60",
+                "time_stop_bars": 72,
+                "time_stop_min_mfe_r": "0.50",
                 "enable_weak_ft_tighten": False,
-            },
+                "enable_strong_reversal_exit": False,
+                "enable_ai_flip_exit": False,
+            }
+            for sym_key in (
+                "pa_v2.1:BTCUSDT",
+                "pa_v2.1:ETHUSDT",
+                "pa_v2.1:XAUUSDT",
+                "pa_v2.1:XAGUSDT",
+            )
         }
     )
+
+    # Multi-timeframe per-symbol execution map (e.g. "pa_v2.1:ETHUSDT" -> [H4, D1])
+    strategy_exec_tfs_multi: dict[str, list[Timeframe]] = Field(
+        default_factory=lambda: {
+            "pa_v2.1:BTCUSDT": [Timeframe.H4],
+            "pa_v2.1:ETHUSDT": [Timeframe.H4, Timeframe.D1],
+            "pa_v2.1:XAUUSDT": [Timeframe.H4, Timeframe.D1],
+            "pa_v2.1:XAGUSDT": [Timeframe.H4, Timeframe.D1],
+        }
+    )
+    # Optional per-timeframe parameter overrides (key: "<strategy_id>:<symbol>:<tf>")
+    active_tf_snapshots: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     # Unified strategy-centric configuration blocks (Risk : Strategy : Symbol = 1 : 1 : N)
     strategies: dict[str, StrategyEntryConfig] = Field(default_factory=dict)
@@ -506,6 +588,11 @@ class StrategyProfileConfig(BaseModel):
     @model_validator(mode="after")
     def _sync_from_strategies_blocks(self) -> "StrategyProfileConfig":
         """Project nested `strategies.<id>` blocks onto legacy flat maps for seamless compatibility."""
+        if (
+            "strategy_exec_tfs" in self.model_fields_set
+            and "strategy_exec_tfs_multi" not in self.model_fields_set
+        ):
+            self.strategy_exec_tfs_multi = {k: [v] for k, v in self.strategy_exec_tfs.items()}
         for sid, entry in self.strategies.items():
             if entry.params:
                 existing = self.global_defaults.get(sid, {})
@@ -517,10 +604,17 @@ class StrategyProfileConfig(BaseModel):
                 self.strategy_profiles[sid] = existing_profiles
             for sym, sym_cfg in entry.symbols.items():
                 scoped_key = f"{sid}:{sym}"
-                if sym_cfg.exec_tf is not None:
+                if sym_cfg.exec_tfs:
+                    self.strategy_exec_tfs_multi[scoped_key] = list(sym_cfg.exec_tfs)
+                    self.strategy_exec_tfs[scoped_key] = sym_cfg.exec_tfs[0]
+                elif sym_cfg.exec_tf is not None:
                     self.strategy_exec_tfs[scoped_key] = sym_cfg.exec_tf
+                    self.strategy_exec_tfs_multi[scoped_key] = [sym_cfg.exec_tf]
                 if sym_cfg.params:
                     self.active_snapshots[scoped_key] = dict(sym_cfg.params)
+                for tf_key, tf_override in sym_cfg.tf_params.items():
+                    if tf_override:
+                        self.active_tf_snapshots[f"{scoped_key}:{tf_key}"] = dict(tf_override)
         return self
 
     def resolve_risk_overrides(
@@ -545,16 +639,36 @@ class StrategyProfileConfig(BaseModel):
         symbol: str,
         explicit_tf: Timeframe | None = None,
     ) -> Timeframe:
-        """Resolve per-strategy/per-symbol execution timeframe without cross-strategy leakage."""
+        """Resolve primary per-strategy/per-symbol execution timeframe without cross-strategy leakage."""
         if explicit_tf is not None:
             return explicit_tf
         scoped_key = f"{strategy_id}:{symbol}"
+        if scoped_key in self.strategy_exec_tfs_multi and self.strategy_exec_tfs_multi[scoped_key]:
+            return self.strategy_exec_tfs_multi[scoped_key][0]
         if scoped_key in self.strategy_exec_tfs:
             return self.strategy_exec_tfs[scoped_key]
         sym_override = self.symbol_overrides.get(symbol)
         if sym_override is not None and sym_override.exec_tf is not None:
             return sym_override.exec_tf
         return self.exec_tf
+
+    def resolve_exec_tfs(
+        self,
+        strategy_id: str,
+        symbol: str,
+        explicit_tfs: list[Timeframe] | Timeframe | None = None,
+    ) -> list[Timeframe]:
+        """Resolve ordered list of execution timeframes for a (strategy, symbol) pair."""
+        if explicit_tfs is not None:
+            if isinstance(explicit_tfs, Timeframe):
+                return [explicit_tfs]
+            cleaned = list(dict.fromkeys(explicit_tfs))
+            if cleaned:
+                return cleaned
+        scoped_key = f"{strategy_id}:{symbol}"
+        if scoped_key in self.strategy_exec_tfs_multi and self.strategy_exec_tfs_multi[scoped_key]:
+            return list(self.strategy_exec_tfs_multi[scoped_key])
+        return [self.resolve_exec_tf(strategy_id, symbol)]
 
     def resolve_params(
         self,
@@ -563,8 +677,9 @@ class StrategyProfileConfig(BaseModel):
         asset_class: AssetClass = AssetClass.CRYPTO_PERP,
         active_snapshot: dict[str, Any] | None = None,
         strategy_level: str | None = None,
+        exec_tf: Timeframe | None = None,
     ) -> dict[str, Any]:
-        """Resolve effective parameters via Base(1xN) -> Global -> AssetClass -> Symbol -> Level/Snapshot merge."""
+        """Resolve effective parameters via Base(1xN) -> Global -> AssetClass -> Symbol -> Level/Snapshot -> TF override."""
         # Layer -1: Cross-strategy shared base_params (1 x N)
         resolved: dict[str, Any] = dict(self.base_params)
 
@@ -606,6 +721,10 @@ class StrategyProfileConfig(BaseModel):
             configured_snap = self.active_snapshots.get(snap_key) or self.active_snapshots.get(symbol)
             if configured_snap:
                 resolved = _deep_merge(resolved, configured_snap)
+            if exec_tf is not None:
+                tf_snap = self.active_tf_snapshots.get(f"{snap_key}:{exec_tf.value}")
+                if tf_snap:
+                    resolved = _deep_merge(resolved, tf_snap)
 
         if active_snapshot:
             resolved = _deep_merge(resolved, active_snapshot)
@@ -760,15 +879,35 @@ class AppConfig(BaseSettings):
                 symbol="BTCUSDT",
                 tick_size=Decimal("0.1"),
                 step_size=Decimal("0.001"),
-                min_notional=Decimal("5"),
+                min_notional=Decimal("100"),
                 correlation_group="CRYPTO_MAJOR",
+                asset_class=AssetClass.CRYPTO_PERP,
             ),
             SymbolConfig(
                 symbol="ETHUSDT",
                 tick_size=Decimal("0.01"),
                 step_size=Decimal("0.001"),
-                min_notional=Decimal("5"),
+                min_notional=Decimal("100"),
                 correlation_group="CRYPTO_MAJOR",
+                asset_class=AssetClass.CRYPTO_PERP,
+            ),
+            SymbolConfig(
+                symbol="XAUUSDT",
+                tick_size=Decimal("0.01"),
+                step_size=Decimal("0.001"),
+                min_notional=Decimal("5"),
+                correlation_group="PRECIOUS_METAL",
+                asset_class=AssetClass.PRECIOUS_METAL,
+                session_calendar=SessionCalendar.CRYPTO_24X7,
+            ),
+            SymbolConfig(
+                symbol="XAGUSDT",
+                tick_size=Decimal("0.01"),
+                step_size=Decimal("0.001"),
+                min_notional=Decimal("5"),
+                correlation_group="PRECIOUS_METAL",
+                asset_class=AssetClass.PRECIOUS_METAL,
+                session_calendar=SessionCalendar.CRYPTO_24X7,
             ),
         ]
     )

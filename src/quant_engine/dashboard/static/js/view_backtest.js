@@ -14,7 +14,7 @@ const state = {
   mode: "single",
   strategy: "pa_v2.1",
   compareStrategies: ["pa_v2", "pa_v2.1"],
-  symbols: ["BTCUSDT", "ETHUSDT"],
+  symbols: ["BTCUSDT", "ETHUSDT", "XAUUSDT", "XAGUSDT"],
   exec_tf: "",
   ctx_tf: "1h",
   risk_level: "",
@@ -160,8 +160,8 @@ function renderReportCard(label, rep, symbol) {
           <div class="metric-box"><div class="k">期末权益</div><div class="v">${rep.ending_equity.toFixed(2)} U</div></div>
           <div class="metric-box"><div class="k">收益率</div><div class="v ${retCls}">${rep.return_pct >= 0 ? "+" : ""}${rep.return_pct.toFixed(2)}%</div></div>
           <div class="metric-box"><div class="k">闭环交易 / 胜率</div><div class="v">${rep.total_trades} 笔 · ${rep.win_rate.toFixed(1)}%</div></div>
-          <div class="metric-box"><div class="k">期望收益 Exp(R)</div><div class="v ${expCls}">${rep.expectancy_r >= 0 ? "+" : ""}${rep.expectancy_r.toFixed(3)}R</div></div>
-          <div class="metric-box"><div class="k">最大回撤 MaxDD</div><div class="v neg">${rep.max_drawdown_r.toFixed(2)}R</div></div>
+          <div class="metric-box"><div class="k">期望收益 / 盈亏比</div><div class="v ${expCls}">${rep.expectancy_r >= 0 ? "+" : ""}${rep.expectancy_r.toFixed(3)}R · ${rep.payoff_ratio !== undefined ? rep.payoff_ratio.toFixed(2) : "-"}</div></div>
+          <div class="metric-box"><div class="k">利润因子 PF / 回撤</div><div class="v">${rep.profit_factor !== undefined ? rep.profit_factor.toFixed(2) : "-"} · <span class="neg">${rep.max_drawdown_r.toFixed(2)}R</span></div></div>
           <div class="metric-box"><div class="k">MFE 捕获率</div><div class="v">${rep.mfe_capture_ratio.toFixed(1)}%</div></div>
         </div>
         ${rejBar}
@@ -390,8 +390,8 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
             <span class="form-label" id="bt-tf-label">周期对配置 (exec_tf × ctx_tf)</span>
             <div class="form-row-2" id="bt-tf-row">
               <select id="bt-exec-tf">
-                <option value="" ${state.exec_tf === "" ? "selected" : ""}>执行: 配置默认 (按币种)</option>
-                ${["5m", "15m", "30m", "1h"].map((t) => `<option value="${t}" ${t === state.exec_tf ? "selected" : ""}>执行: ${t}</option>`).join("")}
+                <option value="" ${state.exec_tf === "" ? "selected" : ""}>执行: 配置默认 (按币种多周期)</option>
+                ${["5m", "15m", "30m", "1h", "4h", "1d"].map((t) => `<option value="${t}" ${t === state.exec_tf ? "selected" : ""}>执行: ${t}</option>`).join("")}
               </select>
               <select id="bt-ctx-tf">
                 ${["1h", "4h", "1d"].map((t) => `<option value="${t}" ${t === state.ctx_tf ? "selected" : ""}>背景: ${t}</option>`).join("")}
@@ -510,15 +510,21 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     }
     if (hintEl) {
       if (!showCtx) {
+        const multiMap = appMeta?.strategy_exec_tfs_multi || {};
         const tfMap = appMeta?.strategy_exec_tfs || {};
         const pairs = state.symbols
           .map((sym) => {
-            const mapped = tfMap[`${state.strategy}:${sym}`];
+            const key = `${state.strategy}:${sym}`;
+            const multi = multiMap[key];
+            if (Array.isArray(multi) && multi.length > 0) {
+              return `${sym}:[${multi.join(",")}]`;
+            }
+            const mapped = tfMap[key];
             return mapped ? `${sym}:${mapped}` : null;
           })
           .filter(Boolean);
         hintEl.textContent = pairs.length
-          ? `已消除大周期依赖 · 配置默认周期: ${pairs.join(" / ")}`
+          ? `纯单周期多轨并行 · 配置默认周期: ${pairs.join(" / ")}`
           : "已消除大周期依赖 · 仅使用单一执行周期 K 线";
         hintEl.style.display = "block";
       } else {
@@ -534,11 +540,12 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
         `;
       } else {
         presetRow.innerHTML = `
-          <button class="btn btn-sm bt-tf-preset" data-exec="" data-ctx="">配置默认</button>
+          <button class="btn btn-sm bt-tf-preset" data-exec="" data-ctx="">配置默认(多周期)</button>
           <button class="btn btn-sm bt-tf-preset" data-exec="5m" data-ctx="">5m</button>
           <button class="btn btn-sm bt-tf-preset" data-exec="15m" data-ctx="">15m</button>
           <button class="btn btn-sm bt-tf-preset" data-exec="30m" data-ctx="">30m</button>
           <button class="btn btn-sm bt-tf-preset" data-exec="1h" data-ctx="">1h</button>
+          <button class="btn btn-sm bt-tf-preset" data-exec="4h" data-ctx="">4h</button>
         `;
       }
       presetRow.querySelectorAll(".bt-tf-preset").forEach((btn) => {

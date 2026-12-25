@@ -24,7 +24,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="Listen to mainnet WS without placing exchange orders")
     parser.add_argument("--warmup-bars", type=int, default=300, help="Number of cached 5m bars for indicator warmup")
     parser.add_argument("--strategy", default=None, help="Strategy ID (pa_v1_mvp | pa_v2 | pa_v2.1; omit to use YAML default_strategy_id)")
-    parser.add_argument("--exec-tf", default=None, help="Execution timeframe (5m, 15m, 30m, 1h; omit to use per-symbol YAML champion timeframe)")
+    parser.add_argument(
+        "--exec-tf",
+        default=None,
+        help="Execution timeframe(s), e.g. 15m or 15m,1h (omit to use per-symbol YAML exec_tfs)",
+    )
     parser.add_argument("--ctx-tf", default=None, help="Context timeframe (1h, 4h, 1d; optional for single-TF strategies)")
     parser.add_argument(
         "--risk-level",
@@ -45,6 +49,13 @@ def parse_args() -> argparse.Namespace:
         help="Skip startup network & market-data connectivity preflight check",
     )
     return parser.parse_args()
+
+
+def _parse_exec_tfs_arg(raw: str | None) -> list[Timeframe] | None:
+    if not raw or not raw.strip():
+        return None
+    items = [Timeframe(tok.strip()) for tok in raw.split(",") if tok.strip()]
+    return list(dict.fromkeys(items)) if items else None
 
 
 async def _run() -> None:
@@ -85,14 +96,15 @@ async def _run() -> None:
     store = SQLiteStore(cfg.storage.db_path_for(env_mode))
     notifier = build_notifier(cfg.notifier, cfg.proxy)
     executor = BinanceDemoExecutor(cfg.binance, cfg.proxy)
-    exec_tf = Timeframe(args.exec_tf) if args.exec_tf else None
+    exec_tfs = _parse_exec_tfs_arg(args.exec_tf)
+    exec_tf = exec_tfs[0] if exec_tfs else None
     ctx_tf = None if strategy_id == "pa_v2.1" else (Timeframe(args.ctx_tf) if args.ctx_tf else Timeframe.H1)
     effective_risk = cfg.resolve_risk_config(args.risk_level, strategy_id=strategy_id)
     strat_level = args.strategy_level if strategy_id == "pa_v2.1" else None
     print(
         f"Strategy: {strategy_id} | ExecTF: {args.exec_tf or 'per-symbol-yaml'} | "
         f"Risk Profile: {args.risk_level or 'yaml-champion'} "
-        f"(risk={effective_risk.risk_per_trade_pct}, lev={effective_risk.max_leverage}x, "
+        f"(mode={effective_risk.sizing_mode}, risk={effective_risk.risk_per_trade_pct}, lev={effective_risk.max_leverage}x, "
         f"daily_limit={effective_risk.daily_loss_limit_pct}) | "
         f"Strategy Profile: {strat_level or 'active_snapshots'}",
         flush=True,
@@ -111,6 +123,7 @@ async def _run() -> None:
         dry_run=args.dry_run,
         strategy_id=strategy_id,
         exec_tf=exec_tf,
+        exec_tfs=exec_tfs,
         ctx_tf=ctx_tf,
         risk_level=args.risk_level,
         strategy_level=strat_level,

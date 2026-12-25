@@ -55,22 +55,25 @@
 #### 按策略常用命令
 
 ```powershell
-# 1. PA_V2.1（主力纯单周期，省略 --exec-tf 自动按币种加载固化最优周期与冠军快照：BTC 1h / ETH 30m）
+# 1. PA_V2.1（主力纯单周期/单品种多周期并行，省略 --exec-tf 自动按币种加载固化最优周期列表与冠军快照）
 .\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2.1
 
-# 2. PA_V2.1 指定风控档位与底层参数档位对比
+# 2. PA_V2.1 显式指定多周期逗号分隔覆盖（如 BTC/ETH/XAU/XAG 跑 1h,4h）
+.\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2.1 --symbols BTCUSDT ETHUSDT XAUUSDT XAGUSDT --exec-tf 1h,4h
+
+# 3. PA_V2.1 指定风控档位与底层参数档位对比
 .\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2.1 --risk-level moderate --strategy-level moderate
 
-# 3. PA_V2（多周期结构化策略，推荐 15m+1h）
+# 4. PA_V2（多周期结构化策略，推荐 15m+1h）
 .\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2 --exec-tf 15m --ctx-tf 1h
 
-# 4. PA_V1_MVP（MVP 基准策略，推荐 5m+1h）
+# 5. PA_V1_MVP（MVP 基准策略，推荐 5m+1h）
 .\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v1_mvp --exec-tf 5m --ctx-tf 1h
 
-# 5. 多策略同场 A/B 对比（支持混合单周期与周期对）
+# 6. 多策略同场 A/B 对比（支持混合单周期与周期对）
 .\.venv\Scripts\python.exe scripts/run_backtest.py --compare pa_v2 pa_v2.1 --ctx-tf 1h
 
-# 6. 增量补齐最新 5m K 线后回测 / 全量重拉最近 90 天
+# 7. 增量补齐最新 5m K 线后回测 / 全量重拉最近 90 天
 .\.venv\Scripts\python.exe scripts/run_backtest.py --update
 .\.venv\Scripts\python.exe scripts/run_backtest.py --refresh --days 90
 ```
@@ -79,16 +82,16 @@
 
 | 参数 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `--symbols` | `str[]` | `BTCUSDT ETHUSDT` | 要回测的交易对列表，空格分隔 |
+| `--symbols` | `str[]` | YAML 中注册的全部永续标的（`BTCUSDT ETHUSDT XAUUSDT XAGUSDT`） | 要回测的交易对列表，空格分隔 |
 | `--strategy` | `str` | `pa_v1_mvp` | 策略 ID（`pa_v1_mvp` / `pa_v2` / `pa_v2.1`） |
 | `--compare` | `str[]` | 空 | 同场 A/B 对比多个策略（如 `--compare pa_v2 pa_v2.1`） |
-| `--exec-tf` | `str` | 空（`pa_v2.1` 按币种读 `strategy_exec_tfs`，旧策略默认 `5m`/`15m`） | 执行周期（`5m` / `15m` / `30m` / `1h`） |
+| `--exec-tf` | `str` | 空（`pa_v2.1` 按币种读 `exec_tfs` 多周期配置，旧策略默认 `5m`/`15m`） | 执行周期（支持单周期如 `1h`/`4h`，或逗号分隔多周期如 `1h,4h` / `30m,1h,4h`） |
 | `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；纯单周期 `pa_v2.1` 无需传参） |
 | `--days` | `int` | 空（缓存默认全量；冷启动/`--refresh` 默认 `90`） | 截取最近 N 天数据，或冷启动/`--refresh` 时向前回溯天数 |
 | `--update` | `flag` | `false` | 增量拉取自本地缓存最后一根 5m K 线之后的新数据 |
 | `--refresh` | `flag` | `false` | 强制重新拉取全量 `--days` 天 5m 数据并覆盖本地缓存 |
-| `--risk-level` | `str` | 空（使用 YAML 策略级风控） | 账户风控预设档位（`conservative` / `moderate` / `aggressive`） |
-| `--strategy-level` | `str` | 空（使用分币种冠军快照） | `pa_v2.1` 底层参数预设档位（`conservative` / `moderate` / `aggressive`） |
+| `--risk-level` | `str` | 空（使用 YAML 策略级与分品种风控，含凯利仓位与回撤降仓） | 账户风控预设档位（`conservative` / `moderate` / `aggressive`） |
+| `--strategy-level` | `str` | 空（使用分币种与分周期冠军快照） | `pa_v2.1` 底层参数预设档位（`conservative` / `moderate` / `aggressive`） |
 | `--no-save-db` | `flag` | `false` | 不写入 `data/backtest.db`（默认以独立 `run_id` 落盘供复盘） |
 | `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 
@@ -101,8 +104,8 @@
 执行 Stage 1（周期/模块消融）→ Stage 2（Optuna TPE Rolling WFO）→ 4 道防过拟合晋升闸门，并将 Top-K 候选落盘至 `backtest.db`：
 
 ```powershell
-# PA_V2.1 纯单周期演进（使用 5m/15m/30m/1h 单周期池）
-.\.venv\Scripts\python.exe scripts/run_evolution.py --strategy pa_v2.1 --symbols BTCUSDT --tf-pairs 5m 15m 30m 1h --n-trials 20 --workers 4
+# PA_V2.1 纯单周期演进（使用 5m/15m/30m/1h/4h 单周期池）
+.\.venv\Scripts\python.exe scripts/run_evolution.py --strategy pa_v2.1 --symbols BTCUSDT --tf-pairs 15m 30m 1h 4h --n-trials 20 --workers 4
 
 # PA_V2 多周期演进（跨行情均衡切片）
 .\.venv\Scripts\python.exe scripts/run_evolution.py --strategy pa_v2 --symbols BTCUSDT ETHUSDT --slice-mode REGIME_BALANCED --days 90
@@ -128,7 +131,7 @@
 - **信号漏斗与错失行情离线诊断**（`scripts/diagnose_pa_v2_1.py`）：
 
 ```powershell
-.\.venv\Scripts\python.exe scripts/diagnose_pa_v2_1.py --symbol BTCUSDT --exec-tf 15m 30m 1h --slice dev --output data/compare/diag/baseline_dev_diag.json
+.\.venv\Scripts\python.exe scripts/diagnose_pa_v2_1.py --symbol BTCUSDT --exec-tf 15m 30m 1h 4h --slice dev --output data/compare/diag/baseline_dev_diag.json
 ```
 
 | 参数 | 类型 | 默认值 | 说明 |
@@ -172,7 +175,7 @@
 #### 2.3.2 模拟盘 / 实盘实时闭环（`scripts/run_live_demo.py`）
 
 ```powershell
-# 1. 默认加载 YAML 主力策略（pa_v2.1）与分币种最优周期及冠军快照（Dry-Run 仅监听行情不发单）
+# 1. 默认加载 YAML 主力策略（pa_v2.1）与全部 4 品种（BTC/ETH/XAU/XAG）多周期冠军快照（Dry-Run 仅监听行情不发单）
 .\.venv\Scripts\python.exe scripts/run_live_demo.py --dry-run
 
 # 2. PA_V2.1 连接币安模拟盘下单 + 自动对账 + SQLite 连续实录 + logs/perpetual/ 轮转日志
@@ -186,12 +189,12 @@
 | :--- | :--- | :--- | :--- |
 | `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 | `--dry-run` | `flag` | `false` | 仅监听行情并输出信号/风控日志，不向交易所下单或撤单 |
-| `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数 |
+| `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数（若含 `4h` 周期建议 ≥ `2400`） |
 | `--strategy` | `str` | 空（默认读取 YAML `default_strategy_id`，即 `pa_v2.1`） | 实时引擎策略 ID（`pa_v2.1` / `pa_v2` / `pa_v1_mvp`） |
-| `--exec-tf` | `str` | 空（按币种读取 YAML 固化最优周期，如 BTC `1h` / ETH `30m`） | 执行周期（`5m` / `15m` / `30m` / `1h`） |
+| `--exec-tf` | `str` | 空（按币种读取 YAML `exec_tfs` 多周期列表） | 执行周期（支持单周期如 `1h`/`4h`，或逗号分隔多周期如 `1h,4h`） |
 | `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；`pa_v2.1` 无需传参） |
-| `--risk-level` | `str` | 空（使用 YAML 策略级冠军风控） | 账户风控档位（`conservative` / `moderate` / `aggressive`） |
-| `--strategy-level` | `str` | 空（使用分币种固化冠军快照） | `pa_v2.1` 底层参数档位（`conservative` / `moderate` / `aggressive`） |
+| `--risk-level` | `str` | 空（使用 YAML 策略级与分品种凯利风控） | 账户风控档位（`conservative` / `moderate` / `aggressive`） |
+| `--strategy-level` | `str` | 空（使用分币种与分周期固化冠军快照） | `pa_v2.1` 底层参数档位（`conservative` / `moderate` / `aggressive`） |
 | `--skip-preflight` | `flag` | `false` | 跳过启动前网络与行情连通性体检（默认强制预检，失败自动阻止启动） |
 
 ---

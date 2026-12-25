@@ -84,6 +84,20 @@ class MarketCycleEngine:
             and ctx.major_highs[-1].price < ctx.major_highs[-2].price
             and feat.bar.close <= ctx.major_highs[-1].price
         )
+        # Optional slow-EMA macro trend flag protection: avoid falsely wiping Always-In during a shallow pullback flag
+        if self._cfg.preserve_ai_with_slow_ema and ctx.slow_ema_value is not None and ctx.ema_value is not None:
+            if (
+                self.always_in is AlwaysInDirection.AIL
+                and ctx.ema_value > ctx.slow_ema_value
+                and feat.bar.close > ctx.slow_ema_value
+            ):
+                bull_hl_intact = True
+            elif (
+                self.always_in is AlwaysInDirection.AIS
+                and ctx.ema_value < ctx.slow_ema_value
+                and feat.bar.close < ctx.slow_ema_value
+            ):
+                bear_lh_intact = True
 
         if is_bull_bo:
             self.always_in = AlwaysInDirection.AIL
@@ -165,7 +179,15 @@ class MarketCycleEngine:
         )
 
     def _is_bull_breakout(self, feat: BarFeatures, ctx: ChartContext) -> bool:
-        if self._consec_bull_trend < self._cfg.ai_consec_trend_bars:
+        single_bar_ok = (
+            self._cfg.single_bar_bo_atr > ZERO
+            and feat.is_bull_trend_bar
+            and not feat.is_climax
+            and ctx.atr_value is not None
+            and ctx.atr_value > ZERO
+            and feat.body_val >= (ctx.atr_value * self._cfg.single_bar_bo_atr)
+        )
+        if self._consec_bull_trend < self._cfg.ai_consec_trend_bars and not single_bar_ok:
             return False
         ref_high: Decimal | None = None
         if ctx.minor_highs:
@@ -175,7 +197,15 @@ class MarketCycleEngine:
         return ref_high is not None and feat.bar.close > ref_high
 
     def _is_bear_breakout(self, feat: BarFeatures, ctx: ChartContext) -> bool:
-        if self._consec_bear_trend < self._cfg.ai_consec_trend_bars:
+        single_bar_ok = (
+            self._cfg.single_bar_bo_atr > ZERO
+            and feat.is_bear_trend_bar
+            and not feat.is_climax
+            and ctx.atr_value is not None
+            and ctx.atr_value > ZERO
+            and feat.body_val >= (ctx.atr_value * self._cfg.single_bar_bo_atr)
+        )
+        if self._consec_bear_trend < self._cfg.ai_consec_trend_bars and not single_bar_ok:
             return False
         ref_low: Decimal | None = None
         if ctx.minor_lows:

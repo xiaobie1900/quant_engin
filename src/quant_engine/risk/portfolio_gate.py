@@ -27,6 +27,75 @@ class PortfolioRiskGate:
         self._instruments = instruments
         self._seen_signals: set[str] = set()
 
+    def _compute_effective_risk_pct(
+        self,
+        plan: TradePlan,
+        account: AccountState,
+        fee_to_risk_ratio: Decimal,
+    ) -> tuple[Decimal, Decimal, Decimal]:
+        """Compute effective per-trade risk fraction using Fixed, Fractional Kelly, or Adaptive Kelly.
+
+        Uses calibrated strategy/symbol prior (kelly_default_win_rate, kelly_default_payoff_r) blended
+        causally via Empirical-Bayes shrinkage with rolling realized R history, bounded by
+        [kelly_min_risk_pct, kelly_max_risk_pct] and smooth drawdown-adaptive throttling.
+        Returns (effective_risk_pct, raw_kelly_pct, dd_scale). Strictly causal & pure Decimal.
+        """
+        mode = (self._cfg.sizing_mode or "fixed").strip().lower()
+        base_risk = self._cfg.risk_per_trade_pct
+        raw_kelly = ZERO
+
+        if mode in ("fractional_kelly", "adaptive_kelly"):
+            # Anchor on calibrated symbol/strategy prior (avoids over-betting from raw static setup priors)
+            p0 = self._cfg.kelly_default_win_rate
+            b0 = min(self._cfg.kelly_default_payoff_r, self._cfg.kelly_max_payoff_r)
+            avg_loss_r = Decimal("1") + max(ZERO, fee_to_risk_ratio)
+            eff_win_r = max(Decimal("0.20"), b0 - max(ZERO, fee_to_risk_ratio))
+
+            p_est = p0
+            w_est = eff_win_r
+            l_est = avg_loss_r
+
+            if mode == "adaptive_kelly" and account.recent_r_history:
+                # Empirical-Bayes shrinkage blending causal rolling realized trades with calibrated prior
+                n0 = Decimal(max(1, self._cfg.kelly_prior_weight))
+                hist = account.recent_r_history[-max(1, self._cfg.kelly_lookback_trades) :]
+                n_obs = Decimal(len(hist))
+                wins_list = [r for r in hist if r > ZERO]
+                losses_list = [-r for r in hist if r < ZERO]
+
+                p_est = (n0 * p0 + Decimal(len(wins_list))) / (n0 + n_obs)
+                if wins_list:
+                    sum_w = sum(wins_list, ZERO)
+                    w_est = (n0 * eff_win_r + sum_w) / (n0 + Decimal(len(wins_list)))
+                    w_est = min(max(w_est, Decimal("0.30")), self._cfg.kelly_max_payoff_r)
+                if losses_list:
+                    sum_l = sum(losses_list, ZERO)
+                    l_est = (n0 * avg_loss_r + sum_l) / (n0 + Decimal(len(losses_list)))
+                    l_est = max(l_est, Decimal("0.50"))
+
+            # Generalized Kelly fraction for asymmetric payoff W and loss magnitude L:
+            # f* = (p * W - (1 - p) * L) / (W * L) = p / L - (1 - p) / W
+            raw_kelly = (p_est / l_est) - ((Decimal("1") - p_est) / w_est)
+            if raw_kelly > ZERO:
+                scaled = raw_kelly * self._cfg.kelly_fraction
+                base_risk = max(self._cfg.kelly_min_risk_pct, min(scaled, self._cfg.kelly_max_risk_pct))
+            else:
+                # Non-positive edge estimate falls back to minimum defensive risk floor
+                base_risk = self._cfg.kelly_min_risk_pct
+
+        # Smooth drawdown-adaptive throttling (protects equity curve without starving normal recoveries)
+        dd_scale = Decimal("1")
+        dd_thresh = self._cfg.drawdown_reduce_threshold_pct
+        if dd_thresh > ZERO and mode != "fixed":
+            dd = account.current_drawdown_pct
+            if dd >= dd_thresh * Decimal("2"):
+                dd_scale = Decimal("0.40")
+            elif dd >= dd_thresh:
+                dd_scale = Decimal("0.65")
+
+        eff_risk = base_risk * dd_scale
+        return eff_risk, raw_kelly, dd_scale
+
     def evaluate(
         self,
         plan: TradePlan,
@@ -138,8 +207,13 @@ class PortfolioRiskGate:
                         estimated_rr=estimated_rr,
                     )
 
-        # 5. Risk-based position sizing + leverage/minNotional caps
-        risk_amount = account.equity * self._cfg.risk_per_trade_pct
+        # 5. Risk-based position sizing (Fixed / Fractional Kelly / Adaptive Kelly) + leverage/minNotional caps
+        eff_risk_pct, raw_kelly_pct, dd_scale = self._compute_effective_risk_pct(
+            plan=plan,
+            account=account,
+            fee_to_risk_ratio=fee_to_risk_ratio,
+        )
+        risk_amount = account.equity * eff_risk_pct
         raw_qty = risk_amount / stop_dist
         max_notional_qty = (account.equity * self._cfg.max_leverage) / entry_price
         qty = round_to_step(min(raw_qty, max_notional_qty), instrument.step_size)
@@ -161,6 +235,11 @@ class PortfolioRiskGate:
         ]
         if len(symbol_positions) >= self._cfg.max_positions_per_symbol:
             return RiskEvaluation(RiskDecision.REJECTED, reject_reason="MAX_POSITIONS_PER_SYMBOL")
+        # Multi-TF per-symbol isolation: enforce at most max_positions_per_tf per (symbol, timeframe_pair)
+        if self._cfg.max_positions_per_tf > 0:
+            tf_positions = [p for p in symbol_positions if p.plan.timeframe_pair == plan.timeframe_pair]
+            if len(tf_positions) >= self._cfg.max_positions_per_tf:
+                return RiskEvaluation(RiskDecision.REJECTED, reject_reason="MAX_POSITIONS_PER_TF")
         if not self._cfg.allow_hedge and any(p.plan.side is not plan.side for p in symbol_positions):
             return RiskEvaluation(RiskDecision.REJECTED, reject_reason="HEDGE_NOT_ALLOWED")
 
@@ -201,5 +280,8 @@ class PortfolioRiskGate:
                 "fee_to_risk_ratio": f"{fee_to_risk_ratio:.4f}",
                 "estimated_rr": f"{estimated_rr:.2f}",
                 "risk_pct": f"{actual_risk_pct:.4f}",
+                "sizing_mode": self._cfg.sizing_mode,
+                "raw_kelly_pct": f"{raw_kelly_pct:.4f}",
+                "dd_scale": f"{dd_scale:.2f}",
             },
         )

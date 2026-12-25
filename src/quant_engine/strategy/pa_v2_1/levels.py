@@ -55,15 +55,16 @@ class SingleTfOpposingLevelProvider:
                     OpposingLevel(low=self._ctx.tr.low - pad, high=self._ctx.tr.low + pad, source="TR_LOW")
                 )
 
-        # 2. Execution-TF Major Swing levels (only levels strictly ahead of entry_price)
-        for lvl in self._ctx.key_levels:
-            # In skip_with_trend mode, treat single/weak prior swings as trend magnets rather than walls
-            if skip_weak_swings and lvl.touch_count < min_touches:
-                continue
-            if side is Side.LONG and lvl.is_resistance and lvl.low > entry_price:
-                candidates.append(OpposingLevel(low=lvl.low, high=lvl.high, source=lvl.level_id))
-            elif side is Side.SHORT and not lvl.is_resistance and lvl.high < entry_price:
-                candidates.append(OpposingLevel(low=lvl.low, high=lvl.high, source=lvl.level_id))
+        # 2. Execution-TF Major Swing levels (only levels strictly ahead of entry_price; skipped in tr_only mode)
+        if mode != "tr_only":
+            for lvl in self._ctx.key_levels:
+                # In skip_with_trend mode, treat single/weak prior swings as trend magnets rather than walls
+                if skip_weak_swings and lvl.touch_count < min_touches:
+                    continue
+                if side is Side.LONG and lvl.is_resistance and lvl.low > entry_price:
+                    candidates.append(OpposingLevel(low=lvl.low, high=lvl.high, source=lvl.level_id))
+                elif side is Side.SHORT and not lvl.is_resistance and lvl.high < entry_price:
+                    candidates.append(OpposingLevel(low=lvl.low, high=lvl.high, source=lvl.level_id))
 
         if not candidates:
             return None

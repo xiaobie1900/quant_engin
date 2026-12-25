@@ -47,22 +47,22 @@ description: Quant Engine 全部已实现策略引擎（pa_v1_mvp / pa_v2 / pa_v
 
 ---
 
-## 三、`pa_v2.1`（v2.1 · 纯单周期 Al Brooks 价格行为引擎 · 当前主力策略）
+## 三、`pa_v2.1`（v2.1 · 纯单周期 Al Brooks 价格行为引擎 · 支持分品种多周期并行 · 当前主力策略）
 
-- **核心设计理念**：严格遵循 Al Brooks 原典，**强制纯单周期锁定**（`ctx_tf=None`，零 HTF K 线与零 HTF 阻力磁铁，避免跨周期噪音与过拟合）。同一根 K 线经由 **L0 → L6 七层流水线** 幂等分析：
+- **核心设计理念**：严格遵循 Al Brooks 原典，每条执行轨道**强制纯单周期锁定**（`ctx_tf=None`，零 HTF K 线与零 HTF 阻力磁铁，避免跨周期噪音与过拟合）；同时支持按品种通过 `exec_tfs` 配置 1 至多个独立单周期轨道并行运行（如 `BTCUSDT: ["4h"]`、`ETHUSDT/XAUUSDT/XAGUSDT: ["4h", "1d"]`），各轨道通过 OMS `timeframe_filter` 与 `MAX_POSITIONS_PER_TF` 严格隔离。同一根 K 线经由 **L0 → L6 七层流水线** 幂等分析：
   - **L0 `BarAnatomy`**（`anatomy.py`）：单次遍历提取不可变 `BarFeatures`（CLV、实体/影线比、ATR 比、前 K 重叠度、趋势 K / 十字星 / 内包 `ii` / `ioi` / 高潮 K / EMA 缺口 K）。
-  - **L1 `ChartContext`**（`context.py` + `levels.py`）：维护单周期 EMA20（含斜率与连续缺口计数）、可选同周期慢均线（`slow_ema_period`）、ATR14、无前视 Minor（lr=2）/ Major（lr=5）摆动点、交易区间 `TradingRangeState`（及防前视前一根快照 `prev_tr`）、趋势线破坏与通道线过冲状态；`SingleTfOpposingLevelProvider` 为风控提供纯单周期对向摆动/区间边界，并支持 `opposing_cap_mode`（`nearest` / `skip_with_trend` / `off`）。
-  - **L2 `MarketCycleEngine`**（`cycle.py`）：维护 `AlwaysInDirection`（`AIL` / `AIS` / `NEUTRAL`）与 **5 态 `BrooksCycle`**（`BREAKOUT` / `TIGHT_CHANNEL` / `BROAD_CHANNEL` / `TRADING_RANGE` / `BARBWIRE`），其中 `BARBWIRE` 为硬禁交易状态，且对 TR 误清 Always-In 做结构保护。
+  - **L1 `ChartContext`**（`context.py` + `levels.py`）：维护单周期 EMA20（含斜率与连续缺口计数）、可选同周期慢均线（`slow_ema_period`）、ATR14、无前视 Minor（lr=2）/ Major（lr=5）摆动点、交易区间 `TradingRangeState`（及防前视前一根快照 `prev_tr`）、趋势线破坏与通道线过冲状态；`SingleTfOpposingLevelProvider` 为风控提供纯单周期对向摆动/区间边界，支持 `opposing_cap_mode`（`nearest` / `skip_with_trend` / `tr_only` / `off`）。
+  - **L2 `MarketCycleEngine`**（`cycle.py`）：维护 `AlwaysInDirection`（`AIL` / `AIS` / `NEUTRAL`）与 **5 态 `BrooksCycle`**（`BREAKOUT` / `TIGHT_CHANNEL` / `BROAD_CHANNEL` / `TRADING_RANGE` / `BARBWIRE`），其中 `BARBWIRE` 为硬禁交易状态；支持单根爆发翻转（`single_bar_bo_atr`）与慢均线浅旗形护旗（`preserve_ai_with_slow_ema`），解决趋势启动滞后与旗形误清 Always-In 问题。
   - **L3 `BarCounter`**（`bar_count.py`）：严格追踪 H1/H2/H3 与 L1/L2/L3 回调计数（含 `h2_setup_armed` / `l2_setup_armed` 预挂单状态）及三推楔形计数（`bull_push_count` / `bear_push_count`）。
-  - **L4 11 个可插拔 Brooks Setup 检测器**（`setups/`）：按优先级竞争选优，统一受 `passes_brooks_discipline()` 约束（支持 `tr_discipline_mode` 与可选同周期慢 EMA 过滤）。
-  - **L5 `TradersEquationPlanner`**（`traders_equation.py`）：按 `(Setup × Cycle)` 匹配先验胜率 $P$，支持止损 ATR 下/上限（`min_sl_atr` / `max_sl_atr`）、入场方式（`entry_order_mode`: `stop` / `market_close` / `limit_pullback`）、对向封顶策略（`opposing_cap_mode`）与波段出场模式（`swing_exit_mode`: `partial_trail` / `fixed_tp`），扣除双边手续费与滑点后校验净交易者方程 $P \cdot \text{Reward}_{\text{net}} - (1-P) \cdot \text{Risk}_{\text{net}} \ge \text{min\_ev\_r}$ 并构建 `TradePlan` 与中文 `PlanRationale`。
-  - **L6 `PaV21PositionAdvisor`**（`advisor.py`）：实现 `PositionAdvisor` 端口，每根执行 K 线收盘向 OMS 提供主动管理建议——独立可配的 Always-In 翻转离场（`enable_ai_flip_exit`）与连续强反向 K 离场（`reversal_exit_adverse_bars` / `reversal_exit_max_bars_held`）、可配 MFE 门槛的时间止损（`time_stop_bars` / `time_stop_min_mfe_r`）、可选弱延续收紧止损，以及支持 `minor_swing` / `atr`（吊灯）/ `ema` 三种追踪止损模式。
+  - **L4 12 个可插拔 Brooks Setup 检测器**（`setups/`）：按优先级竞争选优，统一受 `passes_brooks_discipline()` 与过热追高过滤 `is_overextended_from_ema()`（`max_ema_dist_atr`）约束。
+  - **L5 `TradersEquationPlanner`**（`traders_equation.py`）：按 `(Setup × Cycle)` 匹配先验胜率 $P$，支持止损 ATR 下/上限（`min_sl_atr` / `max_sl_atr`）、入场方式（`entry_order_mode`: `stop` / `market_close` / `limit_pullback`）、对向封顶策略（`opposing_cap_mode`）与波段出场模式（`swing_exit_mode`: `partial_trail` / `fixed_tp`），扣除双边手续费与滑点后校验净交易者方程 $P \cdot \text{Reward}_{\text{net}} - (1-P) \cdot \text{Risk}_{\text{net}} \ge \text{min\_ev\_r}$ 并构建 `TradePlan`（`signal_id` 包含周期标签防多周期去重冲突）与中文 `PlanRationale`。
+  - **L6 `PaV21PositionAdvisor`**（`advisor.py`）：实现 `PositionAdvisor` 端口，每根执行 K 线收盘向 OMS 提供主动管理建议——独立可配的 Always-In 翻转离场（`enable_ai_flip_exit`）与连续强反向 K 离场（`reversal_exit_adverse_bars` / `reversal_exit_max_bars_held`）、可配 MFE 门槛的时间止损（`time_stop_bars` / `time_stop_min_mfe_r`）、**利润棘轮锁定（`profit_lock_trigger_r` -> `profit_lock_sl_r`，事件码 `ADVISOR_PROFIT_LOCK`）**、可选弱延续收紧止损，以及支持 `minor_swing` / `atr`（吊灯）/ `ema` 三种追踪止损模式。
 
-- **已实现 11 个 Brooks Setup 详细说明（`src/quant_engine/strategy/pa_v2_1/setups/`）**：
+- **已实现 12 个 Brooks Setup 详细说明（`src/quant_engine/strategy/pa_v2_1/setups/`）**：
 
 | # | Setup 枚举 (`BrooksSetupType`) | 文件与配置开关 | 适用周期 (`BrooksCycle`) | 风格 & 入场方式 | 核心触发逻辑 |
 |---|---|---|---|---|---|
-| 1 | `H2_L2_EMA` | `h2_l2_ema.py` (`enable_h2_l2_ema`, 默认开) | `BROAD_CHANNEL`, `TIGHT_CHANNEL` | `SWING` · `STOP_MARKET` | 顺 Always-In 方向，回踩 EMA20 附近（`h2_near_ema_atr` 内）形成 H2/L2 二次入场（支持信号 K 预挂单 `armed` 或突破确认）。 |
+| 1 | `H2_L2_EMA` | `h2_l2_ema.py` (`enable_h2_l2_ema`, 默认开) | `BROAD_CHANNEL`, `TIGHT_CHANNEL` | `SWING` · `STOP_MARKET` | 顺 Always-In 方向，回踩 EMA20 附近（`h2_near_ema_atr` 内）形成 H2/L2 二次入场（开启 `enable_h3_l3_flag` 后亦支持三推旗形 H3/L3）。 |
 | 2 | `H1_L1_TIGHT` | `h1_l1_tight.py` (`enable_h1_l1_tight`, 默认开) | `TIGHT_CHANNEL`, `BREAKOUT` | `SCALP` · `STOP_MARKET` | 突破后早期（`<= h1_max_bars_since_bo` 根 K 线）强窄通道内，不碰 EMA20 且连续缺口 K `>= 2` 时的首次浅回调 H1/L1 买/卖点，防止末期追高。 |
 | 3 | `FIRST_EMA_GAP` | `first_ema_gap.py` (`enable_first_ema_gap`, 默认开) | 顺势缺口后回踩 | `SWING` · `STOP_MARKET` | Brooks 经典“20 缺口 K 线规则”：连续 `>= 20` 根 K 线完全位于 EMA20 一侧后，3 根内首次回踩触及 EMA20 并收盘企稳于顺势侧。 |
 | 4 | `BREAKOUT_PULLBACK` | `breakout_pullback.py` (`enable_breakout_pullback`, 默认开) | `BREAKOUT`, `TIGHT_CHANNEL`, `BROAD_CHANNEL` | `SWING` · `STOP_MARKET` | 强趋势 K 线实体突破 Major Swing（超 `>= bo_pb_min_break_atr`）后的**首次**回踩企稳（按摆动点去重，每个摆动仅触发一次，要求强收盘 CLV）。 |
@@ -73,10 +73,16 @@ description: Quant Engine 全部已实现策略引擎（pa_v1_mvp / pa_v2 / pa_v
 | 9 | `MTR` | `mtr.py` (`enable_mtr`, 默认开) | 非 `BARBWIRE` | `SWING` · `STOP_MARKET` | 主要趋势反转：必须先有趋势线破坏（`trendline_broken`），回测 Major High/Low 失败（容差 `<= 0.20 ATR`）且**仅允许二次入场**（H2/L2 确认）。 |
 | 10 | `BO_FOLLOW_THROUGH` | `bo_follow_through.py` (`enable_bo_follow_through`, **默认关**) | `BREAKOUT` | `SWING` · `STOP_MARKET` | 突破启动期（`bars_since_breakout <= 1`）强同向趋势 K（非高潮）收破确认小波段极值，顺势捕捉趋势启动段（可选测量目标）。 |
 | 11 | `TR_BREAKOUT` | `tr_breakout.py` (`enable_tr_breakout`, **默认关**) | 非 `BARBWIRE` | `SWING` · `STOP_MARKET` | 严格读取上一根 K 线快照 `prev_tr`（零前视）：成熟震荡区间（`>= tr_bo_min_bars_in_range` 根）被强趋势 K 收破边界 `>= tr_bo_min_close_beyond_atr×ATR` 时顺势突破入场。 |
+| 12 | `COMPRESSION_BREAKOUT` | `compression_breakout.py` (`enable_compression_breakout`, **默认关**) | 非 `BARBWIRE` | `SWING` · `STOP_MARKET` | 严格基于前 `comp_lookback` 根已收盘 K 线统计窄幅蓄势箱体（零前视，含 `ii`/`ioi` 缩量盘整），在强趋势 K（非高潮、未过热偏离均线）收破边界 `>= comp_min_break_atr×ATR` 时顺势突破入场。 |
 
-> **当前已落地的实盘/回测激活快照**（见 `config/settings.example.yaml` 与 `src/quant_engine/config.py`）：
-> - `pa_v2.1:BTCUSDT`：执行周期 `1h`，开启 `H2_L2_EMA`、`FIRST_EMA_GAP`、`BREAKOUT_PULLBACK`、`FAILED_BREAKOUT`、`TR_FADE`、`DOUBLE_TOP_BOTTOM`、`TR_BREAKOUT` 7 个 Setup；采用 `entry_order_mode=market_close`、`min_sl_atr=3.20`、`opposing_cap_mode=off`、`swing_exit_mode=fixed_tp`（2.2R/2.0R 固定 Maker 止盈，禁用过早保本与强反转离场）与保守 1.0% 单笔风控。
-> - `pa_v2.1:ETHUSDT`：执行周期 `30m`，开启 `H2_L2_EMA`、`FAILED_BREAKOUT`、`WEDGE_REVERSAL`、`DOUBLE_TOP_BOTTOM`、`MTR` 5 个 Setup。
+> **当前已落地的跨品种通用多周期冠军快照（2026-12-25，见 `config/settings.example.yaml` 与 `src/quant_engine/config.py`）**：
+> - **核心防过拟合设计**：四标的（`BTCUSDT`、`ETHUSDT`、`XAUUSDT`、`XAGUSDT`，涵盖 `CRYPTO_MAJOR` 与 `PRECIOUS_METAL` 两大低相关资产类）**共享同一套通用 PA_V2.1 参数**（零单品种过拟合），精选三大高盈亏比核心 Setup：`H2_L2_EMA`（含 `enable_h3_l3_flag=true`）、`BREAKOUT_PULLBACK`、`COMPRESSION_BREAKOUT`；启用单根爆发翻转（`single_bar_bo_atr=1.00`）、放宽趋势对向封顶（`opposing_cap_mode=off`）、合理宽止损保护（`min_sl_atr=3.00`）、固定 Maker 止盈（`swing_target_r=3.00`）与利润棘轮（`profit_lock_trigger_r=2.20` 锁 `+0.60R`）。
+> - **分品种弹性多周期配置**：`BTCUSDT: ["4h"]`；`ETHUSDT / XAUUSDT / XAGUSDT: ["4h", "1d"]`（支持在 YAML 中自由为任意标的增删 `5m/15m/30m/1h/4h/1d` 并配置 `tf_params` 周期级参数微调）。
+> - **风控与凯利仓位**：`sizing_mode=fractional_kelly`（`kelly_fraction=0.10`、夹紧 `[0.8%, 2.2%]`、回撤 `≥15%` 自动阶梯降仓）、`max_positions_per_tf=1`、`allow_hedge=true`（多周期轨道独立）。
+> - **严格 75/25 开发集与封存盲测实绩**（统一账户 4 标的组合，含完整 Taker+滑点与资金费率）：
+>   - **开发集（前 75%）**：`120` 笔、`WR 37.5%`、盈亏比 `2.24`、PF `1.31`、`+27.5R`、`MaxDD 13.9%`、净收益 `+48.2%`（4/4 标的盈利）。
+>   - **封存盲测集（最后 25%）**：`44` 笔、`WR 47.7%`、盈亏比 `2.14`、**PF `1.86`**、**`+23.2R`**、**`MaxDD 8.2%`**、**净收益 `+42.1%`**（**4/4 标的 100% 盈利**：`BTC +11.3% / PF 2.59`、`ETH +7.7% / PF 1.48`、`XAU +7.6% / PF 2.05`、`XAG +7.8% / PF 1.75`）。
+>   - **全历史周期（100%）**：`155` 笔、`WR 40.6%`、盈亏比 `2.18`、**PF `1.50`**、**`+48.9R`**、**`MaxDD 13.9%`**、**净收益 `+105.3%`**。
 
 ---
 

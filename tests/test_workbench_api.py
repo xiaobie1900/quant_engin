@@ -442,8 +442,11 @@ def test_pa_v2_1_single_tf_backtest_and_evolution_normalization(tmp_path: Path) 
         meta = client.get("/api/workbench/meta").json()
         assert meta["default_strategy"] == cfg.strategy.default_strategy_id
         assert "pa_v2.1" in meta["single_tf_strategies"]
-        assert meta["strategy_exec_tfs"]["pa_v2.1:BTCUSDT"] == "1h"
-        assert meta["strategy_exec_tfs"]["pa_v2.1:ETHUSDT"] == "30m"
+        assert meta["strategy_exec_tfs"]["pa_v2.1:BTCUSDT"] == "4h"
+        assert meta["strategy_exec_tfs"]["pa_v2.1:ETHUSDT"] == "4h"
+        assert meta["strategy_exec_tfs_multi"]["pa_v2.1:ETHUSDT"] == ["4h", "1d"]
+        assert meta["strategy_exec_tfs_multi"]["pa_v2.1:XAUUSDT"] == ["4h", "1d"]
+        assert meta["strategy_exec_tfs_multi"]["pa_v2.1:XAGUSDT"] == ["4h", "1d"]
 
         resp = client.post(
             "/api/jobs/backtest",
@@ -467,7 +470,7 @@ def test_pa_v2_1_single_tf_backtest_and_evolution_normalization(tmp_path: Path) 
             item["symbol"]: item["strategies"][0]["timeframe_pair"]
             for item in done["result"]["symbols"]
         }
-        assert tf_by_sym == {"BTCUSDT": "1h", "ETHUSDT": "30m"}
+        assert tf_by_sym == {"BTCUSDT": "4h", "ETHUSDT": "4h,1d"}
 
 
 def test_backtest_local_cache_recent_days_slicing(tmp_path: Path) -> None:

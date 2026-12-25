@@ -116,7 +116,26 @@ class PaV21PositionAdvisor:
                         evidence={"bars_held": str(ctx.bars_held), "tight_sl": f"{tight_px:.2f}"},
                     )
 
-        # 4. Breakeven move when MFE reaches be_trigger_r with favorable bar
+        # 4a. Profit-Lock Ratchet: once MFE reaches profit_lock_trigger_r, lock SL at +profit_lock_sl_r*R and enable trailing
+        if self._cfg.profit_lock_trigger_r > ZERO and ctx.mfe_r >= self._cfg.profit_lock_trigger_r:
+            lock_dist = risk_per_unit * self._cfg.profit_lock_sl_r
+            lock_px = (
+                ctx.avg_entry_price + lock_dist if side is Side.LONG else ctx.avg_entry_price - lock_dist
+            )
+            if (side is Side.LONG and lock_px > ctx.current_stop_loss and lock_px < bar.close) or (
+                side is Side.SHORT and lock_px < ctx.current_stop_loss and lock_px > bar.close
+            ):
+                return PositionAdvice(
+                    action=AdvisorActionKind.TRAIL_TO,
+                    target_price=lock_px,
+                    reason_code="ADVISOR_PROFIT_LOCK",
+                    reason_detail=(
+                        f"浮盈达{ctx.mfe_r:.2f}R(≥{self._cfg.profit_lock_trigger_r}R)，锁定+{self._cfg.profit_lock_sl_r}R利润({lock_px:.2f})并启动追踪"
+                    ),
+                    evidence={"mfe_r": f"{ctx.mfe_r:.2f}", "lock_sl": f"{lock_px:.2f}"},
+                )
+
+        # 4b. Breakeven move when MFE reaches be_trigger_r with favorable bar
         if not ctx.breakeven_moved and ctx.mfe_r >= self._cfg.be_trigger_r:
             favorable = (side is Side.LONG and feat.is_bull) or (side is Side.SHORT and feat.is_bear)
             if favorable:
