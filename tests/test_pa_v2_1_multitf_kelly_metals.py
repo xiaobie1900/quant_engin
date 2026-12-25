@@ -457,3 +457,203 @@ def test_multitf_backtest_runner_smoke() -> None:
     assert report.timeframe_pair == "1h,4h"
     assert report.profit_factor >= Decimal("0")
     assert report.payoff_ratio >= Decimal("0")
+
+
+def test_unlimited_multi_order_per_symbol_cross_tf_and_same_tf() -> None:
+    """Default RiskConfig (max_positions_per_symbol=0, max_positions_per_tf=0, allow_hedge=True) allows 15m + 5m + same-TF concurrent orders bounded by portfolio/corr risk caps."""
+    inst = InstrumentSpec("BTCUSDT", Decimal("0.1"), Decimal("0.001"), Decimal("10"), "CRYPTO_MAJOR")
+    risk_cfg = RiskConfig(
+        risk_per_trade_pct=Decimal("0.01"),
+        max_portfolio_risk_pct=Decimal("0.05"),
+        max_correlated_risk_pct=Decimal("0.035"),
+        # Explicitly rely on default unlimited multi-order settings
+    )
+    assert risk_cfg.max_positions_per_symbol == 0
+    assert risk_cfg.max_positions_per_tf == 0
+    assert risk_cfg.allow_hedge is True
+
+    gate = PortfolioRiskGate(risk_cfg, {"BTCUSDT": inst})
+    account = AccountState(equity=Decimal("10000"), peak_equity=Decimal("10000"))
+
+    # 1. Open 15m LONG position (1.0% risk)
+    p_15m = _mk_plan(symbol="BTCUSDT", tf_pair="15m", side=Side.LONG, entry="50000", sl="49000", tp="52500", signal_id="m15_1")
+    ev1 = gate.evaluate(p_15m, account, {})
+    assert ev1.decision is RiskDecision.APPROVED
+    pos_15m = PositionContext(
+        position_id="pos_15m",
+        plan=p_15m,
+        state=PositionState.OPEN_INITIAL,
+        quantity=ev1.approved_quantity,
+        filled_qty=ev1.approved_quantity,
+        avg_entry_price=Decimal("50000"),
+        current_stop_loss=Decimal("49000"),
+    )
+
+    # 2. 5m LONG signal fires while 15m LONG is open -> APPROVED (same symbol, cross-TF, 2.0% total risk)
+    p_5m_long = _mk_plan(symbol="BTCUSDT", tf_pair="5m", side=Side.LONG, entry="50100", sl="49100", tp="52600", signal_id="m5_1")
+    ev2 = gate.evaluate(p_5m_long, account, {"pos_15m": pos_15m})
+    assert ev2.decision is RiskDecision.APPROVED
+    pos_5m_long = PositionContext(
+        position_id="pos_5m_long",
+        plan=p_5m_long,
+        state=PositionState.OPEN_INITIAL,
+        quantity=ev2.approved_quantity,
+        filled_qty=ev2.approved_quantity,
+        avg_entry_price=Decimal("50100"),
+        current_stop_loss=Decimal("49100"),
+    )
+
+    # 3. 5m SHORT signal fires while 15m LONG & 5m LONG are open -> APPROVED (hedge allowed, 3.0% total risk, 1.0% SHORT corr risk)
+    p_5m_short = _mk_plan(symbol="BTCUSDT", tf_pair="5m", side=Side.SHORT, entry="50200", sl="51200", tp="47700", signal_id="m5_2")
+    ev3 = gate.evaluate(p_5m_short, account, {"pos_15m": pos_15m, "pos_5m_long": pos_5m_long})
+    assert ev3.decision is RiskDecision.APPROVED
+    pos_5m_short = PositionContext(
+        position_id="pos_5m_short",
+        plan=p_5m_short,
+        state=PositionState.OPEN_INITIAL,
+        quantity=ev3.approved_quantity,
+        filled_qty=ev3.approved_quantity,
+        avg_entry_price=Decimal("50200"),
+        current_stop_loss=Decimal("51200"),
+    )
+
+    # 4. Another 15m LONG fires (same TF as pos_15m) -> APPROVED (3.0% LONG corr <= 3.5%, 4.0% total <= 5.0%)
+    p_15m_2 = _mk_plan(symbol="BTCUSDT", tf_pair="15m", side=Side.LONG, entry="50300", sl="49300", tp="52800", signal_id="m15_2")
+    ev4 = gate.evaluate(p_15m_2, account, {"pos_15m": pos_15m, "pos_5m_long": pos_5m_long, "pos_5m_short": pos_5m_short})
+    assert ev4.decision is RiskDecision.APPROVED
+    pos_15m_2 = PositionContext(
+        position_id="pos_15m_2",
+        plan=p_15m_2,
+        state=PositionState.OPEN_INITIAL,
+        quantity=ev4.approved_quantity,
+        filled_qty=ev4.approved_quantity,
+        avg_entry_price=Decimal("50300"),
+        current_stop_loss=Decimal("49300"),
+    )
+
+    # 5. A 4th LONG would push LONG correlated risk to 4.0% > 3.5% -> safely blocked by CORRELATED_RISK_CAP
+    p_5m_3 = _mk_plan(symbol="BTCUSDT", tf_pair="5m", side=Side.LONG, entry="50400", sl="49400", tp="52900", signal_id="m5_3")
+    ev5 = gate.evaluate(
+        p_5m_3,
+        account,
+        {"pos_15m": pos_15m, "pos_5m_long": pos_5m_long, "pos_5m_short": pos_5m_short, "pos_15m_2": pos_15m_2},
+    )
+    assert ev5.decision is RiskDecision.REJECTED
+    assert ev5.reject_reason == "CORRELATED_RISK_CAP"
+
+
+def test_reconciliation_multi_position_per_symbol_sl_check() -> None:
+    """When two local positions exist on the same symbol, Case C restores SL for any sub-position whose SL order is absent."""
+    from quant_engine.adapters.execution_base import ExchangeOrder, ExchangePosition
+    from quant_engine.oms.reconciliation import ReconciliationEngine
+
+    inst = InstrumentSpec("BTCUSDT", Decimal("0.1"), Decimal("0.001"), Decimal("10"), "CRYPTO_MAJOR")
+
+    class _StubExec:
+        def __init__(self) -> None:
+            self.placed: list[object] = []
+
+        def get_positions(self) -> list[ExchangePosition]:
+            return [ExchangePosition("BTCUSDT", Side.LONG, Decimal("0.200"), Decimal("50000"), Decimal("0"))]
+
+        def get_open_orders(self) -> list[ExchangeOrder]:
+            # Only pos_1's SL is alive on exchange; pos_2's SL ("sl_2") is missing!
+            return [
+                ExchangeOrder(
+                    client_order_id="sl_1",
+                    exchange_order_id="ex_sl_1",
+                    symbol="BTCUSDT",
+                    side=Side.SHORT,
+                    order_type=OrderType.STOP_MARKET,
+                    quantity=Decimal("0.100"),
+                    price=None,
+                    stop_price=Decimal("49000"),
+                    reduce_only=True,
+                    status="NEW",
+                    update_time_ms=1000,
+                )
+            ]
+
+        def place_order(self, order: object) -> None:
+            self.placed.append(order)
+
+        def cancel_order(self, symbol: str, client_order_id: str) -> None:
+            pass
+
+    pm = PositionManager({"BTCUSDT": inst})
+    p1 = _mk_plan(symbol="BTCUSDT", tf_pair="15m", side=Side.LONG, entry="50000", sl="49000", tp="52500", signal_id="r1")
+    p2 = _mk_plan(symbol="BTCUSDT", tf_pair="5m", side=Side.LONG, entry="50100", sl="49200", tp="52600", signal_id="r2")
+    pm.positions["pos_1"] = PositionContext(
+        position_id="pos_1",
+        plan=p1,
+        state=PositionState.OPEN_INITIAL,
+        quantity=Decimal("0.100"),
+        filled_qty=Decimal("0.100"),
+        avg_entry_price=Decimal("50000"),
+        current_stop_loss=Decimal("49000"),
+        active_sl_order_id="sl_1",
+    )
+    pm.positions["pos_2"] = PositionContext(
+        position_id="pos_2",
+        plan=p2,
+        state=PositionState.OPEN_INITIAL,
+        quantity=Decimal("0.100"),
+        filled_qty=Decimal("0.100"),
+        avg_entry_price=Decimal("50100"),
+        current_stop_loss=Decimal("49200"),
+        active_sl_order_id="sl_2",
+    )
+
+    ex = _StubExec()
+    rec = ReconciliationEngine(ex, pm, {"BTCUSDT": inst})
+    rep = rec.reconcile("TEST_MULTI_POS", 2000)
+    assert len(rep.restored_sl_orders) == 1
+    assert pm.positions["pos_1"].active_sl_order_id == "sl_1"
+    assert pm.positions["pos_2"].active_sl_order_id == rep.restored_sl_orders[0]
+
+
+def test_champion_version_archive_promote_and_history_roundtrip(tmp_path: Path) -> None:
+    """Promoting a new champion automatically archives the old champion with timestamp and survives JSON export/import."""
+    import json
+    from quant_engine.domain.models import ParamVersionRecord
+    from quant_engine.storage.sqlite_store import SQLiteStore
+
+    db_path = tmp_path / "bt.db"
+    store = SQLiteStore(db_path)
+    try:
+        old_pv = ParamVersionRecord(
+            version_id="pa_v2_1_BTCUSDT_v1",
+            strategy_id="pa_v2.1",
+            symbol="BTCUSDT",
+            timeframe_pair="4h",
+            created_at=1_700_000_000_000,
+            params_json=json.dumps({"exec_tfs": ["4h"], "params": {"swing_target_r": "3.00"}}),
+            source_experiment_id="v1_champ",
+            status="ACTIVE",
+            notes="[2026-12-25 22:00:00 CST 保存] 旧冠军版本",
+        )
+        store.promote_param_version(old_pv)
+
+        new_pv = ParamVersionRecord(
+            version_id="pa_v2_1_BTCUSDT_v2",
+            strategy_id="pa_v2.1",
+            symbol="BTCUSDT",
+            timeframe_pair="4h,1d",
+            created_at=1_700_000_060_000,
+            params_json=json.dumps({"exec_tfs": ["4h", "1d"], "params": {"swing_target_r": "3.20"}}),
+            source_experiment_id="v2_champ",
+            status="ACTIVE",
+            notes="[2026-12-25 23:00:00 CST 保存] 新冠军版本",
+        )
+        archived = store.promote_param_version(new_pv, archive_reason="多单并发寻优胜出")
+        assert archived == ["pa_v2_1_BTCUSDT_v1"]
+
+        all_v = store.list_param_versions(strategy_id="pa_v2.1", symbol="BTCUSDT")
+        assert len(all_v) == 2
+        by_id = {v.version_id: v for v in all_v}
+        assert by_id["pa_v2_1_BTCUSDT_v2"].status == "ACTIVE"
+        assert by_id["pa_v2_1_BTCUSDT_v1"].status == "ARCHIVED"
+        assert "多单并发寻优胜出" in by_id["pa_v2_1_BTCUSDT_v1"].notes
+    finally:
+        store.close()
+

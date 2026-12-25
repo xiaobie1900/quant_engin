@@ -75,14 +75,15 @@ description: Quant Engine 全部已实现策略引擎（pa_v1_mvp / pa_v2 / pa_v
 | 11 | `TR_BREAKOUT` | `tr_breakout.py` (`enable_tr_breakout`, **默认关**) | 非 `BARBWIRE` | `SWING` · `STOP_MARKET` | 严格读取上一根 K 线快照 `prev_tr`（零前视）：成熟震荡区间（`>= tr_bo_min_bars_in_range` 根）被强趋势 K 收破边界 `>= tr_bo_min_close_beyond_atr×ATR` 时顺势突破入场。 |
 | 12 | `COMPRESSION_BREAKOUT` | `compression_breakout.py` (`enable_compression_breakout`, **默认关**) | 非 `BARBWIRE` | `SWING` · `STOP_MARKET` | 严格基于前 `comp_lookback` 根已收盘 K 线统计窄幅蓄势箱体（零前视，含 `ii`/`ioi` 缩量盘整），在强趋势 K（非高潮、未过热偏离均线）收破边界 `>= comp_min_break_atr×ATR` 时顺势突破入场。 |
 
-> **当前已落地的跨品种通用多周期冠军快照（2026-12-25，见 `config/settings.example.yaml` 与 `src/quant_engine/config.py`）**：
-> - **核心防过拟合设计**：四标的（`BTCUSDT`、`ETHUSDT`、`XAUUSDT`、`XAGUSDT`，涵盖 `CRYPTO_MAJOR` 与 `PRECIOUS_METAL` 两大低相关资产类）**共享同一套通用 PA_V2.1 参数**（零单品种过拟合），精选三大高盈亏比核心 Setup：`H2_L2_EMA`（含 `enable_h3_l3_flag=true`）、`BREAKOUT_PULLBACK`、`COMPRESSION_BREAKOUT`；启用单根爆发翻转（`single_bar_bo_atr=1.00`）、放宽趋势对向封顶（`opposing_cap_mode=off`）、合理宽止损保护（`min_sl_atr=3.00`）、固定 Maker 止盈（`swing_target_r=3.00`）与利润棘轮（`profit_lock_trigger_r=2.20` 锁 `+0.60R`）。
-> - **分品种弹性多周期配置**：`BTCUSDT: ["4h"]`；`ETHUSDT / XAUUSDT / XAGUSDT: ["4h", "1d"]`（支持在 YAML 中自由为任意标的增删 `5m/15m/30m/1h/4h/1d` 并配置 `tf_params` 周期级参数微调）。
-> - **风控与凯利仓位**：`sizing_mode=fractional_kelly`（`kelly_fraction=0.10`、夹紧 `[0.8%, 2.2%]`、回撤 `≥15%` 自动阶梯降仓）、`max_positions_per_tf=1`、`allow_hedge=true`（多周期轨道独立）。
-> - **严格 75/25 开发集与封存盲测实绩**（统一账户 4 标的组合，含完整 Taker+滑点与资金费率）：
->   - **开发集（前 75%）**：`120` 笔、`WR 37.5%`、盈亏比 `2.24`、PF `1.31`、`+27.5R`、`MaxDD 13.9%`、净收益 `+48.2%`（4/4 标的盈利）。
->   - **封存盲测集（最后 25%）**：`44` 笔、`WR 47.7%`、盈亏比 `2.14`、**PF `1.86`**、**`+23.2R`**、**`MaxDD 8.2%`**、**净收益 `+42.1%`**（**4/4 标的 100% 盈利**：`BTC +11.3% / PF 2.59`、`ETH +7.7% / PF 1.48`、`XAU +7.6% / PF 2.05`、`XAG +7.8% / PF 1.75`）。
->   - **全历史周期（100%）**：`155` 笔、`WR 40.6%`、盈亏比 `2.18`、**PF `1.50`**、**`+48.9R`**、**`MaxDD 13.9%`**、**净收益 `+105.3%`**。
+> **当前已落地的 V2 无限多单并发通用冠军快照（2026-12-25，见 `config/settings.example.yaml`、`src/quant_engine/config.py` 与 `config/champion_history.json`）**：
+> - **彻底取消单品种/单周期单仓限制**：默认 `max_positions_per_symbol=0`、`max_positions_per_tf=0`、`allow_hedge=true`（同一标的跨周期如 `5m+15m`、`4h+1d` 及同周期均支持多单并发），统一由 **Fractional Kelly**（`kelly_fraction=0.12`、夹紧 `[0.8%, 1.8%]`、`12%` 回撤阶梯降仓）与组合总风险 `6.0%` / 同相关性组同向风险 `4.5%` 兜底。
+> - **核心防过拟合参数（四标的共享零过拟合参数）**：保留三大高盈亏比核心 Setup `H2_L2_EMA`（含 `H3/L3`）、`BREAKOUT_PULLBACK`、`COMPRESSION_BREAKOUT`；针对无限多单并发优化升级为 **`entry_order_mode=limit_pullback`（回撤 `0.35` Maker 限价入场、TTL 4 根）** + **`slow_ema_period=100`（`trend_only` 顺大势过滤防震荡叠仓）** + **`min_bars_between_signals=3`** + **`swing_target_r=3.80`** + **早期利润棘轮（`profit_lock_trigger_r=1.60` 锁 `+0.80R`）** + `single_bar_bo_atr=1.40` / `min_sl_atr=2.80` / `comp_max_height_atr=2.00`。
+> - **分品种弹性多周期配置**：`BTCUSDT: ["4h"]`；`ETHUSDT / XAUUSDT / XAGUSDT: ["4h", "1d"]`（支持在 YAML 中自由为任意标的增删 `5m/15m/30m/1h/4h/1d` 并配置 `tf_params`）。
+> - **严格 75/25 开发集与封存盲测实绩**（统一账户 4 标的组合，含完整费率/滑点与资金费率）：
+>   - **开发集（前 75%）**：`325` 笔、`WR 40.9%`、盈亏比 `1.96`、**PF `1.36`**、**`+70.6R`**、`MaxDD 19.3%`、**净收益 `+109.8%`**（`Ret/DD 5.69x`，4/4 标的盈利）。
+>   - **封存盲测集（最后 25%）**：`90` 笔、**`WR 48.9%`**、盈亏比 `1.92`、**PF `1.83`**、**`+38.8R`**、**`MaxDD 10.4%`**、**净收益 `+60.3%`**（**`Ret/DD 5.78x`，4/4 标的 100% 盈利**：`BTC +2.9% / PF 1.11`、`ETH +27.6% / PF 2.26`、`XAU +4.1% / PF 2.15`、`XAG +13.7% / PF 2.93`）。
+>   - **全历史周期（100%）**：`422` 笔、**`WR 42.7%`**、盈亏比 `1.89`、**PF `1.42`**、**`+99.6R`**、`MaxDD 19.3%`、**净收益 `+179.3%`**（**`Ret/DD 9.29x`**，较 V1 归档冠军 `+105.3% / 7.58x` 全面跃升）。
+> - **旧冠军归档**：初代 V1 冠军（`stop` 入场 / `max_positions_per_tf=1`，封存盲测 `+42.1% / PF 1.86`，全历史 `+105.3% / DD 13.9%`）已完整保留为 `ARCHIVED` 状态写入 `data/backtest.db` (`param_versions`) 与 `config/champion_history.json`（含精确 CST 保存/归档时间与简介）。
 
 ---
 

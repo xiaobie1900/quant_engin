@@ -386,11 +386,14 @@
 
 ### 5.1 冠军参数版本归档与查询（`scripts/manage_champion_versions.py`）
 
-将当前 YAML 冠军参数按策略绑定并附带精确保存时间写入各自独立数据库（永续写 `data/backtest.db`，事件写 `data/event_backtest.db`）；晋升新冠军时自动把同策略旧冠军归档为 `ARCHIVED`（绝不删除）：
+将当前 YAML 冠军参数（含多周期 `exec_tfs`/`tf_params`、风控参数与策略参数）按策略绑定并附带精确保存时间（CST）写入各自独立数据库（永续写 `data/backtest.db`，事件写 `data/event_backtest.db`）；晋升新冠军时自动把同策略旧冠军归档为 `ARCHIVED`（保留原保存时间、归档时间与归档原因，绝不删除），同时支持导出/导入 Git 跟踪镜像 `config/champion_history.json`：
 
 ```powershell
-# 同步当前 YAML 冠军参数并列出两个独立库中的全部策略历史版本
-.\.venv\Scripts\python.exe scripts/manage_champion_versions.py --sync-current --list
+# 同步当前 YAML 冠军参数、导出历史镜像并列出全部 ACTIVE / ARCHIVED 版本
+.\.venv\Scripts\python.exe scripts/manage_champion_versions.py --sync-current --export-history --list --note "版本简介" --archive-reason "晋升原因"
+
+# 在新环境中从 config/champion_history.json 一键恢复全部历史冠军版本到 data/backtest.db
+.\.venv\Scripts\python.exe scripts/manage_champion_versions.py --import-history --list
 ```
 
 ### 5.2 运行单元测试

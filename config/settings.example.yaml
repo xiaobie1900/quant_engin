@@ -68,8 +68,9 @@ risk_presets:
     risk_per_trade_pct: "0.005"       # 0.5% 单笔风险（低回撤优先）
     max_portfolio_risk_pct: "0.012"   # 1.2% 组合总风险
     max_correlated_risk_pct: "0.008"  # 0.8% 同向相关性上限（禁 BTC+ETH 同向双开）
-    max_positions_per_symbol: 1
-    allow_hedge: false
+    max_positions_per_symbol: 0       # 0 = 不限制单品种并发单数，由组合/相关性总风险上限统一约束
+    max_positions_per_tf: 0           # 0 = 不限制同周期并发单数
+    allow_hedge: true
     min_stop_loss_pct: "0.0035"       # 0.35% 最小止损距离
     min_rr_ratio: "1.5"
     daily_loss_limit_pct: "0.015"     # -1.5% 日内熔断
@@ -81,8 +82,9 @@ risk_presets:
     risk_per_trade_pct: "0.01"        # 1.0% 单笔风险（收益/回撤最均衡）
     max_portfolio_risk_pct: "0.025"   # 2.5% 组合总风险
     max_correlated_risk_pct: "0.018"  # 1.8% 同向相关性上限
-    max_positions_per_symbol: 1
-    allow_hedge: false
+    max_positions_per_symbol: 0       # 0 = 不限制单品种并发单数（支持跨周期及同周期多单并发）
+    max_positions_per_tf: 0           # 0 = 不限制单周期并发单数
+    allow_hedge: true
     min_stop_loss_pct: "0.0025"       # 0.25% 最小止损距离
     min_rr_ratio: "1.5"
     daily_loss_limit_pct: "0.03"      # -3.0% 日内熔断
@@ -94,8 +96,9 @@ risk_presets:
     risk_per_trade_pct: "0.02"        # 2.0% 单笔风险（高增长弹性）
     max_portfolio_risk_pct: "0.060"   # 6.0% 组合总风险
     max_correlated_risk_pct: "0.040"  # 4.0% 同向相关性上限（允许 BTC+ETH 同向并发）
-    max_positions_per_symbol: 1
-    allow_hedge: false
+    max_positions_per_symbol: 0       # 0 = 不限制单品种并发单数
+    max_positions_per_tf: 0           # 0 = 不限制单周期并发单数
+    allow_hedge: true
     min_stop_loss_pct: "0.0025"
     min_rr_ratio: "1.5"
     daily_loss_limit_pct: "0.04"      # -4.0% 日内熔断（两笔满损封顶）
@@ -130,23 +133,23 @@ strategy:
     # 策略一：pa_v2.1（纯单周期 Al Brooks 价格行为引擎 · 当前主力）
     # ==========================================================================
     "pa_v2.1":
-      # [块 1] 风控参数（与 pa_v2.1 1:1 绑定，含校准分数凯利、回撤降仓与多周期轨道隔离）
+      # [块 1] 风控参数（与 pa_v2.1 1:1 绑定，取消单品种/单周期单仓限制，由分数凯利+组合/相关性总风险+回撤降仓兜底）
       risk:
         sizing_mode: "fractional_kelly"
-        risk_per_trade_pct: "0.015"
-        kelly_fraction: "0.10"
+        risk_per_trade_pct: "0.013"
+        kelly_fraction: "0.12"
         kelly_min_risk_pct: "0.008"
-        kelly_max_risk_pct: "0.022"
+        kelly_max_risk_pct: "0.018"
         kelly_default_win_rate: "0.42"
-        kelly_default_payoff_r: "2.30"
+        kelly_default_payoff_r: "1.85"
         kelly_max_payoff_r: "3.00"
         kelly_prior_weight: 25
         kelly_lookback_trades: 40
-        drawdown_reduce_threshold_pct: "0.15"
+        drawdown_reduce_threshold_pct: "0.12"
         max_portfolio_risk_pct: "0.060"
         max_correlated_risk_pct: "0.045"
-        max_positions_per_symbol: 2
-        max_positions_per_tf: 1
+        max_positions_per_symbol: 0
+        max_positions_per_tf: 0
         allow_hedge: true
         min_stop_loss_pct: "0.0015"
         min_rr_ratio: "1.5"
@@ -326,18 +329,20 @@ strategy:
           enable_weak_ft_tighten: false
 
       # [块 4] 个股/标的专属配置（策略 × 个股 = 1 × N，支持分品种自由配置 exec_tfs 多周期列表与 tf_params 周期微调）
-      # 2026-12-25 跨品种池化通用寻优 + 封存盲测（最后25%）验收结果：
-      #   - 四标的共享同一套零过拟合核心 PA 参数（selective_trend: H2/L2+H3/L3 + BREAKOUT_PULLBACK + COMPRESSION_BREAKOUT）
-      #   - 统一账户（Fractional Kelly 1/10, 15%回撤降仓）：
-      #     Dev 75%: 120笔, Payoff 2.24, PF 1.31, MaxDD 13.9%, Ret +48.2%
-      #     Holdout 25%（封存盲测）: 44笔, WR 47.7%, Payoff 2.14, PF 1.86, +23.2R, MaxDD 8.2%, Ret +42.1%（4/4标的100%盈利）
-      #     Full 100%: 155笔, WR 40.6%, Payoff 2.18, PF 1.50, +48.9R, MaxDD 13.9%, Ret +105.3%
+      # 2026-12-25 V2 无限多单并发通用冠军（Stage 8A 参数寻优 + 封存盲测最后25%验收，旧 V1 冠军已归档至 param_versions 与 config/champion_history.json）：
+      #   - 四标的共享同一套零过拟合 PA 参数（H2/L2+H3/L3 + BREAKOUT_PULLBACK + COMPRESSION_BREAKOUT + limit_pullback 挂单入场 + EMA100 顺势过滤 + 1.60R 锁 +0.80R 棘轮）
+      #   - 彻底取消单品种/单周期单仓限制（max_positions_per_symbol=0, max_positions_per_tf=0, allow_hedge=true），由 Fractional Kelly(0.12, 0.8~1.8%) + 组合 6.0% / 相关性 4.5% + 12% 回撤降仓兜底
+      #   - 统一账户实绩（含完整双边费率/滑点与资金费率）：
+      #     Dev 75%: 325笔, WR 40.9%, Payoff 1.96, PF 1.36, +70.6R, MaxDD 19.3%, Ret +109.8% (Ret/DD 5.69x, 4/4标的盈利)
+      #     Holdout 25%（封存盲测）: 90笔, WR 48.9%, Payoff 1.92, PF 1.83, +38.8R, MaxDD 10.4%, Ret +60.3% (Ret/DD 5.78x, 4/4标的100%盈利)
+      #     Full 100%: 422笔, WR 42.7%, Payoff 1.89, PF 1.42, +99.6R, MaxDD 19.3%, Ret +179.3% (Ret/DD 9.29x, 4/4标的盈利)
       symbols:
         BTCUSDT:
           exec_tfs: ["4h"]
           risk:
-            max_positions_per_symbol: 1
-            allow_hedge: false
+            max_positions_per_symbol: 0
+            max_positions_per_tf: 0
+            allow_hedge: true
           params:
             enable_h2_l2_ema: true
             enable_h3_l3_flag: true
@@ -352,38 +357,40 @@ strategy:
             enable_bo_follow_through: false
             enable_tr_breakout: false
             enable_compression_breakout: true
-            trend_bar_body_ratio: "0.50"
+            trend_bar_body_ratio: "0.55"
             trend_bar_clv_min: "0.62"
-            signal_bar_clv_min: "0.58"
+            signal_bar_clv_min: "0.56"
             climax_bar_atr: "2.80"
             min_bar_atr: "0.25"
-            slow_ema_period: 0
-            slow_ema_filter_mode: "off"
+            slow_ema_period: 100
+            slow_ema_filter_mode: "trend_only"
             ai_consec_trend_bars: 2
-            single_bar_bo_atr: "1.00"
+            single_bar_bo_atr: "1.40"
             preserve_ai_with_slow_ema: false
             tr_discipline_mode: "relaxed"
             h2_near_ema_atr: "0.90"
             bo_pb_min_break_atr: "0.20"
             comp_lookback: 6
-            comp_max_height_atr: "2.40"
-            comp_min_break_atr: "0.15"
+            comp_max_height_atr: "2.00"
+            comp_min_break_atr: "0.12"
             max_ema_dist_atr: "0.00"
-            sl_buffer_atr: "0.22"
-            min_sl_atr: "3.00"
+            sl_buffer_atr: "0.24"
+            min_sl_atr: "2.80"
             max_sl_atr: "0.00"
             opposing_cap_mode: "off"
             opposing_min_touches: 2
-            entry_order_mode: "stop"
-            entry_ttl_bars: 3
-            min_bars_between_signals: 1
+            use_measured_move_target: false
+            entry_order_mode: "limit_pullback"
+            limit_entry_retrace: "0.35"
+            entry_ttl_bars: 4
+            min_bars_between_signals: 3
             swing_exit_mode: "fixed_tp"
             scalp_target_r: "2.40"
-            swing_target_r: "3.00"
+            swing_target_r: "3.80"
             min_ev_r: "0.00"
             be_trigger_r: "9.90"
-            profit_lock_trigger_r: "2.20"
-            profit_lock_sl_r: "0.60"
+            profit_lock_trigger_r: "1.60"
+            profit_lock_sl_r: "0.80"
             trail_mode: "atr"
             trail_buffer_atr: "0.18"
             trail_atr_mult: "2.60"
@@ -396,7 +403,8 @@ strategy:
         ETHUSDT:
           exec_tfs: ["4h", "1d"]
           risk:
-            max_positions_per_symbol: 2
+            max_positions_per_symbol: 0
+            max_positions_per_tf: 0
             allow_hedge: true
           params:
             enable_h2_l2_ema: true
@@ -412,38 +420,40 @@ strategy:
             enable_bo_follow_through: false
             enable_tr_breakout: false
             enable_compression_breakout: true
-            trend_bar_body_ratio: "0.50"
+            trend_bar_body_ratio: "0.55"
             trend_bar_clv_min: "0.62"
-            signal_bar_clv_min: "0.58"
+            signal_bar_clv_min: "0.56"
             climax_bar_atr: "2.80"
             min_bar_atr: "0.25"
-            slow_ema_period: 0
-            slow_ema_filter_mode: "off"
+            slow_ema_period: 100
+            slow_ema_filter_mode: "trend_only"
             ai_consec_trend_bars: 2
-            single_bar_bo_atr: "1.00"
+            single_bar_bo_atr: "1.40"
             preserve_ai_with_slow_ema: false
             tr_discipline_mode: "relaxed"
             h2_near_ema_atr: "0.90"
             bo_pb_min_break_atr: "0.20"
             comp_lookback: 6
-            comp_max_height_atr: "2.40"
-            comp_min_break_atr: "0.15"
+            comp_max_height_atr: "2.00"
+            comp_min_break_atr: "0.12"
             max_ema_dist_atr: "0.00"
-            sl_buffer_atr: "0.22"
-            min_sl_atr: "3.00"
+            sl_buffer_atr: "0.24"
+            min_sl_atr: "2.80"
             max_sl_atr: "0.00"
             opposing_cap_mode: "off"
             opposing_min_touches: 2
-            entry_order_mode: "stop"
-            entry_ttl_bars: 3
-            min_bars_between_signals: 1
+            use_measured_move_target: false
+            entry_order_mode: "limit_pullback"
+            limit_entry_retrace: "0.35"
+            entry_ttl_bars: 4
+            min_bars_between_signals: 3
             swing_exit_mode: "fixed_tp"
             scalp_target_r: "2.40"
-            swing_target_r: "3.00"
+            swing_target_r: "3.80"
             min_ev_r: "0.00"
             be_trigger_r: "9.90"
-            profit_lock_trigger_r: "2.20"
-            profit_lock_sl_r: "0.60"
+            profit_lock_trigger_r: "1.60"
+            profit_lock_sl_r: "0.80"
             trail_mode: "atr"
             trail_buffer_atr: "0.18"
             trail_atr_mult: "2.60"
@@ -456,7 +466,8 @@ strategy:
         XAUUSDT:
           exec_tfs: ["4h", "1d"]
           risk:
-            max_positions_per_symbol: 2
+            max_positions_per_symbol: 0
+            max_positions_per_tf: 0
             allow_hedge: true
           params:
             enable_h2_l2_ema: true
@@ -472,38 +483,40 @@ strategy:
             enable_bo_follow_through: false
             enable_tr_breakout: false
             enable_compression_breakout: true
-            trend_bar_body_ratio: "0.50"
+            trend_bar_body_ratio: "0.55"
             trend_bar_clv_min: "0.62"
-            signal_bar_clv_min: "0.58"
+            signal_bar_clv_min: "0.56"
             climax_bar_atr: "2.80"
             min_bar_atr: "0.25"
-            slow_ema_period: 0
-            slow_ema_filter_mode: "off"
+            slow_ema_period: 100
+            slow_ema_filter_mode: "trend_only"
             ai_consec_trend_bars: 2
-            single_bar_bo_atr: "1.00"
+            single_bar_bo_atr: "1.40"
             preserve_ai_with_slow_ema: false
             tr_discipline_mode: "relaxed"
             h2_near_ema_atr: "0.90"
             bo_pb_min_break_atr: "0.20"
             comp_lookback: 6
-            comp_max_height_atr: "2.40"
-            comp_min_break_atr: "0.15"
+            comp_max_height_atr: "2.00"
+            comp_min_break_atr: "0.12"
             max_ema_dist_atr: "0.00"
-            sl_buffer_atr: "0.22"
-            min_sl_atr: "3.00"
+            sl_buffer_atr: "0.24"
+            min_sl_atr: "2.80"
             max_sl_atr: "0.00"
             opposing_cap_mode: "off"
             opposing_min_touches: 2
-            entry_order_mode: "stop"
-            entry_ttl_bars: 3
-            min_bars_between_signals: 1
+            use_measured_move_target: false
+            entry_order_mode: "limit_pullback"
+            limit_entry_retrace: "0.35"
+            entry_ttl_bars: 4
+            min_bars_between_signals: 3
             swing_exit_mode: "fixed_tp"
             scalp_target_r: "2.40"
-            swing_target_r: "3.00"
+            swing_target_r: "3.80"
             min_ev_r: "0.00"
             be_trigger_r: "9.90"
-            profit_lock_trigger_r: "2.20"
-            profit_lock_sl_r: "0.60"
+            profit_lock_trigger_r: "1.60"
+            profit_lock_sl_r: "0.80"
             trail_mode: "atr"
             trail_buffer_atr: "0.18"
             trail_atr_mult: "2.60"
@@ -516,7 +529,8 @@ strategy:
         XAGUSDT:
           exec_tfs: ["4h", "1d"]
           risk:
-            max_positions_per_symbol: 2
+            max_positions_per_symbol: 0
+            max_positions_per_tf: 0
             allow_hedge: true
           params:
             enable_h2_l2_ema: true
@@ -532,38 +546,40 @@ strategy:
             enable_bo_follow_through: false
             enable_tr_breakout: false
             enable_compression_breakout: true
-            trend_bar_body_ratio: "0.50"
+            trend_bar_body_ratio: "0.55"
             trend_bar_clv_min: "0.62"
-            signal_bar_clv_min: "0.58"
+            signal_bar_clv_min: "0.56"
             climax_bar_atr: "2.80"
             min_bar_atr: "0.25"
-            slow_ema_period: 0
-            slow_ema_filter_mode: "off"
+            slow_ema_period: 100
+            slow_ema_filter_mode: "trend_only"
             ai_consec_trend_bars: 2
-            single_bar_bo_atr: "1.00"
+            single_bar_bo_atr: "1.40"
             preserve_ai_with_slow_ema: false
             tr_discipline_mode: "relaxed"
             h2_near_ema_atr: "0.90"
             bo_pb_min_break_atr: "0.20"
             comp_lookback: 6
-            comp_max_height_atr: "2.40"
-            comp_min_break_atr: "0.15"
+            comp_max_height_atr: "2.00"
+            comp_min_break_atr: "0.12"
             max_ema_dist_atr: "0.00"
-            sl_buffer_atr: "0.22"
-            min_sl_atr: "3.00"
+            sl_buffer_atr: "0.24"
+            min_sl_atr: "2.80"
             max_sl_atr: "0.00"
             opposing_cap_mode: "off"
             opposing_min_touches: 2
-            entry_order_mode: "stop"
-            entry_ttl_bars: 3
-            min_bars_between_signals: 1
+            use_measured_move_target: false
+            entry_order_mode: "limit_pullback"
+            limit_entry_retrace: "0.35"
+            entry_ttl_bars: 4
+            min_bars_between_signals: 3
             swing_exit_mode: "fixed_tp"
             scalp_target_r: "2.40"
-            swing_target_r: "3.00"
+            swing_target_r: "3.80"
             min_ev_r: "0.00"
             be_trigger_r: "9.90"
-            profit_lock_trigger_r: "2.20"
-            profit_lock_sl_r: "0.60"
+            profit_lock_trigger_r: "1.60"
+            profit_lock_sl_r: "0.80"
             trail_mode: "atr"
             trail_buffer_atr: "0.18"
             trail_atr_mult: "2.60"

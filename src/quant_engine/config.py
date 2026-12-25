@@ -135,9 +135,10 @@ class RiskConfig(BaseModel):
     risk_per_trade_pct: Decimal = Decimal("0.01")
     max_portfolio_risk_pct: Decimal = Decimal("0.025")
     max_correlated_risk_pct: Decimal = Decimal("0.018")
-    max_positions_per_symbol: int = 1
-    max_positions_per_tf: int = 1
-    allow_hedge: bool = False
+    # 0 = unlimited concurrent positions per symbol / per timeframe (governed by portfolio & correlated risk caps)
+    max_positions_per_symbol: int = 0
+    max_positions_per_tf: int = 0
+    allow_hedge: bool = True
     min_stop_loss_pct: Decimal = Decimal("0.0025")
     min_rr_ratio: Decimal = Decimal("1.5")
     daily_loss_limit_pct: Decimal = Decimal("0.03")
@@ -156,7 +157,7 @@ class RiskConfig(BaseModel):
     kelly_max_payoff_r: Decimal = Decimal("3.00")
     kelly_prior_weight: int = 20
     kelly_lookback_trades: int = 40
-    # Drawdown-adaptive risk throttling: >= threshold -> 0.5x; >= 2*threshold -> 0.25x (0 = disabled)
+    # Drawdown-adaptive risk throttling: >= threshold -> 0.65x; >= 2*threshold -> 0.40x (0 = disabled)
     drawdown_reduce_threshold_pct: Decimal = Decimal("0.08")
 
     def to_summary_dict(self) -> dict[str, Any]:
@@ -189,17 +190,17 @@ RISK_LEVEL_META: dict[str, dict[str, str]] = {
     "conservative": {
         "label": "保守 (Conservative)",
         "short_label": "保守",
-        "description": "低回撤优先：单笔 0.5% / 3x 杠杆，禁同向双开，严格费损≤14% 与日熔断 -1.5%",
+        "description": "低回撤优先：单笔 0.5% / 3x 杠杆，支持单品种多单并受 1.2% 组合风险与 0.8% 相关性上限约束，日熔断 -1.5%",
     },
     "moderate": {
         "label": "中等 (Moderate)",
         "short_label": "中等",
-        "description": "均衡收益回撤：单笔 1.0% / 5x 杠杆，组合 2.5% / 相关性 1.8%，费损≤15% 与日熔断 -3.0%",
+        "description": "均衡收益回撤：单笔 1.0% / 5x 杠杆，支持单品种多单，组合 2.5% / 相关性 1.8%，日熔断 -3.0%",
     },
     "aggressive": {
         "label": "激进 (Aggressive)",
         "short_label": "激进",
-        "description": "高增长弹性：单笔 2.0% / 8x 杠杆，允许同向并发，费损≤15% 与日熔断 -4.0%（两笔止损封顶）",
+        "description": "高增长弹性：单笔 2.0% / 8x 杠杆，支持单品种多周期多单并发，组合 6.0% / 相关性 4.0%，日熔断 -4.0%",
     },
 }
 
@@ -211,8 +212,9 @@ def default_risk_presets() -> dict[str, RiskConfig]:
             risk_per_trade_pct=Decimal("0.005"),
             max_portfolio_risk_pct=Decimal("0.012"),
             max_correlated_risk_pct=Decimal("0.008"),
-            max_positions_per_symbol=1,
-            allow_hedge=False,
+            max_positions_per_symbol=0,
+            max_positions_per_tf=0,
+            allow_hedge=True,
             min_stop_loss_pct=Decimal("0.0035"),
             min_rr_ratio=Decimal("1.5"),
             daily_loss_limit_pct=Decimal("0.015"),
@@ -225,8 +227,9 @@ def default_risk_presets() -> dict[str, RiskConfig]:
             risk_per_trade_pct=Decimal("0.01"),
             max_portfolio_risk_pct=Decimal("0.025"),
             max_correlated_risk_pct=Decimal("0.018"),
-            max_positions_per_symbol=1,
-            allow_hedge=False,
+            max_positions_per_symbol=0,
+            max_positions_per_tf=0,
+            allow_hedge=True,
             min_stop_loss_pct=Decimal("0.0025"),
             min_rr_ratio=Decimal("1.5"),
             daily_loss_limit_pct=Decimal("0.03"),
@@ -239,8 +242,9 @@ def default_risk_presets() -> dict[str, RiskConfig]:
             risk_per_trade_pct=Decimal("0.02"),
             max_portfolio_risk_pct=Decimal("0.060"),
             max_correlated_risk_pct=Decimal("0.040"),
-            max_positions_per_symbol=1,
-            allow_hedge=False,
+            max_positions_per_symbol=0,
+            max_positions_per_tf=0,
+            allow_hedge=True,
             min_stop_loss_pct=Decimal("0.0025"),
             min_rr_ratio=Decimal("1.5"),
             daily_loss_limit_pct=Decimal("0.04"),
@@ -520,38 +524,40 @@ class StrategyProfileConfig(BaseModel):
                 "enable_bo_follow_through": False,
                 "enable_tr_breakout": False,
                 "enable_compression_breakout": True,
-                "trend_bar_body_ratio": "0.50",
+                "trend_bar_body_ratio": "0.55",
                 "trend_bar_clv_min": "0.62",
-                "signal_bar_clv_min": "0.58",
+                "signal_bar_clv_min": "0.56",
                 "climax_bar_atr": "2.80",
                 "min_bar_atr": "0.25",
-                "slow_ema_period": 0,
-                "slow_ema_filter_mode": "off",
+                "slow_ema_period": 100,
+                "slow_ema_filter_mode": "trend_only",
                 "ai_consec_trend_bars": 2,
-                "single_bar_bo_atr": "1.00",
+                "single_bar_bo_atr": "1.40",
                 "preserve_ai_with_slow_ema": False,
                 "tr_discipline_mode": "relaxed",
                 "h2_near_ema_atr": "0.90",
                 "bo_pb_min_break_atr": "0.20",
                 "comp_lookback": 6,
-                "comp_max_height_atr": "2.40",
-                "comp_min_break_atr": "0.15",
+                "comp_max_height_atr": "2.00",
+                "comp_min_break_atr": "0.12",
                 "max_ema_dist_atr": "0.00",
-                "sl_buffer_atr": "0.22",
-                "min_sl_atr": "3.00",
+                "sl_buffer_atr": "0.24",
+                "min_sl_atr": "2.80",
                 "max_sl_atr": "0.00",
                 "opposing_cap_mode": "off",
                 "opposing_min_touches": 2,
-                "entry_order_mode": "stop",
-                "entry_ttl_bars": 3,
-                "min_bars_between_signals": 1,
+                "use_measured_move_target": False,
+                "entry_order_mode": "limit_pullback",
+                "limit_entry_retrace": "0.35",
+                "entry_ttl_bars": 4,
+                "min_bars_between_signals": 3,
                 "swing_exit_mode": "fixed_tp",
                 "scalp_target_r": "2.40",
-                "swing_target_r": "3.00",
+                "swing_target_r": "3.80",
                 "min_ev_r": "0.00",
                 "be_trigger_r": "9.90",
-                "profit_lock_trigger_r": "2.20",
-                "profit_lock_sl_r": "0.60",
+                "profit_lock_trigger_r": "1.60",
+                "profit_lock_sl_r": "0.80",
                 "trail_mode": "atr",
                 "trail_buffer_atr": "0.18",
                 "trail_atr_mult": "2.60",

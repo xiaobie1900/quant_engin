@@ -246,9 +246,9 @@
 | `drawdown_reduce_threshold_pct` | Decimal | `0.08` (8.0%) | — | 回撤自适应降仓阈值（`0` = 关闭）：账户回撤 ≥ 阈值时风险缩至 `0.65×`，≥ 2 倍阈值时缩至 `0.40×`。 |
 | `max_portfolio_risk_pct` | Decimal | `0.025` (2.5%) | `0.012` / `0.060` | 账户所有在途持仓/挂单的潜在止损风险总上限。 |
 | `max_correlated_risk_pct` | Decimal | `0.018` (1.8%) | `0.008` / `0.040` | 同相关性组（如 `CRYPTO_MAJOR` 下的 BTC+ETH、`PRECIOUS_METAL` 下的 XAU+XAG）同方向的风险上限。 |
-| `max_positions_per_symbol` | int | `1` | `1` / `1` | 单一交易对最多同时存在的持仓/挂单总数（多周期并行时通常设为 `len(exec_tfs)`）。 |
-| `max_positions_per_tf` | int | `1` | `1` / `1` | 单一 `(symbol, timeframe_pair)` 周期轨道允许的最大同时持仓/挂单数，保障多周期独立隔离。 |
-| `allow_hedge` | bool | `false` | `false` / `false` | 是否允许同一交易对不同周期轨道同时持有多空双向仓位（多周期并行时推荐开启，避免慢周期阻塞快周期反转）。 |
+| `max_positions_per_symbol` | int | `0`（不限） | `0` / `0` | 单一交易对最多同时存在的持仓/挂单总数；`0` 表示**不限制单品种并发单数**（支持如 `5m+15m` 跨周期与同周期多单并发，由 `max_portfolio_risk_pct` 与 `max_correlated_risk_pct` 统一风控兜底）；设为正整数（如 `1` 或 `2`）则启用硬上限。 |
+| `max_positions_per_tf` | int | `0`（不限） | `0` / `0` | 单一 `(symbol, timeframe_pair)` 周期轨道允许的最大同时持仓/挂单数；`0` 表示**不限制同周期并发单数**（支持金字塔顺势加仓/多单并发），设为 `1` 则每条周期轨道仅允许 1 笔在途仓位。 |
+| `allow_hedge` | bool | `true` | `true` / `true` | 是否允许同一交易对多周期/多单并发时同时持有多空双向仓位（默认开启，避免大周期多单阻塞小周期反转空单）。 |
 | `min_stop_loss_pct` | Decimal | `0.0025` (0.25%) | `0.0035` / `0.0025` | 最小止损距离百分比（`stop_dist / entry_price`）。低于此值直接触发 `SL_TOO_TIGHT` 拒绝。 |
 | `max_fee_to_risk_ratio` | Decimal | `0.15` (15%) | `0.14` / `0.15` | 预估往返摩擦成本占 1R 的最大比例；设为 `0` 或 `>=1` 可关闭。超过则触发 `FEE_TO_RISK_TOO_HIGH`。 |
 | `min_rr_ratio` | Decimal | `1.5` | `1.5` / `1.5` | 到达最近反向关键位或止盈目标所需的最小盈亏比空间，不足触发 `INSUFFICIENT_RR_SPACE`。 |

@@ -233,9 +233,10 @@ class PortfolioRiskGate:
         symbol_positions = [
             p for p in active_positions.values() if p.plan.symbol == plan.symbol and p.state in open_states
         ]
-        if len(symbol_positions) >= self._cfg.max_positions_per_symbol:
+        # max_positions_per_symbol <= 0 disables the per-symbol count cap (governed by portfolio/correlated risk caps)
+        if self._cfg.max_positions_per_symbol > 0 and len(symbol_positions) >= self._cfg.max_positions_per_symbol:
             return RiskEvaluation(RiskDecision.REJECTED, reject_reason="MAX_POSITIONS_PER_SYMBOL")
-        # Multi-TF per-symbol isolation: enforce at most max_positions_per_tf per (symbol, timeframe_pair)
+        # Multi-TF per-symbol isolation: <= 0 disables per-TF count cap too
         if self._cfg.max_positions_per_tf > 0:
             tf_positions = [p for p in symbol_positions if p.plan.timeframe_pair == plan.timeframe_pair]
             if len(tf_positions) >= self._cfg.max_positions_per_tf:
