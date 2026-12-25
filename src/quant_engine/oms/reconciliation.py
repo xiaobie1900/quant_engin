@@ -122,9 +122,21 @@ class ReconciliationEngine:
                         self._handle_offline_close(ctx, now_ts_ms, report, account_equity=account_equity)
 
             # Case C: Exchange has position & local tracks it, but protective SL order is missing
+            ex_sl_cids = {
+                o.client_order_id
+                for o in ex_orders
+                if o.reduce_only and o.order_type is OrderType.STOP_MARKET
+            }
             for symbol, ex_pos in ex_positions.items():
-                for ctx in local_open_by_symbol.get(symbol, []):
-                    if not self._has_active_sl(symbol, ex_orders):
+                local_list = local_open_by_symbol.get(symbol, [])
+                multi_pos = len(local_list) > 1
+                for ctx in local_list:
+                    has_sl = (
+                        (ctx.active_sl_order_id in ex_sl_cids)
+                        if (multi_pos and ctx.active_sl_order_id)
+                        else self._has_active_sl(symbol, ex_orders)
+                    )
+                    if not has_sl:
                         self._handle_missing_sl(ctx, ex_pos, now_ts_ms, report, account_equity=account_equity)
 
             # Case D: Stale or untracked entry orders resting on exchange

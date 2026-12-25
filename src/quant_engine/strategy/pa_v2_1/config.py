@@ -46,12 +46,14 @@ class PaV21Config:
 
     # L2: Always-In & 5-State Cycle
     ai_consec_trend_bars: int = 2
+    single_bar_bo_atr: Decimal = Decimal("0")  # >0: single decisive trend bar with body>=X*ATR flips Always-In immediately
+    preserve_ai_with_slow_ema: bool = False  # True: do not wipe Always-In to NEUTRAL during shallow flag aligned with slow EMA
     tight_channel_max_pb_atr: Decimal = Decimal("1.30")
     barbwire_lookback: int = 5
     barbwire_doji_count: int = 3
     barbwire_overlap_min: Decimal = Decimal("0.62")
 
-    # L4: 11 Brooks Setups (9 classic + 2 breakout setups, individually toggleable for ablation)
+    # L4: 12 Brooks Setups (9 classic + 2 breakout + 1 compression breakout, individually toggleable)
     enable_h2_l2_ema: bool = True
     enable_h1_l1_tight: bool = True
     enable_first_ema_gap: bool = True
@@ -63,22 +65,28 @@ class PaV21Config:
     enable_mtr: bool = True
     enable_bo_follow_through: bool = False
     enable_tr_breakout: bool = False
+    enable_compression_breakout: bool = False
     min_bars_between_signals: int = 2
     entry_ttl_bars: int = 3
     # Setup-internal tunable thresholds (defaults match legacy hardcoded constants)
     h2_near_ema_atr: Decimal = Decimal("0.85")
+    enable_h3_l3_flag: bool = False  # True: allow 3rd pullback leg (H3/L3 wedge flag) in H2_L2_EMA
     h1_max_bars_since_bo: int = 8
     bo_pb_min_break_atr: Decimal = Decimal("0.20")
     fbo_min_range_atr: Decimal = Decimal("0.35")
     tr_discipline_mode: str = "strict"  # strict | relaxed
     tr_bo_min_bars_in_range: int = 12
     tr_bo_min_close_beyond_atr: Decimal = Decimal("0.20")
+    comp_lookback: int = 6
+    comp_max_height_atr: Decimal = Decimal("2.40")
+    comp_min_break_atr: Decimal = Decimal("0.15")
+    max_ema_dist_atr: Decimal = Decimal("0")  # >0: reject over-extended momentum entries far from EMA20
 
     # L5: Trader's Equation, SL Geometry, Opposing Cap & Execution Style
     sl_buffer_atr: Decimal = Decimal("0.25")
     min_sl_atr: Decimal = Decimal("0")  # >0 enforces minimum SL distance = min_sl_atr * ATR
     max_sl_atr: Decimal = Decimal("0")  # >0 rejects plans with SL distance > max_sl_atr * ATR
-    opposing_cap_mode: str = "nearest"  # nearest | skip_with_trend | off
+    opposing_cap_mode: str = "nearest"  # nearest | skip_with_trend | tr_only | off
     opposing_min_touches: int = 1
     use_measured_move_target: bool = False
     entry_order_mode: str = "stop"  # stop | market_close | limit_pullback
@@ -99,10 +107,13 @@ class PaV21Config:
     wr_reversal_2nd: Decimal = Decimal("0.42")
     wr_bo_follow: Decimal = Decimal("0.50")
     wr_tr_breakout: Decimal = Decimal("0.48")
+    wr_comp_breakout: Decimal = Decimal("0.52")
 
     # L6: PA-Driven Position Advisor
     be_trigger_r: Decimal = Decimal("1.20")
     be_fee_buffer_r: Decimal = Decimal("0.08")
+    profit_lock_trigger_r: Decimal = Decimal("0")  # >0: lock profit at +profit_lock_sl_r*R once MFE reaches threshold
+    profit_lock_sl_r: Decimal = Decimal("0.40")
     trail_mode: str = "minor_swing"  # minor_swing | atr | ema
     trail_buffer_atr: Decimal = Decimal("0.15")
     trail_atr_mult: Decimal = Decimal("2.50")
@@ -136,6 +147,8 @@ class PaV21Config:
             tr_ema_slope_max_atr=_dec(p.get("tr_ema_slope_max_atr"), "0.08"),
             ema_gap_streak_min=int(p.get("ema_gap_streak_min", 20)),
             ai_consec_trend_bars=int(p.get("ai_consec_trend_bars", 2)),
+            single_bar_bo_atr=_dec(p.get("single_bar_bo_atr"), "0"),
+            preserve_ai_with_slow_ema=_bool(p.get("preserve_ai_with_slow_ema"), False),
             tight_channel_max_pb_atr=_dec(p.get("tight_channel_max_pb_atr"), "1.30"),
             barbwire_lookback=int(p.get("barbwire_lookback", 5)),
             barbwire_doji_count=int(p.get("barbwire_doji_count", 3)),
@@ -151,15 +164,21 @@ class PaV21Config:
             enable_mtr=_bool(p.get("enable_mtr"), True),
             enable_bo_follow_through=_bool(p.get("enable_bo_follow_through"), False),
             enable_tr_breakout=_bool(p.get("enable_tr_breakout"), False),
+            enable_compression_breakout=_bool(p.get("enable_compression_breakout"), False),
             min_bars_between_signals=int(p.get("min_bars_between_signals", 2)),
             entry_ttl_bars=int(p.get("entry_ttl_bars", 3)),
             h2_near_ema_atr=_dec(p.get("h2_near_ema_atr"), "0.85"),
+            enable_h3_l3_flag=_bool(p.get("enable_h3_l3_flag"), False),
             h1_max_bars_since_bo=int(p.get("h1_max_bars_since_bo", 8)),
             bo_pb_min_break_atr=_dec(p.get("bo_pb_min_break_atr"), "0.20"),
             fbo_min_range_atr=_dec(p.get("fbo_min_range_atr"), "0.35"),
             tr_discipline_mode=str(p.get("tr_discipline_mode", "strict")).strip().lower(),
             tr_bo_min_bars_in_range=int(p.get("tr_bo_min_bars_in_range", 12)),
             tr_bo_min_close_beyond_atr=_dec(p.get("tr_bo_min_close_beyond_atr"), "0.20"),
+            comp_lookback=int(p.get("comp_lookback", 6)),
+            comp_max_height_atr=_dec(p.get("comp_max_height_atr"), "2.40"),
+            comp_min_break_atr=_dec(p.get("comp_min_break_atr"), "0.15"),
+            max_ema_dist_atr=_dec(p.get("max_ema_dist_atr"), "0"),
             sl_buffer_atr=_dec(p.get("sl_buffer_atr"), "0.25"),
             min_sl_atr=_dec(p.get("min_sl_atr"), "0"),
             max_sl_atr=_dec(p.get("max_sl_atr"), "0"),
@@ -183,8 +202,11 @@ class PaV21Config:
             wr_reversal_2nd=_dec(p.get("wr_reversal_2nd"), "0.42"),
             wr_bo_follow=_dec(p.get("wr_bo_follow"), "0.50"),
             wr_tr_breakout=_dec(p.get("wr_tr_breakout"), "0.48"),
+            wr_comp_breakout=_dec(p.get("wr_comp_breakout"), "0.52"),
             be_trigger_r=_dec(p.get("be_trigger_r"), "1.20"),
             be_fee_buffer_r=_dec(p.get("be_fee_buffer_r"), "0.08"),
+            profit_lock_trigger_r=_dec(p.get("profit_lock_trigger_r"), "0"),
+            profit_lock_sl_r=_dec(p.get("profit_lock_sl_r"), "0.40"),
             trail_mode=str(p.get("trail_mode", "minor_swing")).strip().lower(),
             trail_buffer_atr=_dec(p.get("trail_buffer_atr"), "0.15"),
             trail_atr_mult=_dec(p.get("trail_atr_mult"), "2.50"),
@@ -218,6 +240,8 @@ class PaV21Config:
             "tr_ema_slope_max_atr": str(self.tr_ema_slope_max_atr),
             "ema_gap_streak_min": self.ema_gap_streak_min,
             "ai_consec_trend_bars": self.ai_consec_trend_bars,
+            "single_bar_bo_atr": str(self.single_bar_bo_atr),
+            "preserve_ai_with_slow_ema": self.preserve_ai_with_slow_ema,
             "tight_channel_max_pb_atr": str(self.tight_channel_max_pb_atr),
             "barbwire_lookback": self.barbwire_lookback,
             "barbwire_doji_count": self.barbwire_doji_count,
@@ -233,15 +257,21 @@ class PaV21Config:
             "enable_mtr": self.enable_mtr,
             "enable_bo_follow_through": self.enable_bo_follow_through,
             "enable_tr_breakout": self.enable_tr_breakout,
+            "enable_compression_breakout": self.enable_compression_breakout,
             "min_bars_between_signals": self.min_bars_between_signals,
             "entry_ttl_bars": self.entry_ttl_bars,
             "h2_near_ema_atr": str(self.h2_near_ema_atr),
+            "enable_h3_l3_flag": self.enable_h3_l3_flag,
             "h1_max_bars_since_bo": self.h1_max_bars_since_bo,
             "bo_pb_min_break_atr": str(self.bo_pb_min_break_atr),
             "fbo_min_range_atr": str(self.fbo_min_range_atr),
             "tr_discipline_mode": self.tr_discipline_mode,
             "tr_bo_min_bars_in_range": self.tr_bo_min_bars_in_range,
             "tr_bo_min_close_beyond_atr": str(self.tr_bo_min_close_beyond_atr),
+            "comp_lookback": self.comp_lookback,
+            "comp_max_height_atr": str(self.comp_max_height_atr),
+            "comp_min_break_atr": str(self.comp_min_break_atr),
+            "max_ema_dist_atr": str(self.max_ema_dist_atr),
             "sl_buffer_atr": str(self.sl_buffer_atr),
             "min_sl_atr": str(self.min_sl_atr),
             "max_sl_atr": str(self.max_sl_atr),
@@ -265,8 +295,11 @@ class PaV21Config:
             "wr_reversal_2nd": str(self.wr_reversal_2nd),
             "wr_bo_follow": str(self.wr_bo_follow),
             "wr_tr_breakout": str(self.wr_tr_breakout),
+            "wr_comp_breakout": str(self.wr_comp_breakout),
             "be_trigger_r": str(self.be_trigger_r),
             "be_fee_buffer_r": str(self.be_fee_buffer_r),
+            "profit_lock_trigger_r": str(self.profit_lock_trigger_r),
+            "profit_lock_sl_r": str(self.profit_lock_sl_r),
             "trail_mode": self.trail_mode,
             "trail_buffer_atr": str(self.trail_buffer_atr),
             "trail_atr_mult": str(self.trail_atr_mult),

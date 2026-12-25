@@ -28,6 +28,7 @@ from quant_engine.strategy.pa_v2_1.setups import (
     BreakoutPullbackDetector,
     BrooksEvalContext,
     BrooksSetupDetector,
+    CompressionBreakoutDetector,
     DoubleTopBottomDetector,
     FailedBreakoutDetector,
     FirstEmaGapDetector,
@@ -81,7 +82,7 @@ class PaV21Engine:
             cycle_getter=lambda: self._last_cycle_state,
         )
 
-        # L4: 9 pluggable Brooks setup detectors
+        # L4: 12 pluggable Brooks setup detectors
         self._detectors: list[BrooksSetupDetector] = []
         if self.cfg.enable_h2_l2_ema:
             self._detectors.append(H2L2EmaDetector())
@@ -105,6 +106,8 @@ class PaV21Engine:
             self._detectors.append(BoFollowThroughDetector())
         if self.cfg.enable_tr_breakout:
             self._detectors.append(TrBreakoutDetector())
+        if self.cfg.enable_compression_breakout:
+            self._detectors.append(CompressionBreakoutDetector())
 
         # L5 & L6
         self.planner = TradersEquationPlanner(self.cfg)

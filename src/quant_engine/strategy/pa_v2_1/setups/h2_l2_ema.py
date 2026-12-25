@@ -28,12 +28,15 @@ class H2L2EmaDetector:
         recent = list(ev.ctx.bars)[-3:]
         near_ema_dist = atr * ev.cfg.h2_near_ema_atr
 
-        h2_ready = ev.bar_count.h2_setup_armed or (ev.bar_count.h_count == 2 and ev.bar_count.h_triggered_now)
+        valid_counts = (2, 3) if ev.cfg.enable_h3_l3_flag else (2,)
+        h2_ready = ev.bar_count.h2_setup_armed or (
+            ev.bar_count.h_count in valid_counts and ev.bar_count.h_triggered_now
+        )
         if ev.cycle_state.always_in is AlwaysInDirection.AIL and h2_ready:
             touched_near_ema = any(abs(b.low - ema) <= near_ema_dist or b.low <= ema for b in recent)
             if touched_near_ema and passes_brooks_discipline(ev, Side.LONG):
                 pb_low = min(b.low for b in recent)
-                mode_tag = "H2信号K预挂单" if ev.bar_count.h2_setup_armed else "H2突破确认"
+                mode_tag = "H2信号K预挂单" if ev.bar_count.h2_setup_armed else f"H{ev.bar_count.h_count}突破确认"
                 return BrooksSetupCandidate(
                     setup_type=self.setup_type,
                     side=Side.LONG,
@@ -53,12 +56,14 @@ class H2L2EmaDetector:
                     },
                 )
 
-        l2_ready = ev.bar_count.l2_setup_armed or (ev.bar_count.l_count == 2 and ev.bar_count.l_triggered_now)
+        l2_ready = ev.bar_count.l2_setup_armed or (
+            ev.bar_count.l_count in valid_counts and ev.bar_count.l_triggered_now
+        )
         if ev.cycle_state.always_in is AlwaysInDirection.AIS and l2_ready:
             touched_near_ema = any(abs(b.high - ema) <= near_ema_dist or b.high >= ema for b in recent)
             if touched_near_ema and passes_brooks_discipline(ev, Side.SHORT):
                 pb_high = max(b.high for b in recent)
-                mode_tag = "L2信号K预挂单" if ev.bar_count.l2_setup_armed else "L2突破确认"
+                mode_tag = "L2信号K预挂单" if ev.bar_count.l2_setup_armed else f"L{ev.bar_count.l_count}突破确认"
                 return BrooksSetupCandidate(
                     setup_type=self.setup_type,
                     side=Side.SHORT,

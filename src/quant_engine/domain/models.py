@@ -333,13 +333,46 @@ class RiskEvaluation:
 
 @dataclass(slots=True)
 class AccountState:
-    """Current account equity and daily risk tracking state."""
+    """Current account equity, drawdown watermark, and causal trade R history."""
 
     equity: Decimal
     daily_realized_pnl: Decimal = ZERO
     consecutive_losses: int = 0
     daily_halted: bool = False
     current_day_utc: str = ""
+    peak_equity: Decimal = ZERO
+    recent_r_history: list[Decimal] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.peak_equity <= ZERO and self.equity > ZERO:
+            self.peak_equity = self.equity
+
+    @property
+    def current_drawdown_pct(self) -> Decimal:
+        """Current peak-to-trough equity drawdown ratio in [0, 1]."""
+        if self.peak_equity <= ZERO:
+            return ZERO
+        dd = (self.peak_equity - self.equity) / self.peak_equity
+        return dd if dd > ZERO else ZERO
+
+    def record_trade_result(
+        self,
+        net_pnl: Decimal,
+        realized_r: Decimal,
+        max_history: int = 100,
+    ) -> None:
+        """Update equity, daily PnL, peak watermark, streak, and causal R history on trade close."""
+        self.equity += net_pnl
+        if self.equity > self.peak_equity:
+            self.peak_equity = self.equity
+        self.daily_realized_pnl += net_pnl
+        if net_pnl < ZERO:
+            self.consecutive_losses += 1
+        else:
+            self.consecutive_losses = 0
+        self.recent_r_history.append(realized_r)
+        if len(self.recent_r_history) > max_history:
+            del self.recent_r_history[:-max_history]
 
 
 @dataclass(frozen=True, slots=True)

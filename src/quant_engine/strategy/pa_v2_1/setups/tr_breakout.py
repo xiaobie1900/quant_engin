@@ -9,6 +9,7 @@ from quant_engine.strategy.pa_v2_1.setups.base import (
     BrooksSetupCandidate,
     BrooksSetupType,
     TradeStyle,
+    is_overextended_from_ema,
     is_valid_signal_bar,
 )
 
@@ -46,6 +47,7 @@ class TrBreakoutDetector:
             and not ev.feat.is_climax
             and (bar.close - prev_tr.high) >= min_clear
             and is_valid_signal_bar(ev.feat, Side.LONG, ev.cfg)
+            and not is_overextended_from_ema(ev, Side.LONG)
         ):
             if (
                 slow_ema is not None
@@ -83,6 +85,7 @@ class TrBreakoutDetector:
             and not ev.feat.is_climax
             and (prev_tr.low - bar.close) >= min_clear
             and is_valid_signal_bar(ev.feat, Side.SHORT, ev.cfg)
+            and not is_overextended_from_ema(ev, Side.SHORT)
         ):
             if (
                 slow_ema is not None

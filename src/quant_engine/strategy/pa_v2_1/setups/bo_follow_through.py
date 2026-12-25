@@ -9,6 +9,7 @@ from quant_engine.strategy.pa_v2_1.setups.base import (
     BrooksSetupCandidate,
     BrooksSetupType,
     TradeStyle,
+    is_overextended_from_ema,
     passes_brooks_discipline,
 )
 
@@ -38,6 +39,7 @@ class BoFollowThroughDetector:
             ev.cycle_state.always_in is AlwaysInDirection.AIL
             and ev.feat.is_bull_trend_bar
             and not ev.feat.is_climax
+            and not is_overextended_from_ema(ev, Side.LONG)
         ):
             ref_high = (
                 ev.ctx.minor_highs[-1].price
@@ -76,6 +78,7 @@ class BoFollowThroughDetector:
             ev.cycle_state.always_in is AlwaysInDirection.AIS
             and ev.feat.is_bear_trend_bar
             and not ev.feat.is_climax
+            and not is_overextended_from_ema(ev, Side.SHORT)
         ):
             ref_low = (
                 ev.ctx.minor_lows[-1].price

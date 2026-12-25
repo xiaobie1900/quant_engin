@@ -339,8 +339,8 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
                 .join("")}
             </select>
             <select id="ops-live-exec-tf">
-              <option value="">执行: 配置默认 (按币种)</option>
-              ${["5m", "15m", "30m", "1h"].map((t) => `<option value="${t}" ${t === "15m" ? "selected" : ""}>执行: ${t}</option>`).join("")}
+              <option value="">执行: 配置默认 (按币种多周期)</option>
+              ${["5m", "15m", "30m", "1h", "4h", "1d"].map((t) => `<option value="${t}" ${t === "15m" ? "selected" : ""}>执行: ${t}</option>`).join("")}
             </select>
             <select id="ops-live-ctx-tf">
               ${["1h", "4h", "1d"].map((t) => `<option value="${t}">背景: ${t}</option>`).join("")}

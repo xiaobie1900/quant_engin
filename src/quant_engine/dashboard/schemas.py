@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from quant_engine.domain.enums import Timeframe
 
-ExecTimeframeLiteral = Literal["5m", "15m", "30m", "1h"]
+ExecTimeframeLiteral = Literal["5m", "15m", "30m", "1h", "4h", "1d"]
 CtxTimeframeLiteral = Literal["1h", "4h", "1d"]
 StrategyIdLiteral = Literal["pa_v1_mvp", "pa_v2", "pa_v2.1"]
 SINGLE_TF_STRATEGIES = frozenset({"pa_v2.1"})
@@ -38,7 +38,9 @@ EventSizingModeLiteral = Literal["fixed_pct", "fractional_kelly", "controlled_la
 class BacktestJobRequest(BaseModel):
     """Validated parameters for submitting a backtest or A/B comparison job."""
 
-    symbols: list[str] = Field(default_factory=lambda: ["BTCUSDT", "ETHUSDT"], min_length=1, max_length=20)
+    symbols: list[str] = Field(
+        default_factory=lambda: ["BTCUSDT", "ETHUSDT", "XAUUSDT", "XAGUSDT"], min_length=1, max_length=20
+    )
     mode: Literal["single", "compare"] = "single"
     strategy: StrategyIdLiteral = "pa_v2"
     compare_strategies: list[StrategyIdLiteral] = Field(

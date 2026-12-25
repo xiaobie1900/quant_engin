@@ -479,8 +479,14 @@ class PositionManager:
         bar: Bar,
         recent_bars: list[Bar],
         advisor: PositionAdvisor | None = None,
+        timeframe_filter: str | None = None,
     ) -> tuple[list[OrderSpec], list[str]]:
-        """Update pending TTL, MFE/MAE, advisor hook (if registered), or legacy trailing/stops."""
+        """Update pending TTL, MFE/MAE, advisor hook (if registered), or legacy trailing/stops.
+
+        When ``timeframe_filter`` is provided (multi-TF per-symbol mode), only positions whose
+        ``plan.timeframe_pair`` matches ``timeframe_filter`` are updated, preventing fast TF bars
+        from polluting slower TF positions' bars_held counts or advisor state.
+        """
         new_orders: list[OrderSpec] = []
         cancel_ids: list[str] = []
         instrument = self._instruments.get(bar.symbol)
@@ -488,6 +494,8 @@ class PositionManager:
 
         for ctx in list(self.positions.values()):
             if ctx.plan.symbol != bar.symbol:
+                continue
+            if timeframe_filter is not None and ctx.plan.timeframe_pair != timeframe_filter:
                 continue
 
             if ctx.state is PositionState.PENDING_ENTRY:

@@ -589,6 +589,9 @@ def create_app(
             "default_strategy": cfg.strategy.default_strategy_id,
             "single_tf_strategies": ["pa_v2.1"],
             "strategy_exec_tfs": {k: v.value for k, v in cfg.strategy.strategy_exec_tfs.items()},
+            "strategy_exec_tfs_multi": {
+                k: [tf.value for tf in v] for k, v in cfg.strategy.strategy_exec_tfs_multi.items()
+            },
             "strategies": pa_strategies,
             "pa_strategy_meta": {k: PA_STRATEGY_META[k] for k in pa_strategies if k in PA_STRATEGY_META},
             "symbols": [
@@ -602,7 +605,7 @@ def create_app(
                 }
                 for s in cfg.symbols
             ],
-            "exec_timeframes": ["5m", "15m", "30m", "1h"],
+            "exec_timeframes": ["5m", "15m", "30m", "1h", "4h", "1d"],
             "ctx_timeframes": ["1h", "4h", "1d"],
             "slice_modes": [m.value for m in DataSliceMode],
             "parquet_cache": mgr.get_parquet_summary(),

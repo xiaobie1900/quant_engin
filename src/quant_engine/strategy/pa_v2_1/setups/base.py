@@ -17,7 +17,7 @@ ONE = Decimal("1")
 
 
 class BrooksSetupType(StrEnum):
-    """All 11 pluggable, individually toggleable Al Brooks single-TF setups."""
+    """All 12 pluggable, individually toggleable Al Brooks single-TF setups."""
 
     H2_L2_EMA = "H2_L2_EMA"
     H1_L1_TIGHT = "H1_L1_TIGHT"
@@ -30,6 +30,7 @@ class BrooksSetupType(StrEnum):
     MTR = "MTR"
     BO_FOLLOW_THROUGH = "BO_FOLLOW_THROUGH"
     TR_BREAKOUT = "TR_BREAKOUT"
+    COMPRESSION_BREAKOUT = "COMPRESSION_BREAKOUT"
 
 
 class TradeStyle(StrEnum):
@@ -145,3 +146,17 @@ def passes_brooks_discipline(
                 return False
 
     return True
+
+
+def is_overextended_from_ema(ev: BrooksEvalContext, side: Side) -> bool:
+    """Return True when bar close is stretched beyond max_ema_dist_atr * ATR from EMA20."""
+    max_dist = ev.cfg.max_ema_dist_atr
+    if max_dist <= ZERO:
+        return False
+    ema = ev.ctx.ema_value
+    atr = ev.ctx.atr_value
+    if ema is None or atr is None or atr <= ZERO:
+        return False
+    if side is Side.LONG:
+        return (ev.feat.bar.close - ema) > (atr * max_dist)
+    return (ema - ev.feat.bar.close) > (atr * max_dist)

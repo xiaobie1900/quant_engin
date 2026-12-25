@@ -98,6 +98,8 @@ def _serialize_backtest_report(report: BacktestReport, initial_equity: Decimal) 
         "total_trades": report.total_trades,
         "win_rate": round(float(report.win_rate) * 100.0, 2),
         "expectancy_r": round(float(report.expectancy_r), 4),
+        "profit_factor": round(float(report.profit_factor), 2),
+        "payoff_ratio": round(float(report.payoff_ratio), 2),
         "max_drawdown_r": round(float(report.max_drawdown_r), 3),
         "mfe_capture_ratio": round(float(report.mfe_capture_ratio) * 100.0, 2),
         "ending_equity": round(float(report.ending_equity), 2),
@@ -600,9 +602,9 @@ class WorkbenchTaskManager:
                             break
                         is_single_tf = strat_id == "pa_v2.1"
                         if strat_id == "pa_v1_mvp" and (req.mode == "compare" or explicit_exec_tf is None):
-                            strat_exec_tf = Timeframe.M5
+                            strat_exec_tfs = [Timeframe.M5]
                         else:
-                            strat_exec_tf = self._cfg.strategy.resolve_exec_tf(
+                            strat_exec_tfs = self._cfg.strategy.resolve_exec_tfs(
                                 strat_id, symbol, explicit_exec_tf
                             )
                         strat_ctx_tf: Timeframe | None = (
@@ -610,7 +612,11 @@ class WorkbenchTaskManager:
                             if is_single_tf
                             else (Timeframe.H1 if strat_id == "pa_v1_mvp" and req.mode == "compare" else (ctx_tf or Timeframe.H1))
                         )
-                        tf_pair = strat_exec_tf.value if is_single_tf else f"{strat_exec_tf.value}+{strat_ctx_tf.value}"
+                        tf_pair = (
+                            ",".join(tf.value for tf in strat_exec_tfs)
+                            if is_single_tf
+                            else f"{strat_exec_tfs[0].value}+{strat_ctx_tf.value}"
+                        )
                         self._append_log(job, f"[{symbol}] 运行 {strat_id} ({tf_pair}) 70/30 IS/OOS 回测...")
                         strat_level = req.strategy_level if strat_id == "pa_v2.1" else None
                         strat_risk = self._cfg.resolve_risk_config(
@@ -621,6 +627,21 @@ class WorkbenchTaskManager:
                             symbol=symbol,
                             asset_class=instrument.asset_class,
                             strategy_level=strat_level,
+                            exec_tf=strat_exec_tfs[0],
+                        )
+                        tf_params_map = (
+                            {
+                                tf.value: self._cfg.strategy.resolve_params(
+                                    strategy_id=strat_id,
+                                    symbol=symbol,
+                                    asset_class=instrument.asset_class,
+                                    strategy_level=strat_level,
+                                    exec_tf=tf,
+                                )
+                                for tf in strat_exec_tfs
+                            }
+                            if len(strat_exec_tfs) > 1
+                            else None
                         )
                         runner = BacktestRunner(
                             instrument=instrument,
@@ -628,10 +649,13 @@ class WorkbenchTaskManager:
                             initial_equity=initial_equity,
                             store=store,
                             strategy_id=strat_id,
-                            exec_tf=strat_exec_tf,
+                            exec_tf=strat_exec_tfs[0],
+                            exec_tfs=strat_exec_tfs,
                             ctx_tf=strat_ctx_tf,
                             strategy_params=resolved_params,
+                            tf_strategy_params=tf_params_map,
                             check_same_bar_sl=is_single_tf,
+                            conservative_same_bar=is_single_tf,
                             risk_level=req.risk_level,
                             strategy_level=strat_level,
                         )

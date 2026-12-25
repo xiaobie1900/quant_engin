@@ -71,6 +71,8 @@ class TradersEquationPlanner:
             return self._cfg.wr_bo_follow
         if setup_type is BrooksSetupType.TR_BREAKOUT:
             return self._cfg.wr_tr_breakout
+        if setup_type is BrooksSetupType.COMPRESSION_BREAKOUT:
+            return self._cfg.wr_comp_breakout
         # Reversals (MTR, Wedge, Double Top/Bottom): lower prior win rate (~40-42%), require >= 2R swing reward
         return self._cfg.wr_reversal_2nd
 
@@ -292,7 +294,7 @@ class TradersEquationPlanner:
         )
 
         return TradePlan(
-            signal_id=f"pa21_{candidate.setup_type.value.lower()}_{bar.symbol}_{bar.ts_close}",
+            signal_id=f"pa21_{candidate.setup_type.value.lower()}_{bar.symbol}_{timeframe_label}_{bar.ts_close}",
             symbol=bar.symbol,
             side=side,
             scenario_tag=candidate.setup_type.value,

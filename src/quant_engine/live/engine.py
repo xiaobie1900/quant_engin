@@ -48,6 +48,7 @@ class LiveTradingEngine:
         ctx_tf: Timeframe | None = Timeframe.H1,
         risk_level: str | None = None,
         strategy_level: str | None = None,
+        exec_tfs: list[Timeframe] | None = None,
     ) -> None:
         self._cfg = config
         self._effective_risk = config.resolve_risk_config(risk_level, strategy_id=strategy_id)
@@ -64,35 +65,53 @@ class LiveTradingEngine:
         self._ctx_tf = None if strategy_id == "pa_v2.1" else ctx_tf
 
         self._engines: dict[str, StrategyEngineProtocol] = {}
-        self._exec_tfs_by_symbol: dict[str, Timeframe] = {}
+        self._engines_by_symbol: dict[str, list[StrategyEngineProtocol]] = {}
+        self._exec_tfs_by_symbol: dict[str, list[Timeframe]] = {}
+        explicit_tf_arg: list[Timeframe] | Timeframe | None = exec_tfs if exec_tfs else exec_tf
         for sym, inst in self._instruments.items():
-            sym_exec_tf = config.strategy.resolve_exec_tf(
+            sym_tfs = config.strategy.resolve_exec_tfs(
                 strategy_id=strategy_id,
                 symbol=sym,
-                explicit_tf=exec_tf,
+                explicit_tfs=explicit_tf_arg,
             )
-            self._exec_tfs_by_symbol[sym] = sym_exec_tf
-            resolved_params = config.strategy.resolve_params(
-                strategy_id=strategy_id,
-                symbol=sym,
-                asset_class=inst.asset_class,
-                strategy_level=self._strategy_level,
-            )
-            extra_kwargs = {"scenarios": scenarios} if (strategy_id == "pa_v1_mvp" and scenarios is not None) else {}
-            self._engines[sym] = default_strategy_registry.create(
-                strategy_id,
-                symbol=sym,
-                exec_tf=sym_exec_tf,
-                ctx_tf=self._ctx_tf,
-                params=resolved_params,
-                **extra_kwargs,
-            )
+            sym_tfs = sorted(list(dict.fromkeys(sym_tfs)), key=lambda tf: tf.interval_ms)
+            self._exec_tfs_by_symbol[sym] = sym_tfs
+            sym_engines: list[StrategyEngineProtocol] = []
+            for tf in sym_tfs:
+                resolved_params = config.strategy.resolve_params(
+                    strategy_id=strategy_id,
+                    symbol=sym,
+                    asset_class=inst.asset_class,
+                    strategy_level=self._strategy_level,
+                    exec_tf=tf,
+                )
+                extra_kwargs = (
+                    {"scenarios": scenarios} if (strategy_id == "pa_v1_mvp" and scenarios is not None) else {}
+                )
+                sym_engines.append(
+                    default_strategy_registry.create(
+                        strategy_id,
+                        symbol=sym,
+                        exec_tf=tf,
+                        ctx_tf=self._ctx_tf,
+                        params=resolved_params,
+                        **extra_kwargs,
+                    )
+                )
+            self._engines_by_symbol[sym] = sym_engines
+            # Primary engine alias preserved for backward compatibility (adopted plan & preview snapshot)
+            self._engines[sym] = sym_engines[0]
 
-        unique_labels = list(dict.fromkeys(eng.timeframe_label for eng in self._engines.values()))
+        sym_tf_labels = {
+            s: (",".join(e.timeframe_label for e in engs) if len(engs) > 1 else engs[0].timeframe_label)
+            for s, engs in self._engines_by_symbol.items()
+            if engs
+        }
+        unique_labels = list(dict.fromkeys(sym_tf_labels.values()))
         if len(unique_labels) == 1:
             self._tf_label = unique_labels[0]
-        elif self._engines:
-            self._tf_label = "/".join(f"{s}:{eng.timeframe_label}" for s, eng in self._engines.items())
+        elif sym_tf_labels:
+            self._tf_label = "/".join(f"{s}:{lbl}" for s, lbl in sym_tf_labels.items())
         else:
             fallback_tf = exec_tf or Timeframe.M5
             self._tf_label = f"{fallback_tf.value}+{self._ctx_tf.value}" if self._ctx_tf is not None else fallback_tf.value
@@ -102,14 +121,18 @@ class LiveTradingEngine:
         mode_label = "模拟盘(DRY-RUN)" if dry_run else ("模拟盘连续实录" if self._env_mode is EnvMode.DEMO else "实盘连续实录")
         self._run_name = run_name or f"{mode_label} [{strategy_id} {self._tf_label}]"
 
-        self._resamplers = {
-            sym: MultiTimeframeResampler(
+        self._resamplers: dict[str, MultiTimeframeResampler] = {}
+        for sym in self._instruments:
+            req_tfs: list[Timeframe] = []
+            for eng in self._engines_by_symbol[sym]:
+                for rtf in eng.required_timeframes():
+                    if rtf not in req_tfs:
+                        req_tfs.append(rtf)
+            self._resamplers[sym] = MultiTimeframeResampler(
                 sym,
                 base_tf=Timeframe.M5,
-                target_tfs=self._engines[sym].required_timeframes(),
+                target_tfs=tuple(req_tfs),
             )
-            for sym in self._instruments
-        }
 
         self._gate = PortfolioRiskGate(self._effective_risk, self._instruments)
         self._oms = PositionManager(self._instruments)
@@ -143,11 +166,14 @@ class LiveTradingEngine:
                         {
                             "strategy_id": strategy_id,
                             "exec_tf": exec_tf.value if exec_tf is not None else None,
-                            "exec_tfs_by_symbol": {s: tf.value for s, tf in self._exec_tfs_by_symbol.items()},
+                            "exec_tfs_by_symbol": {
+                                s: [tf.value for tf in tfs] for s, tfs in self._exec_tfs_by_symbol.items()
+                            },
                             "ctx_tf": self._ctx_tf.value if self._ctx_tf is not None else None,
                             "timeframe_label": self._tf_label,
                             "risk_level": self._risk_level,
                             "strategy_level": self._strategy_level,
+                            "sizing_mode": self._effective_risk.sizing_mode,
                             "max_leverage": str(self._effective_risk.max_leverage),
                             "dry_run": dry_run,
                         }
@@ -156,18 +182,21 @@ class LiveTradingEngine:
             )
 
     def warmup(self, symbol: str, historical_5m_bars: list[Bar]) -> None:
-        """Warm up context/execution indicators and KeyZones without placing orders."""
+        """Warm up context/execution indicators across all configured timeframes without placing orders."""
         resampler = self._resamplers[symbol]
-        engine = self._engines[symbol]
+        engines = self._engines_by_symbol[symbol]
         inst = self._instruments[symbol]
         for bar in historical_5m_bars:
             emitted = resampler.on_bar(bar)
-            ctx_bar = emitted.get(engine.ctx_tf) if engine.ctx_tf is not None else None
-            if ctx_bar is not None:
-                engine.on_context_bar(ctx_bar)
-            exec_bar = emitted.get(engine.exec_tf)
-            if exec_bar is not None:
-                engine.on_exec_bar(exec_bar, inst, f"warmup_{symbol}_{exec_bar.ts_close}")
+            for engine in engines:
+                ctx_bar = emitted.get(engine.ctx_tf) if engine.ctx_tf is not None else None
+                if ctx_bar is not None:
+                    engine.on_context_bar(ctx_bar)
+                exec_bar = emitted.get(engine.exec_tf)
+                if exec_bar is not None:
+                    engine.on_exec_bar(
+                        exec_bar, inst, f"warmup_{symbol}_{engine.timeframe_label}_{exec_bar.ts_close}"
+                    )
             self._last_bar_open[symbol] = max(self._last_bar_open.get(symbol, 0), bar.ts_open)
         if self._store is not None and historical_5m_bars:
             # Persist recent warmup bars so the live review chart displays context immediately
@@ -220,7 +249,10 @@ class LiveTradingEngine:
         now_ms = int(time.time() * 1000)
         report = self._reconciler.reconcile(reason=reason, now_ts_ms=now_ms)
         try:
-            self._account.equity = self._executor.get_account_equity()
+            new_eq = self._executor.get_account_equity()
+            self._account.equity = new_eq
+            if new_eq > self._account.peak_equity:
+                self._account.peak_equity = new_eq
         except Exception:
             pass
         title, body = format_perp_reconcile_summary(
@@ -257,21 +289,18 @@ class LiveTradingEngine:
             self._store.save_bar(bar, run_id=self.run_id)
 
         resampler = self._resamplers[bar.symbol]
-        engine = self._engines[bar.symbol]
+        engines = self._engines_by_symbol[bar.symbol]
+        is_multi_tf = len(engines) > 1
+        primary_engine = engines[0]
 
         emitted = resampler.on_bar(bar)
-        ctx_bar = emitted.get(engine.ctx_tf) if engine.ctx_tf is not None else None
-        if ctx_bar is not None:
-            engine.on_context_bar(ctx_bar)
-            if self._store is not None:
-                self._store.save_bar(ctx_bar, run_id=self.run_id)
-
-        exec_bar = emitted.get(engine.exec_tf)
-        if exec_bar is not None and exec_bar.timeframe is not Timeframe.M5 and self._store is not None:
-            self._store.save_bar(exec_bar, run_id=self.run_id)
+        if self._store is not None:
+            for c_tf, c_bar in emitted.items():
+                if c_tf is not Timeframe.M5:
+                    self._store.save_bar(c_bar, run_id=self.run_id)
 
         bar_time_utc = datetime.fromtimestamp(bar.ts_close / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        snap_preview = engine.build_snapshot(f"preview_{bar.ts_close}", bar.ts_close)
+        snap_preview = primary_engine.build_snapshot(f"preview_{bar.ts_close}", bar.ts_close)
         print(
             f"[BAR][{source}] {bar_time_utc} {bar.symbol} close={bar.close} "
             f"regime={snap_preview.regime.value} active_pos={len(self._oms.active_positions())}",
@@ -282,95 +311,108 @@ class LiveTradingEngine:
         if self._reconciler.is_reconciling:
             return
 
-        if exec_bar is None:
-            return
-
-        # Update active position state machines strictly on closed exec_tf bars
-        # (prevents 5m bars from polluting single-TF 30m/1h ChartContext or bars_held counts)
-        oms_orders, oms_cancels = self._oms.on_bar(
-            exec_bar, list(engine.exec_bars), advisor=engine.position_advisor
-        )
-        if not self._dry_run:
-            for cid in oms_cancels:
-                self._executor.cancel_order(bar.symbol, cid)
-            for ord_spec in oms_orders:
-                if self._store is not None:
-                    self._store.save_order(ord_spec, run_id=self.run_id)
-                self._executor.place_order(ord_spec)
-
-        # Evaluate strategy engine on closed execution-timeframe bar
-        snapshot_id = f"live_{bar.symbol}_{exec_bar.ts_close}"
         instrument = self._instruments[bar.symbol]
-        plans = engine.on_exec_bar(exec_bar, instrument, snapshot_id)
-        for plan in plans:
-            evaluation = self._gate.evaluate(
-                plan=plan,
-                account=self._account,
-                active_positions=self._oms.active_positions(),
-                zone_registry=engine.zone_registry,
-                current_price=exec_bar.close,
-                now_ts_ms=exec_bar.ts_close,
-                opposing_level_provider=engine.opposing_level_provider,
+        for engine in engines:
+            ctx_bar = emitted.get(engine.ctx_tf) if engine.ctx_tf is not None else None
+            if ctx_bar is not None:
+                engine.on_context_bar(ctx_bar)
+
+            exec_bar = emitted.get(engine.exec_tf)
+            if exec_bar is None:
+                continue
+
+            # Update active position state machines strictly on closed exec_tf bars
+            # (timeframe_filter guarantees multi-TF isolation on the same symbol)
+            oms_orders, oms_cancels = self._oms.on_bar(
+                exec_bar,
+                list(engine.exec_bars),
+                advisor=engine.position_advisor,
+                timeframe_filter=(engine.timeframe_label if is_multi_tf else None),
             )
+            if not self._dry_run:
+                for cid in oms_cancels:
+                    self._executor.cancel_order(bar.symbol, cid)
+                for ord_spec in oms_orders:
+                    if self._store is not None:
+                        self._store.save_order(ord_spec, run_id=self.run_id)
+                    self._executor.place_order(ord_spec)
 
-            if self._store is not None:
-                self._store.save_context_snapshot(
-                    engine.build_snapshot(snapshot_id, exec_bar.ts_close), run_id=self.run_id
-                )
-                self._store.save_signal(
-                    SignalRecord(
-                        signal_id=plan.signal_id,
-                        ts_event=plan.ts_event,
-                        symbol=plan.symbol,
-                        source=plan.source,
-                        scenario_tag=plan.scenario_tag,
-                        plan_json=json.dumps(asdict(plan), default=str),
-                        risk_decision=evaluation.decision,
-                        reject_reason=evaluation.reject_reason,
-                        strategy_id=engine.strategy_id,
-                        strategy_version=engine.strategy_version,
-                        timeframe_pair=engine.timeframe_label,
-                        signal_rationale_json=(
-                            json.dumps(plan.rationale.to_dict(), ensure_ascii=False)
-                            if plan.rationale is not None
-                            else "{}"
-                        ),
-                    ),
-                    run_id=self.run_id,
+            # Evaluate strategy engine on closed execution-timeframe bar
+            snapshot_id = (
+                f"live_{bar.symbol}_{engine.timeframe_label}_{exec_bar.ts_close}"
+                if is_multi_tf
+                else f"live_{bar.symbol}_{exec_bar.ts_close}"
+            )
+            plans = engine.on_exec_bar(exec_bar, instrument, snapshot_id)
+            for plan in plans:
+                evaluation = self._gate.evaluate(
+                    plan=plan,
+                    account=self._account,
+                    active_positions=self._oms.active_positions(),
+                    zone_registry=engine.zone_registry,
+                    current_price=exec_bar.close,
+                    now_ts_ms=exec_bar.ts_close,
+                    opposing_level_provider=engine.opposing_level_provider,
                 )
 
-            if evaluation.decision is RiskDecision.APPROVED:
-                _, entry_order = self._oms.submit_plan(plan, evaluation.approved_quantity, exec_bar.ts_close)
                 if self._store is not None:
-                    self._store.save_order(entry_order, run_id=self.run_id)
-                if not self._dry_run:
-                    self._executor.place_order(entry_order)
-                sig_title, sig_body = format_perp_signal_alert(
-                    mode_label=self._mode_label,
-                    strategy_id=engine.strategy_id,
-                    timeframe_label=engine.timeframe_label,
-                    symbol=plan.symbol,
-                    side=plan.side.value,
-                    scenario_tag=plan.scenario_tag,
-                    quantity=evaluation.approved_quantity,
-                    entry_price=plan.entry_spec.entry_price,
-                    order_type=plan.entry_spec.order_type.value,
-                    stop_loss=plan.initial_stop_loss,
-                    take_profit=plan.exit_policy.take_profit_price or plan.exit_policy.partial_tp_price,
-                    exit_mode=plan.exit_policy.exit_mode.value,
-                    risk_amount=evaluation.risk_amount,
-                    ts_event=exec_bar.ts_close,
-                    equity=self._account.equity,
-                    leverage=self._effective_risk.max_leverage,
-                    leverage_source="配置",
-                )
-                self._notifier.send(sig_title, sig_body)
-            else:
-                print(
-                    f"[REJECT] {bar_time_utc} {plan.symbol} {plan.scenario_tag} "
-                    f"reason={evaluation.reject_reason}",
-                    flush=True,
-                )
+                    self._store.save_context_snapshot(
+                        engine.build_snapshot(snapshot_id, exec_bar.ts_close), run_id=self.run_id
+                    )
+                    self._store.save_signal(
+                        SignalRecord(
+                            signal_id=plan.signal_id,
+                            ts_event=plan.ts_event,
+                            symbol=plan.symbol,
+                            source=plan.source,
+                            scenario_tag=plan.scenario_tag,
+                            plan_json=json.dumps(asdict(plan), default=str),
+                            risk_decision=evaluation.decision,
+                            reject_reason=evaluation.reject_reason,
+                            strategy_id=engine.strategy_id,
+                            strategy_version=engine.strategy_version,
+                            timeframe_pair=engine.timeframe_label,
+                            signal_rationale_json=(
+                                json.dumps(plan.rationale.to_dict(), ensure_ascii=False)
+                                if plan.rationale is not None
+                                else "{}"
+                            ),
+                        ),
+                        run_id=self.run_id,
+                    )
+
+                if evaluation.decision is RiskDecision.APPROVED:
+                    _, entry_order = self._oms.submit_plan(plan, evaluation.approved_quantity, exec_bar.ts_close)
+                    if self._store is not None:
+                        self._store.save_order(entry_order, run_id=self.run_id)
+                    if not self._dry_run:
+                        self._executor.place_order(entry_order)
+                    sig_title, sig_body = format_perp_signal_alert(
+                        mode_label=self._mode_label,
+                        strategy_id=engine.strategy_id,
+                        timeframe_label=engine.timeframe_label,
+                        symbol=plan.symbol,
+                        side=plan.side.value,
+                        scenario_tag=plan.scenario_tag,
+                        quantity=evaluation.approved_quantity,
+                        entry_price=plan.entry_spec.entry_price,
+                        order_type=plan.entry_spec.order_type.value,
+                        stop_loss=plan.initial_stop_loss,
+                        take_profit=plan.exit_policy.take_profit_price or plan.exit_policy.partial_tp_price,
+                        exit_mode=plan.exit_policy.exit_mode.value,
+                        risk_amount=evaluation.risk_amount,
+                        ts_event=exec_bar.ts_close,
+                        equity=self._account.equity,
+                        leverage=self._effective_risk.max_leverage,
+                        leverage_source="配置",
+                    )
+                    self._notifier.send(sig_title, sig_body)
+                else:
+                    print(
+                        f"[REJECT] {bar_time_utc} {plan.symbol} [{plan.timeframe_pair}] {plan.scenario_tag} "
+                        f"reason={evaluation.reject_reason}",
+                        flush=True,
+                    )
 
     async def _poll_latest_closed_bars(self, fetcher: BinanceHistoryFetcher) -> None:
         m5_ms = Timeframe.M5.interval_ms

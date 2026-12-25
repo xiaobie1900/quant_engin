@@ -33,6 +33,7 @@ def _print_report(label: str, report: BacktestReport, initial_equity: Decimal) -
         f"Bars: {report.total_bars} | Signals: {report.total_signals} "
         f"(Approved: {report.approved_signals}, Rejected: {report.rejected_signals}) | "
         f"Trades: {report.total_trades} | WinRate: {report.win_rate * 100:.1f}% | "
+        f"Payoff: {report.payoff_ratio:.2f} | PF: {report.profit_factor:.2f} | "
         f"Exp(R): {report.expectancy_r:+.3f} | MaxDD(R): {report.max_drawdown_r:.2f} | "
         f"MFE Capture: {report.mfe_capture_ratio:.2f} | "
         f"Equity: {report.ending_equity:.2f} USDT ({ret_pct:+.2f}%)"
@@ -150,15 +151,27 @@ def _load_or_fetch_bars(
     return bars
 
 
+def _parse_exec_tfs_arg(raw: str | None) -> list[Timeframe] | None:
+    if not raw or not raw.strip():
+        return None
+    items = [Timeframe(tok.strip()) for tok in raw.split(",") if tok.strip()]
+    return list(dict.fromkeys(items)) if items else None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run PA 70/30 IS/OOS backtest or A/B comparison.")
-    parser.add_argument("--symbols", nargs="+", default=["BTCUSDT", "ETHUSDT"], help="Symbols to backtest")
+    parser.add_argument(
+        "--symbols",
+        nargs="+",
+        default=None,
+        help="Symbols to backtest (omit to use all symbols configured in YAML)",
+    )
     parser.add_argument("--strategy", default="pa_v1_mvp", help="Strategy ID (pa_v1_mvp | pa_v2 | pa_v2.1)")
     parser.add_argument("--compare", nargs="+", default=None, help="Run A/B comparison across strategies, e.g. --compare pa_v2 pa_v2.1")
     parser.add_argument(
         "--exec-tf",
         default=None,
-        help="Execution timeframe (5m, 15m, 30m, 1h; omit to use strategy/symbol configured default)",
+        help="Execution timeframe(s), e.g. 15m or 15m,1h (omit to use strategy/symbol configured exec_tfs)",
     )
     parser.add_argument("--ctx-tf", default=None, help="Context timeframe (1h, 4h, 1d; optional for single-TF strategies like pa_v2.1)")
     parser.add_argument(
@@ -191,6 +204,7 @@ def main() -> None:
     cfg = AppConfig.from_yaml(args.config)
     effective_risk = cfg.resolve_risk_config(args.risk_level)
     instruments = cfg.instrument_map()
+    target_symbols = args.symbols if args.symbols else list(instruments.keys())
     fetcher = BinanceHistoryFetcher(proxy_config=cfg.proxy, binance_config=cfg.binance)
     pq_store = ParquetBarStore(cfg.storage.parquet_dir)
     store = None if args.no_save_db else SQLiteStore(cfg.storage.db_path_for(EnvMode.BACKTEST))
@@ -198,17 +212,17 @@ def main() -> None:
     run_tag = datetime.now(timezone.utc).strftime("%m%d_%H%M%S")
     print(
         f"Risk Profile: {args.risk_level or 'yaml-default'} "
-        f"(risk={effective_risk.risk_per_trade_pct}, lev={effective_risk.max_leverage}x, "
+        f"(mode={effective_risk.sizing_mode}, risk={effective_risk.risk_per_trade_pct}, lev={effective_risk.max_leverage}x, "
         f"fee_cap={effective_risk.max_fee_to_risk_ratio}, daily_limit={effective_risk.daily_loss_limit_pct}) | "
         f"PA_V2.1 Strategy Profile: {args.strategy_level or 'active_snapshots'}"
     )
 
-    explicit_exec_tf = Timeframe(args.exec_tf) if args.exec_tf else None
+    explicit_exec_tfs = _parse_exec_tfs_arg(args.exec_tf)
     ctx_tf = Timeframe(args.ctx_tf) if args.ctx_tf else None
     strategy_list = args.compare if args.compare else [args.strategy]
 
     try:
-        for symbol in args.symbols:
+        for symbol in target_symbols:
             print(f"\n==========================================")
             print(f"Symbol: {symbol}")
             bars = _load_or_fetch_bars(
@@ -224,10 +238,10 @@ def main() -> None:
 
             for strat_id in strategy_list:
                 is_single_tf = strat_id == "pa_v2.1"
-                if strat_id == "pa_v1_mvp" and (args.compare or explicit_exec_tf is None):
-                    strat_exec_tf = Timeframe.M5
+                if strat_id == "pa_v1_mvp" and (args.compare or explicit_exec_tfs is None):
+                    strat_exec_tfs = [Timeframe.M5]
                 else:
-                    strat_exec_tf = cfg.strategy.resolve_exec_tf(strat_id, symbol, explicit_exec_tf)
+                    strat_exec_tfs = cfg.strategy.resolve_exec_tfs(strat_id, symbol, explicit_exec_tfs)
                 strat_ctx_tf: Timeframe | None = (
                     None
                     if is_single_tf
@@ -240,6 +254,21 @@ def main() -> None:
                     symbol=symbol,
                     asset_class=instrument.asset_class,
                     strategy_level=strat_level,
+                    exec_tf=strat_exec_tfs[0],
+                )
+                tf_params_map = (
+                    {
+                        tf.value: cfg.strategy.resolve_params(
+                            strategy_id=strat_id,
+                            symbol=symbol,
+                            asset_class=instrument.asset_class,
+                            strategy_level=strat_level,
+                            exec_tf=tf,
+                        )
+                        for tf in strat_exec_tfs
+                    }
+                    if len(strat_exec_tfs) > 1
+                    else None
                 )
                 runner = BacktestRunner(
                     instrument=instrument,
@@ -247,10 +276,13 @@ def main() -> None:
                     initial_equity=initial_equity,
                     store=store,
                     strategy_id=strat_id,
-                    exec_tf=strat_exec_tf,
+                    exec_tf=strat_exec_tfs[0],
+                    exec_tfs=strat_exec_tfs,
                     ctx_tf=strat_ctx_tf,
                     strategy_params=resolved_params,
+                    tf_strategy_params=tf_params_map,
                     check_same_bar_sl=is_single_tf,
+                    conservative_same_bar=is_single_tf,
                     risk_level=args.risk_level,
                     strategy_level=strat_level,
                 )
