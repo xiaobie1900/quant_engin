@@ -255,20 +255,6 @@ class LiveTradingEngine:
                 self._account.peak_equity = new_eq
         except Exception:
             pass
-        has_changes = bool(
-            report.adopted_ghost_positions
-            or report.settled_offline_closes
-            or report.restored_sl_orders
-            or report.restored_tp_orders
-            or report.canceled_stale_orders
-        )
-        # Transient WS reconnects with zero state drift should not spam alerts or mimic process restarts
-        if reason.upper() not in ("STARTUP", "INITIAL") and not has_changes:
-            print(
-                f"[RECONCILE] {reason} 无状态偏差（equity={self._account.equity:,.2f} U），静默跳过推送",
-                flush=True,
-            )
-            return
         title, body = format_perp_reconcile_summary(
             mode_label=self._mode_label,
             reason=reason,

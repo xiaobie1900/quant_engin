@@ -232,7 +232,7 @@ def test_binance_demo_cancel_order_ignores_unknown_order_2011(monkeypatch) -> No
         ex.cancel_order("ETHUSDT", "cid_err")
 
 
-def test_live_engine_silences_clean_ws_reconnect_notify(tmp_path) -> None:
+def test_live_engine_notifies_on_clean_ws_reconnect(tmp_path) -> None:
     import asyncio
 
     from quant_engine.adapters.execution_base import ExecutionAdapter
@@ -268,7 +268,7 @@ def test_live_engine_silences_clean_ws_reconnect_notify(tmp_path) -> None:
             self.sent.append((title, message))
 
     cfg = AppConfig.from_yaml("config/settings.example.yaml")
-    store = SQLiteStore(tmp_path / "demo_silent.db")
+    store = SQLiteStore(tmp_path / "demo_notify.db")
     spy = _SpyNotifier()
     try:
         engine = LiveTradingEngine(
@@ -285,7 +285,8 @@ def test_live_engine_silences_clean_ws_reconnect_notify(tmp_path) -> None:
         assert "启动" in spy.sent[0][0]
 
         asyncio.run(engine.on_reconnect("WS_RECONNECT"))
-        # Clean reconnect with zero state drift must NOT send another alert
-        assert len(spy.sent) == 1
+        # User prefers receiving reconnect reconciliation alerts even when no state drifted
+        assert len(spy.sent) == 2
+        assert "重连" in spy.sent[1][0]
     finally:
         store.close()
