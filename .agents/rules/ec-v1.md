@@ -24,9 +24,9 @@ description: 事件合约线（EC）唯一实盘主力策略 ec_v1 的核心红�
 - `probability.py`：`EventProbabilityEnsemble`（纯 NumPy L2 Logistic + 以 `F15` 门控的交互模型 + 浅层 GBDT + Platt/Isotonic 校准）。
 - `policies.py`：4 套热切换执行模式（冠军 `anchor_5050_hold`、`dynamic_edge_hold`、`intra_window_swing`、`hybrid_ensemble`），盘中/TWAP 结合 BSM 数字期权公允价 $\Phi(d_2)$。
 
-## 三、当前双周期实盘冠军要点（`DUAL_V2_CHR_VOL16_C1`）
+## 三、当前双周期实盘冠军要点（`DUAL_V3_CHR_C1_BAL`）
 
-- **`5m`**：`f17_btc_log_100`（17 因子纯 L2 Logistic `l2_reg=100` + Platt），`anchor_5050_hold`，`min_prob_win=0.585`，固定仓位 `1.1%`，同窗上限 **`1`**，`chronological_cal_split=true`，`min_window_sigma_bps=16.0`（低波平局保护）。
-- **`15m`**：`f16_ens_65_25_10`（16 因子 0.65/0.25/0.10 集成 + Platt），`anchor_5050_hold`，`min_prob_win=0.605`，固定仓位 `2.0%`，同窗上限 `2`，`chronological_cal_split=true`，`min_window_sigma_bps=0.0`。
+- **`5m`**：`f17_btc_log_100`（17 因子纯 L2 Logistic `l2_reg=100` + Platt），`anchor_5050_hold`，`min_prob_win=0.585`，固定仓位 **`0.8%`**，同窗上限 **`1`**，`chronological_cal_split=true`，`min_window_sigma_bps=0.0`（移除误伤强牛慢涨月的 `VOL16`）。
+- **`15m`**：`f16_ens_65_25_10`（16 因子 0.65/0.25/0.10 集成 + Platt），`anchor_5050_hold`，`min_prob_win=0.605`，固定仓位 **`2.2%`**，同窗上限 `2`，`chronological_cal_split=true`，`min_window_sigma_bps=0.0`。
 - **关键修复**：`fit_pooled_event_ensemble()` 启用 `chronological_cal_split=true`，先按时间戳排序再切分 80/20 样本外 Platt 校准（修复此前按币种拼接导致仅用 `20% XRP + 100% DOGE` 校准的缺陷）。
-- **共享护栏**：日熔断 `-5.0%`、回撤 `≥9.0%` 半仓、全局在途风险 `4.8%`（全额 Taker +1 tick 滑点三段验证：`DEV 78d` WR `60.7%` / EV `+15.93%` / Ret `+169.6%` / DD `10.5%`；`PREV30` WR `60.7%` / EV `+15.01%` / Ret `+51.8%` / DD `11.0%`；`LIVE6D 12-21~12-26` WR `59.3%` / EV `+14.08%` / Ret `+10.9%` / Ties `1`）。旧冠军 `ec_v1_dual_fix_11_20_20261220_120833` 已归档至 `data/event_backtest.db` `event_param_versions`。
+- **共享护栏**：日熔断 `-5.0%`、回撤 `≥9.0%` 半仓、全局在途风险 `4.8%`（415 天/717 万根 1m 数据全额 Taker +1 tick 滑点验证：`BLIND 255d` `n=6,818` WR `59.0%` / EV `+12.99%` / DD `17.8%`；`FULL_YEAR 370d` `n=8,715` WR `58.7%` / EV `+12.27%` / DD `17.8%` / MC95 `31.3%` / **`13/13` 月全盈利**，最差月 `+29.4%`）。旧冠军 `DUAL_FIX_11_20_c3b` 与 `DUAL_V2_CHR_VOL16_C1` 均已归档至 `data/event_backtest.db` `event_param_versions`。

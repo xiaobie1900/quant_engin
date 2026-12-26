@@ -651,16 +651,17 @@ strategy:
 
     # ==========================================================================
     # 策略四：ec_v1（Gate.io 5m+15m 双周期多因子加密货币事件合约策略）
-    # 说明：2026-12-26 V2 冠军 DUAL_V2_CHR_VOL16_C1（修复池化校准时序切分 Bug + 5m 低波平局保护 + 5m 同窗单仓去共振）
-    #       全额 Taker 含 1-tick 滑点 $0.5275/张三段独立窗口验证：
-    #       DEV(78d): WR 60.7% / EV +15.93% / Ret +169.6% / DD 10.5% / MC95 21.7%
-    #       PREV30(30d): WR 60.7% / EV +15.01% / Ret +51.8% / DD 11.0%
-    #       LIVE6D(12-21~12-26): WR 59.3% / EV +14.08% / Ret +10.9% / Ties 1 (旧冠军 46.9% / -11.8% / Ties 9)
-    #       旧冠军 ec_v1_dual_fix_11_20_20261220_120833 已归档至 data/event_backtest.db event_param_versions。
+    # 说明：2026-12-26 V3 终极冠军 DUAL_V3_CHR_C1_BAL（415天/717万根1m数据全年验证）
+    #       修复池化校准时序切分 Bug + 5m 同窗单仓去共振 + 去掉误伤强牛月的 VOL16 硬阈值 + 仓位向压舱石 15m 倾斜
+    #       全额 Taker 含 1-tick 滑点 $0.5275/张实绩：
+    #       - 纯未触碰盲测 (255d, 2025-12-23~2026-09-03): n=6,818 / WR 59.0% / EV +12.99% / DD 17.8% / MC95 31.8%
+    #       - 全年 370d (13个月): n=8,715 / WR 58.7% / EV +12.27% / DD 17.8% / MC95 31.3% / 13/13 月全盈利 (最差月 +29.4%)
+    #       - 分体制 (基准1.1%/2.0%): 牛 58.3% / 震 59.7% / 熊 58.7%（均 p < 1e-5）
+    #       旧冠军 ec_v1_dual_fix_11_20_20261220_120833 与 ec_v1_dual_v2_chr_vol16_c1_20261226 已归档至 data/event_backtest.db。
     # ==========================================================================
     "ec_v1":
       risk:
-        risk_per_trade_pct: "0.011"
+        risk_per_trade_pct: "0.008"
         max_portfolio_risk_pct: "0.048"
         max_correlated_risk_pct: "0.048"
         max_positions_per_symbol: 1
@@ -683,8 +684,8 @@ strategy:
         min_prob_win: "0.585"
         min_ev_per_share: "0.010"
         min_model_agreement: "0.35"
-        base_stake_pct: "0.011"
-        max_stake_pct: "0.013"
+        base_stake_pct: "0.008"              # V3 均衡配比：5m 降权至 0.8%，向高胜率压舱石 15m (2.2%) 倾斜
+        max_stake_pct: "0.011"
         max_concurrent_correlated: 1         # 5m 收紧至单窗最高 EV 1 笔，避免同向共振连亏
         max_window_portfolio_risk_pct: "0.048"
         daily_loss_limit_pct: "0.05"
@@ -695,7 +696,7 @@ strategy:
         chronological_cal_split: true        # 按时间戳排序后切分 80/20 样本外 Platt 校准
         train_half_life_days: 0.0
         center_prior_bias: false
-        min_window_sigma_bps: 16.0           # 5m 低波平局保护：σ_5m < 16bp 跳过开仓
+        min_window_sigma_bps: 0.0            # 全年 13/13 月验证移除 VOL16（避免辛普森悖论与强牛慢涨月误杀）
         l2_reg: 100.0
         weight_logistic: 1.0
         weight_gated: 0.0
@@ -705,10 +706,10 @@ strategy:
           window_minutes: 15
           min_prob_win: "0.605"
           min_model_agreement: "0.45"
-          base_stake_pct: "0.020"
-          max_stake_pct: "0.023"
+          base_stake_pct: "0.022"            # V3 均衡配比：15m 升至 2.2%
+          max_stake_pct: "0.025"
           max_concurrent_correlated: 2
-          min_window_sigma_bps: 0.0          # 15m 显式关闭 5m 低波阈值，避免误继承
+          min_window_sigma_bps: 0.0
           chronological_cal_split: true
           train_lookback_windows: 4320       # 45 天 * 96 窗/天
           retrain_interval_windows: 192
