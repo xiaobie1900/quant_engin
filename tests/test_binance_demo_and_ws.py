@@ -205,3 +205,87 @@ def test_live_engine_adopts_existing_position_with_strategy_and_ignores_5m_bar_f
         assert len(btc_eng.exec_bars) == before_exec_bars
     finally:
         store.close()
+
+
+def test_binance_demo_cancel_order_ignores_unknown_order_2011(monkeypatch) -> None:
+    from quant_engine.config import BinanceConfig
+
+    ex = BinanceDemoExecutor(BinanceConfig(api_key="k", api_secret="s", use_demo=True))
+    calls: list[str] = []
+
+    def _fake_req(method, path, params=None):
+        calls.append(f"{method} {path}")
+        raise RuntimeError(f'Binance API error 400 on {method} {path}: {{"code":-2011,"msg":"Unknown order sent."}}')
+
+    monkeypatch.setattr(ex, "_signed_request", _fake_req)
+    # Must not raise when both /order and /algoOrder return -2011
+    ex.cancel_order("ETHUSDT", "cid_gone")
+    assert calls == ["DELETE /fapi/v1/order", "DELETE /fapi/v1/algoOrder"]
+
+    def _fake_other_err(method, path, params=None):
+        raise RuntimeError("Binance API error 500 on DELETE: internal error")
+
+    monkeypatch.setattr(ex, "_signed_request", _fake_other_err)
+    import pytest
+
+    with pytest.raises(RuntimeError, match="500"):
+        ex.cancel_order("ETHUSDT", "cid_err")
+
+
+def test_live_engine_silences_clean_ws_reconnect_notify(tmp_path) -> None:
+    import asyncio
+
+    from quant_engine.adapters.execution_base import ExecutionAdapter
+    from quant_engine.adapters.notifier import Notifier
+    from quant_engine.config import AppConfig
+    from quant_engine.live.engine import LiveTradingEngine
+    from quant_engine.storage.sqlite_store import SQLiteStore
+
+    class _EmptyExecutor(ExecutionAdapter):
+        def place_order(self, order: OrderSpec) -> str:
+            return "ex_1"
+
+        def cancel_order(self, symbol: str, client_order_id: str) -> None:
+            pass
+
+        def get_positions(self):
+            return []
+
+        def get_open_orders(self, symbol: str | None = None):
+            return []
+
+        def get_user_trades(self, symbol: str, start_time_ms: int | None = None):
+            return []
+
+        def get_account_equity(self) -> Decimal:
+            return Decimal("10000")
+
+    class _SpyNotifier(Notifier):
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, str]] = []
+
+        def send(self, title: str, message: str, level: str = "INFO") -> None:
+            self.sent.append((title, message))
+
+    cfg = AppConfig.from_yaml("config/settings.example.yaml")
+    store = SQLiteStore(tmp_path / "demo_silent.db")
+    spy = _SpyNotifier()
+    try:
+        engine = LiveTradingEngine(
+            config=cfg,
+            executor=_EmptyExecutor(),
+            store=store,
+            notifier=spy,
+            dry_run=False,
+            strategy_id="pa_v2.1",
+            exec_tf=Timeframe.H1,
+        )
+        asyncio.run(engine.on_reconnect("STARTUP"))
+        assert len(spy.sent) == 1
+        assert "启动" in spy.sent[0][0]
+
+        asyncio.run(engine.on_reconnect("WS_RECONNECT"))
+        # Clean reconnect with zero state drift must NOT send another alert
+        assert len(spy.sent) == 1
+    finally:
+        store.close()

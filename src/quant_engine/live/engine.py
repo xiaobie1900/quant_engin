@@ -255,6 +255,20 @@ class LiveTradingEngine:
                 self._account.peak_equity = new_eq
         except Exception:
             pass
+        has_changes = bool(
+            report.adopted_ghost_positions
+            or report.settled_offline_closes
+            or report.restored_sl_orders
+            or report.restored_tp_orders
+            or report.canceled_stale_orders
+        )
+        # Transient WS reconnects with zero state drift should not spam alerts or mimic process restarts
+        if reason.upper() not in ("STARTUP", "INITIAL") and not has_changes:
+            print(
+                f"[RECONCILE] {reason} 无状态偏差（equity={self._account.equity:,.2f} U），静默跳过推送",
+                flush=True,
+            )
+            return
         title, body = format_perp_reconcile_summary(
             mode_label=self._mode_label,
             reason=reason,
@@ -331,11 +345,33 @@ class LiveTradingEngine:
             )
             if not self._dry_run:
                 for cid in oms_cancels:
-                    self._executor.cancel_order(bar.symbol, cid)
+                    try:
+                        self._executor.cancel_order(bar.symbol, cid)
+                    except Exception as exc:
+                        print(
+                            f"[ERROR] 撤单异常（不中断行情流）: symbol={bar.symbol} cid={cid} err={exc}",
+                            flush=True,
+                        )
+                        self._notifier.send(
+                            f"⚠️ 撤单异常 | {bar.symbol}",
+                            f"client_order_id：{cid}\n原因：{exc}",
+                            level="WARNING",
+                        )
                 for ord_spec in oms_orders:
                     if self._store is not None:
                         self._store.save_order(ord_spec, run_id=self.run_id)
-                    self._executor.place_order(ord_spec)
+                    try:
+                        self._executor.place_order(ord_spec)
+                    except Exception as exc:
+                        print(
+                            f"[ERROR] 下单异常（不中断行情流）: symbol={bar.symbol} cid={ord_spec.client_order_id} err={exc}",
+                            flush=True,
+                        )
+                        self._notifier.send(
+                            f"🚨 下单异常 | {bar.symbol}",
+                            f"client_order_id：{ord_spec.client_order_id}\n原因：{exc}",
+                            level="ERROR",
+                        )
 
             # Evaluate strategy engine on closed execution-timeframe bar
             snapshot_id = (
@@ -386,7 +422,21 @@ class LiveTradingEngine:
                     if self._store is not None:
                         self._store.save_order(entry_order, run_id=self.run_id)
                     if not self._dry_run:
-                        self._executor.place_order(entry_order)
+                        try:
+                            self._executor.place_order(entry_order)
+                        except Exception as exc:
+                            print(
+                                f"[ERROR] 开仓下单异常（不中断行情流）: symbol={plan.symbol} "
+                                f"cid={entry_order.client_order_id} err={exc}",
+                                flush=True,
+                            )
+                            self._notifier.send(
+                                f"🚨 开仓下单异常 | {plan.symbol}",
+                                f"策略：{engine.strategy_id} ({engine.timeframe_label})\n"
+                                f"client_order_id：{entry_order.client_order_id}\n原因：{exc}",
+                                level="ERROR",
+                            )
+                            continue
                     sig_title, sig_body = format_perp_signal_alert(
                         mode_label=self._mode_label,
                         strategy_id=engine.strategy_id,

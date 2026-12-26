@@ -131,6 +131,12 @@ class BinanceDemoExecutor(ExecutionAdapter):
         data = self._signed_request("POST", "/fapi/v1/order", params)
         return str(data.get("orderId", ""))
 
+    @staticmethod
+    def _is_unknown_order_error(exc: Exception) -> bool:
+        """Return True when Binance reports order already gone/filled/canceled (-2011)."""
+        msg = str(exc)
+        return '"code":-2011' in msg or '"code": -2011' in msg or "Unknown order sent" in msg
+
     def cancel_order(self, symbol: str, client_order_id: str) -> None:
         try:
             self._signed_request(
@@ -138,12 +144,22 @@ class BinanceDemoExecutor(ExecutionAdapter):
                 "/fapi/v1/order",
                 {"symbol": symbol, "origClientOrderId": client_order_id},
             )
-        except RuntimeError:
-            self._signed_request(
-                "DELETE",
-                "/fapi/v1/algoOrder",
-                {"symbol": symbol, "clientAlgoId": client_order_id},
-            )
+        except RuntimeError as first_exc:
+            try:
+                self._signed_request(
+                    "DELETE",
+                    "/fapi/v1/algoOrder",
+                    {"symbol": symbol, "clientAlgoId": client_order_id},
+                )
+            except RuntimeError as algo_exc:
+                # Canceling an already-filled/canceled order is idempotent; do not tear down WS loop
+                if self._is_unknown_order_error(algo_exc) and self._is_unknown_order_error(first_exc):
+                    print(
+                        f"[ORDER] 撤单跳过（订单已不存在/-2011）: symbol={symbol} client_order_id={client_order_id}",
+                        flush=True,
+                    )
+                    return
+                raise
 
     def get_positions(self) -> list[ExchangePosition]:
         rows = self._signed_request("GET", "/fapi/v2/positionRisk")
