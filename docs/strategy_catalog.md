@@ -1,15 +1,10 @@
----
-trigger: always_on
-description: Quant Engine 双产品线策略手册：重点详解永续主力 pa_v2.1 与事件主力 ec_v1，低权重归档 pa_v1_mvp / pa_v2
----
-
-# Quant Engine 策略与子策略明细手册
+# Quant Engine 双产品线策略明细手册
 
 > **演进路线与维护权重**：
-> - **永续合约线（PA）**：后续实盘与维护升级**仅聚焦 `pa_v2.1`**；
-> - **事件合约线（EC）**：后续实盘与维护升级**仅聚焦 `ec_v1`**；
-> - `pa_v1_mvp` 与 `pa_v2` 已冻结归档（低权重），仅用于接口兼容与历史回归对比。
-> - 架构总览见 `.agents/rules/architecture-principles.md`；全量参数与术语见 `docs/glossary_and_strategy_params.md`。
+> - **永续合约线（PA · Binance USDS-M）**：唯一实盘与持续演进主力为 **`pa_v2.1`**；
+> - **事件合约线（EC · Gate.io `5m+15m`）**：唯一实盘与持续演进主力为 **`ec_v1`**；
+> - `pa_v1_mvp` 与 `pa_v2` 已冻结归档（低权重），仅保留接口兼容与历史回归对比。
+> - 架构总览见 `.agents/rules/architecture-principles.md`；术语与全量参数见 `docs/glossary_and_strategy_params.md`；CLI 与运维见 `docs/mvp/runbook.md`。
 
 ---
 
@@ -29,7 +24,7 @@ description: Quant Engine 双产品线策略手册：重点详解永续主力 pa
 | **L5 交易者方程** | `traders_equation.py` (`TradersEquationPlanner`) | 按 `(Setup × Cycle)` 查先验胜率 $P$（9 档可进化先验 `wr_*`）；SL 几何受 `sl_buffer_atr`、`min_sl_atr`、`max_sl_atr` 约束；支持 3 种入场模式（`entry_order_mode`: `stop` 突破单 / `market_close` 收盘市价 / `limit_pullback` 按 `limit_entry_retrace` 挂 Maker 限价单 + `entry_ttl_bars`）与 2 种波段出场（`swing_exit_mode`: `partial_trail` 分批平仓+追踪 / `fixed_tp` 固定止盈）；扣双边费率滑点校验净期望 $P\cdot R_{\text{net}}-(1-P)\cdot \text{Risk}_{\text{net}}\ge \text{min\_ev\_r}$，生成带周期标签 `signal_id` 的 `TradePlan` 与中文 `PlanRationale`。 |
 | **L6 主动持仓顾问** | `advisor.py` (`PaV21PositionAdvisor`) | 每根收盘 K 线向 OMS 输出主动指令：保本移动（`be_trigger_r` + `be_fee_buffer_r`）、**利润棘轮锁定**（`profit_lock_trigger_r` -> 锁 `+profit_lock_sl_r`，事件码 `ADVISOR_PROFIT_LOCK`）、MFE 时间止损（`time_stop_bars` / `time_stop_min_mfe_r`）、Always-In 翻转离场（`enable_ai_flip_exit`）、连续强反向 K 离场（`reversal_exit_adverse_bars` / `reversal_exit_max_bars_held`）、弱延续收紧（`enable_weak_ft_tighten`）及 `minor_swing`/`atr`/`ema` 三模式追踪止损。 |
 
-### 1.2 12 个 Brooks Setup 明细（`strategy/pa_v2_1/setups/`）
+### 1.2 12 个 Brooks Setup 明细（`src/quant_engine/strategy/pa_v2_1/setups/`）
 
 > 标 **★** 为当前 V2 实盘冠军启用的 3 大核心高盈亏比 Setup，其余默认可按消融/实验开关独立启停。
 
@@ -55,8 +50,9 @@ description: Quant Engine 双产品线策略手册：重点详解永续主力 pa
   - 启用 `H2_L2_EMA`（`enable_h3_l3_flag=true`）+ `BREAKOUT_PULLBACK` + `COMPRESSION_BREAKOUT`；
   - `entry_order_mode=limit_pullback`（回撤 `0.35` Maker 限价入场，TTL `4` 根）、`slow_ema_period=100`（`trend_only`）、`min_bars_between_signals=3`、`swing_target_r=3.80`、利润棘轮 `1.60R -> +0.80R`、`single_bar_bo_atr=1.40`、`min_sl_atr=2.80`、`comp_max_height_atr=2.00`。
 - **分品种周期与验证实绩**（`BTCUSDT: ["4h"]`，`ETH/XAU/XAG: ["4h", "1d"]`）：
-  - 封存盲测（后 25%）：`90` 笔、`WR 48.9%`、盈亏比 `1.92`、**PF `1.83`**、`+38.8R`、**`+60.3%`**、`MaxDD 10.4%`（`Ret/DD 5.78x`，4/4 标的盈利）；
-  - 全历史（100%）：`422` 笔、`WR 42.7%`、**PF `1.42`**、`+99.6R`、**`+179.3%`**、`MaxDD 19.3%`（`Ret/DD 9.29x`）；初代 V1 冠军已归档至 `param_versions` 与 `config/champion_history.json`。
+  - **开发集（前 75%）**：`325` 笔、`WR 40.9%`、盈亏比 `1.96`、**PF `1.36`**、`+70.6R`、**`+109.8%`**、`MaxDD 19.3%`（`Ret/DD 5.69x`，4/4 标的盈利）；
+  - **封存盲测（后 25%）**：`90` 笔、`WR 48.9%`、盈亏比 `1.92`、**PF `1.83`**、`+38.8R`、**`+60.3%`**、`MaxDD 10.4%`（`Ret/DD 5.78x`，4/4 标的盈利：`BTC +2.9%/PF 1.11`、`ETH +27.6%/PF 2.26`、`XAU +4.1%/PF 2.15`、`XAG +13.7%/PF 2.93`）；
+  - **全历史（100%）**：`422` 笔、`WR 42.7%`、**PF `1.42`**、`+99.6R`、**`+179.3%`**、`MaxDD 19.3%`（`Ret/DD 9.29x`）；初代 V1 冠军已归档至 `param_versions` 与 `config/champion_history.json`。
 
 ---
 
