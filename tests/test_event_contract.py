@@ -412,3 +412,61 @@ def test_multi_horizon_runner_chronological_causality() -> None:
     assert rep.trades[0].regime_tag == "5m"
     assert rep.trades[1].regime_tag == "15m"
     assert rep.trades[0].exit_ts < rep.trades[1].exit_ts
+
+
+def test_probability_ensemble_center_prior_bias_and_sample_weight() -> None:
+    """center_prior_bias must shrink logistic/Platt intercepts toward zero on skewed regimes."""
+    rng = np.random.default_rng(7)
+    X = rng.normal(0.0, 1.0, size=(500, 4))
+    # Strongly skewed DOWN labels (simulating a prolonged bear training window)
+    logits = -0.55 + 0.8 * X[:, 0]
+    y = (rng.uniform(0.0, 1.0, size=500) < (1.0 / (1.0 + np.exp(-logits)))).astype(np.float64)
+
+    ens_free = EventProbabilityEnsemble(l2_reg=20.0, weight_logistic=1.0, weight_gated=0.0, weight_gbdt=0.0)
+    ens_free.fit(X, y, center_prior_bias=False)
+    ens_centered = EventProbabilityEnsemble(l2_reg=20.0, weight_logistic=1.0, weight_gated=0.0, weight_gbdt=0.0)
+    ens_centered.fit(X, y, center_prior_bias=True)
+
+    assert abs(ens_free._m_log.bias) > 0.20
+    assert abs(ens_centered._m_log.bias) < 0.01
+    assert ens_centered._calibrator.b == 0.0
+
+    # Time-decay sample weights must shift mean prediction toward recent half (all UP in second half)
+    y_flip = np.concatenate([np.zeros(250), np.ones(250)])
+    sw = np.power(0.5, np.linspace(4.0, 0.0, 500))
+    ens_w = EventProbabilityEnsemble(
+        l2_reg=20.0, weight_logistic=1.0, weight_gated=0.0, weight_gbdt=0.0, calibration_method="none"
+    )
+    ens_w.fit(X, y_flip, sample_weight=sw)
+    assert ens_w._m_log.bias > 0.2
+
+
+def test_event_runner_low_vol_tie_guard() -> None:
+    """min_window_sigma_bps must reject ultra-low volatility windows to curb flat ties."""
+    ext = EventFactorExtractor()
+    spot = _make_synthetic_1m(n=1200, seed=41)
+    perp = _make_synthetic_1m(n=1200, seed=42)
+    ds5 = ext.build_dataset("BNBUSDT", spot, perp, window_minutes=5, knn_lookback_windows=40, knn_k=8)
+    ds5.sigma_1m[:] = 0.0004  # ~8.9 bps over 5m
+
+    wi = len(ds5.window_start_ts) - 3
+    t_eval = int(ds5.window_start_ts[wi])
+    cfg = EventStrategyConfig(
+        window_minutes=5,
+        symbols=("BNBUSDT",),
+        sizing_mode=EventSizingMode.FIXED_PCT,
+        use_maker_entry=False,
+        min_prob_win=Decimal("0.585"),
+        min_ev_per_share=Decimal("0.01"),
+        min_window_sigma_bps=16.0,
+    )
+    runner = EventBacktestRunner(cfg, initial_equity=Decimal("1000"))
+    rep = runner.run(
+        {"BNBUSDT": ds5},
+        eval_start_ts=t_eval,
+        eval_end_ts=t_eval,
+        precomputed_preds={"BNBUSDT": ({wi: 0.70}, {wi: 0.95})},
+        mc_simulations=0,
+    )
+    assert rep.total_trades == 0
+    assert rep.reject_reasons.get("LOW_VOL_TIE_GUARD", 0) == 1

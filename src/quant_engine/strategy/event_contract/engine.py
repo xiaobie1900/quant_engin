@@ -48,6 +48,7 @@ def fit_pooled_event_ensemble(
     symbols = list(active_symbols) if active_symbols is not None else list(datasets.keys())
     X_parts: list[np.ndarray] = []
     y_parts: list[np.ndarray] = []
+    ts_parts: list[np.ndarray] = []
     for sym in symbols:
         ds = datasets.get(sym)
         if ds is None or len(ds.window_start_ts) == 0:
@@ -58,13 +59,29 @@ def fit_pooled_event_ensemble(
             X_all = ds.bar_factors[ds.window_start_indices - 1]
             X_parts.append(X_all[mask])
             y_parts.append(ds.y_up_spot[mask])
+            ts_parts.append(ts_arr[mask])
 
     if not X_parts:
         return None, 0
     X_tr = np.vstack(X_parts)
     y_tr = np.concatenate(y_parts)
+    ts_tr = np.concatenate(ts_parts)
     if len(y_tr) < min_samples:
         return None, int(len(y_tr))
+
+    # Chronological ordering ensures the 20% calibration tail is truly out-of-time across ALL symbols
+    # instead of being dominated by the last symbol in the list (e.g. DOGEUSDT).
+    if config.chronological_cal_split or config.train_half_life_days > 0.0:
+        order = np.argsort(ts_tr, kind="mergesort")
+        X_tr = X_tr[order]
+        y_tr = y_tr[order]
+        ts_tr = ts_tr[order]
+
+    sample_weight: np.ndarray | None = None
+    if config.train_half_life_days > 0.0:
+        age_ms = np.maximum(float(ts_tr[-1]) - ts_tr.astype(np.float64), 0.0)
+        hl_ms = config.train_half_life_days * 86_400_000.0
+        sample_weight = np.power(0.5, age_ms / hl_ms)
 
     model = EventProbabilityEnsemble(
         l2_reg=config.l2_reg,
@@ -79,7 +96,7 @@ def fit_pooled_event_ensemble(
         regime_col_indices=regime_sub_idx,
         active_col_indices=active_cols,
     )
-    model.fit(X_tr, y_tr)
+    model.fit(X_tr, y_tr, sample_weight=sample_weight, center_prior_bias=config.center_prior_bias)
     return model, int(len(y_tr))
 
 

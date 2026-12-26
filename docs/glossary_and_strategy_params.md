@@ -489,11 +489,15 @@
 | `train_lookback_windows` | int | `4320` | `12960` / `4320` | 每次滚动训练向前回看的单币种历史窗口数（45 天）。 |
 | `retrain_interval_windows` | int | `96` | `576` / `192` | 滚动重训间隔窗口数（每 2 天重训一次）。 |
 | `purge_windows` | int | `2` | `2` | 训练集与评估/实盘间的隔离带窗口数，防序列泄露。 |
+| `chronological_cal_split` | bool | `false` | `true` | 池化训练时先按时间戳排序再切分 80/20 样本外校准尾集（避免跨币种拼接导致仅用末位币种校准）。 |
+| `train_half_life_days` | float | `0.0` | `0.0` | 训练样本指数时间衰减半衰期（天；`0` 为等权重）。 |
+| `center_prior_bias` | bool | `false` | `false` | 强正则约束逻辑回归与 Platt 截距趋近 `0`（强制 `50/50` 中性先验，可选）。 |
+| `min_window_sigma_bps` | float | `0.0` | `16.0` (`5m`) / `0.0` (`15m`) | 窗口预期 1σ 波动率下限（bp）；低于阈值跳过开仓以抑制低波平局与手续费磨损。 |
 | `l2_reg` | float | `60.0` | `100.0` / `80.0` | L2 逻辑回归正则化强度。 |
 | `weight_logistic` / `weight_gated` / `weight_gbdt` | float | `0.65` / `0.25` / `0.10` | `1.0/0/0` (`5m`) · `0.65/0.25/0.10` (`15m`) | 三类概率子模型在 log-odds 空间的融合权重。 |
 | `calibration_method` | str | `"platt"` | `"platt"` | 样本外概率校准方式：`platt` / `isotonic` / `none`。 |
 | `base_stake_pct` / `max_stake_pct` | Decimal | `0.025` / `0.065` | `0.011/0.013` (`5m`) · `0.020/0.023` (`15m`) | 单笔基础与最高本金投入占账户权益比例。 |
 | `ladder_max_steps` / `ladder_min_prob_boost` | int / Decimal | `2` / `0.010` | `0`（冠军零倍投） | 受控阶梯恢复仓硬上限（代码级强制 ≤2，杜绝马丁）及恢复阶附加胜率门槛。 |
-| `max_concurrent_correlated` | int | `1` | `3` (`5m`) / `2` (`15m`) | 同一时间窗口内允许同时开仓的高相关币种数量上限。 |
+| `max_concurrent_correlated` | int | `1` | `1` (`5m`) / `2` (`15m`) | 同一时间窗口内允许同时开仓的高相关币种数量上限。 |
 | `max_window_portfolio_risk_pct` | Decimal | `0.07` | `0.048` | 全局同窗口 / 在途总本金风险敞口上限。 |
 | `daily_loss_limit_pct` / `drawdown_halve_threshold_pct` | Decimal | `0.09` / `0.14` | `0.05` / `0.09` | UTC 日内亏损硬熔断阈值与触发自动半仓保护的账户回撤阈值。 |

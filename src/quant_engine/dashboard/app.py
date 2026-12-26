@@ -637,6 +637,16 @@ def create_app(
             except Exception:
                 active_pv_meta = None
 
+        # Compute minimum 5m warmup bars to fully initialize the slowest configured EMA (e.g. 1d EMA100 = 28800)
+        tf_min_map = {"5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440}
+        max_tf_min = max(
+            (tf_min_map.get(tf_s, 60) for tfs in pa_exec_tfs_by_symbol.values() for tf_s in tfs),
+            default=240,
+        )
+        slow_ema = int(champ_params.get("slow_ema_period") or 20)
+        ema_period = max(int(champ_params.get("ema_period") or 20), slow_ema, 20)
+        rec_warmup_bars = min(50000, max(3000, ema_period * max(1, max_tf_min // 5)))
+
         pa_champion = {
             "strategy_id": "pa_v2.1",
             "label": "V2 无限多单并发通用冠军",
@@ -647,7 +657,7 @@ def create_app(
             "enabled_setup_count": len(enabled_setups),
             "total_setup_count": len(setup_flags),
             "params": champ_params,
-            "recommended_warmup_bars": 3000,
+            "recommended_warmup_bars": rec_warmup_bars,
             "active_version": active_pv_meta,
             "archived_version_count": archived_count,
         }

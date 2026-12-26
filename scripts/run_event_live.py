@@ -727,6 +727,16 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                         eng = EventContractEngine(symbol=sym, params=h_cfg.model_dump())
 
                         last_idx = len(ds.spot_close) - 1
+                        if h_cfg.min_window_sigma_bps > 0.0:
+                            import math as _math
+
+                            win_sigma_bps = float(ds.sigma_1m[last_idx]) * _math.sqrt(float(h_cfg.window_minutes)) * 10_000.0
+                            if win_sigma_bps < h_cfg.min_window_sigma_bps:
+                                print(
+                                    f"  [{h_tag}] {sym:<8} | sigma={win_sigma_bps:.1f}bps < {h_cfg.min_window_sigma_bps:.1f}bps | Signal=PASS(LOW_VOL)",
+                                    flush=True,
+                                )
+                                continue
                         fair_up = Decimal("0.50")
                         if h_cfg.settlement_track is EventSettlementTrack.TWAP_60S:
                             p_bsm = extractor.bsm_fair_prob_up(

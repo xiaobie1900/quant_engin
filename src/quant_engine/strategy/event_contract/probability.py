@@ -32,18 +32,36 @@ class _L2LogisticModel:
         self.weights: np.ndarray = np.zeros(1, dtype=np.float64)
         self.bias: float = 0.0
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "_L2LogisticModel":
+    def fit(
+        self,
+        X: np.ndarray,
+        y: np.ndarray,
+        *,
+        sample_weight: np.ndarray | None = None,
+        bias_l2_reg: float = 1e-4,
+    ) -> "_L2LogisticModel":
         n, d = X.shape
         Xb = np.hstack([X, np.ones((n, 1), dtype=np.float64)])
         w = np.zeros(d + 1, dtype=np.float64)
-        # Do not regularize bias term
+        # Keep intercept unpenalized by default; callers may set large bias_l2_reg to center prior at 50/50
         reg = np.full(d + 1, self.l2_reg, dtype=np.float64)
-        reg[-1] = 1e-4
+        reg[-1] = bias_l2_reg
+
+        if sample_weight is not None:
+            sw = np.asarray(sample_weight, dtype=np.float64)
+            sw_mean = float(np.mean(sw))
+            if sw_mean > 1e-12:
+                sw = sw / sw_mean
+        else:
+            sw = None
 
         for _ in range(self.max_iter):
             p = _sigmoid(Xb @ w)
-            grad = Xb.T @ (p - y) + reg * w
+            err = p - y if sw is None else sw * (p - y)
+            grad = Xb.T @ err + reg * w
             s = np.maximum(p * (1.0 - p), 1e-6)
+            if sw is not None:
+                s = sw * s
             H = (Xb.T * s) @ Xb
             H[np.arange(d + 1), np.arange(d + 1)] += reg
             try:
@@ -189,12 +207,24 @@ class _PlattCalibrator:
         self.a: float = 1.0
         self.b: float = 0.0
 
-    def fit(self, p_raw: np.ndarray, y: np.ndarray) -> "_PlattCalibrator":
+    def fit(
+        self,
+        p_raw: np.ndarray,
+        y: np.ndarray,
+        *,
+        sample_weight: np.ndarray | None = None,
+        center_bias: bool = False,
+    ) -> "_PlattCalibrator":
         z = _logit(p_raw).reshape(-1, 1)
-        model = _L2LogisticModel(l2_reg=2.0, max_iter=15).fit(z, y)
+        model = _L2LogisticModel(l2_reg=2.0, max_iter=15).fit(
+            z,
+            y,
+            sample_weight=sample_weight,
+            bias_l2_reg=(1e5 if center_bias else 1e-4),
+        )
         # Guard against sign inversion on noisy tiny validation slices
         self.a = float(np.clip(model.weights[0], 0.25, 2.5))
-        self.b = float(np.clip(model.bias, -0.35, 0.35))
+        self.b = 0.0 if center_bias else float(np.clip(model.bias, -0.35, 0.35))
         return self
 
     def transform(self, p_raw: np.ndarray) -> np.ndarray:
@@ -310,12 +340,20 @@ class EventProbabilityEnsemble:
             parts.append(Z * gate)
         return np.hstack(parts)
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "EventProbabilityEnsemble":
+    def fit(
+        self,
+        X: np.ndarray,
+        y: np.ndarray,
+        *,
+        sample_weight: np.ndarray | None = None,
+        center_prior_bias: bool = False,
+    ) -> "EventProbabilityEnsemble":
         """Fit all 3 base models on first 80% of training slice and calibrate strictly on last 20%."""
         # Exclude exact 0.50 ties from binary training
         valid = (y == 0.0) | (y == 1.0)
         Xv = X[valid]
         yv = y[valid]
+        sw_v = np.asarray(sample_weight, dtype=np.float64)[valid] if sample_weight is not None else None
         if len(yv) < 80:
             self._m_log = None
             return self
@@ -325,13 +363,22 @@ class EventProbabilityEnsemble:
         cal_start = min(split + 2, len(yv) - 20)
         X_tr, y_tr = Xv[:split], yv[:split]
         X_cal, y_cal = Xv[cal_start:], yv[cal_start:]
+        sw_tr = sw_v[:split] if sw_v is not None else None
+        sw_cal = sw_v[cal_start:] if sw_v is not None else None
 
         Z_tr = self._standardize(X_tr, fit=True)
         Z_cal = self._standardize(X_cal, fit=False)
+        bias_reg = max(self.l2_reg * 100.0, 1e5) if center_prior_bias else 1e-4
 
-        self._m_log = _L2LogisticModel(l2_reg=self.l2_reg).fit(Z_tr, y_tr) if self.w_log > 0 else None
+        self._m_log = (
+            _L2LogisticModel(l2_reg=self.l2_reg).fit(Z_tr, y_tr, sample_weight=sw_tr, bias_l2_reg=bias_reg)
+            if self.w_log > 0
+            else None
+        )
         self._m_gated = (
-            _L2LogisticModel(l2_reg=self.l2_reg * 2.5).fit(self._build_gated_features(Z_tr), y_tr)
+            _L2LogisticModel(l2_reg=self.l2_reg * 2.5).fit(
+                self._build_gated_features(Z_tr), y_tr, sample_weight=sw_tr, bias_l2_reg=bias_reg
+            )
             if self.w_gated > 0
             else None
         )
@@ -348,7 +395,9 @@ class EventProbabilityEnsemble:
 
         raw_cal = self._blend_raw(Z_cal)
         if self.calibration_method == "platt" and len(y_cal) >= 20:
-            self._calibrator = _PlattCalibrator().fit(raw_cal, y_cal)
+            self._calibrator = _PlattCalibrator().fit(
+                raw_cal, y_cal, sample_weight=sw_cal, center_bias=center_prior_bias
+            )
         elif self.calibration_method == "isotonic" and len(y_cal) >= 30:
             self._calibrator = _IsotonicCalibrator().fit(raw_cal, y_cal)
         else:

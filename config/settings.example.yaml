@@ -651,8 +651,12 @@ strategy:
 
     # ==========================================================================
     # 策略四：ec_v1（Gate.io 5m+15m 双周期多因子加密货币事件合约策略）
-    # 说明：已通过 150 天 6 币种滚动 WFO 与最后 30 天封存盲测（全额 Taker 含 1-tick 滑点
-    #       $0.5275/张下：Holdout 30d +237.38%，MaxDD 17.45%，MC95 24.49%，BareEV +11.67%）
+    # 说明：2026-12-26 V2 冠军 DUAL_V2_CHR_VOL16_C1（修复池化校准时序切分 Bug + 5m 低波平局保护 + 5m 同窗单仓去共振）
+    #       全额 Taker 含 1-tick 滑点 $0.5275/张三段独立窗口验证：
+    #       DEV(78d): WR 60.7% / EV +15.93% / Ret +169.6% / DD 10.5% / MC95 21.7%
+    #       PREV30(30d): WR 60.7% / EV +15.01% / Ret +51.8% / DD 11.0%
+    #       LIVE6D(12-21~12-26): WR 59.3% / EV +14.08% / Ret +10.9% / Ties 1 (旧冠军 46.9% / -11.8% / Ties 9)
+    #       旧冠军 ec_v1_dual_fix_11_20_20261220_120833 已归档至 data/event_backtest.db event_param_versions。
     # ==========================================================================
     "ec_v1":
       risk:
@@ -681,13 +685,17 @@ strategy:
         min_model_agreement: "0.35"
         base_stake_pct: "0.011"
         max_stake_pct: "0.013"
-        max_concurrent_correlated: 3
+        max_concurrent_correlated: 1         # 5m 收紧至单窗最高 EV 1 笔，避免同向共振连亏
         max_window_portfolio_risk_pct: "0.048"
         daily_loss_limit_pct: "0.05"
         drawdown_halve_threshold_pct: "0.09"
         pool_symbols_for_training: true
         train_lookback_windows: 12960        # 45 天 * 288 窗/天
         retrain_interval_windows: 576        # 每 2 天滚动重训
+        chronological_cal_split: true        # 按时间戳排序后切分 80/20 样本外 Platt 校准
+        train_half_life_days: 0.0
+        center_prior_bias: false
+        min_window_sigma_bps: 16.0           # 5m 低波平局保护：σ_5m < 16bp 跳过开仓
         l2_reg: 100.0
         weight_logistic: 1.0
         weight_gated: 0.0
@@ -700,6 +708,8 @@ strategy:
           base_stake_pct: "0.020"
           max_stake_pct: "0.023"
           max_concurrent_correlated: 2
+          min_window_sigma_bps: 0.0          # 15m 显式关闭 5m 低波阈值，避免误继承
+          chronological_cal_split: true
           train_lookback_windows: 4320       # 45 天 * 96 窗/天
           retrain_interval_windows: 192
           l2_reg: 80.0

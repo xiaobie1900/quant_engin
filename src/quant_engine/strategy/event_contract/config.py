@@ -83,6 +83,10 @@ class EventStrategyConfig(BaseModel):
     train_lookback_windows: int = 4320  # 45 days of 15m windows per symbol (96/day)
     retrain_interval_windows: int = 96  # Retrain once per UTC day
     purge_windows: int = 2  # Embargo gap between train & live/val
+    chronological_cal_split: bool = False  # Sort pooled rows by timestamp before 80/20 cal split
+    train_half_life_days: float = 0.0  # Exponential time decay half-life in days (0 = uniform)
+    center_prior_bias: bool = False  # Strongly shrink logistic & Platt intercept toward 0 (50/50 prior)
+    min_window_sigma_bps: float = 0.0  # Skip low-vol windows where σ_1m*sqrt(W) < threshold (0 = disabled)
     l2_reg: float = 60.0
     gbdt_n_estimators: int = 25
     gbdt_learning_rate: float = 0.04

@@ -381,6 +381,12 @@ class EventBacktestRunner:
                 if w_idx is None:
                     continue
                 ds = datasets[sym]
+                if self.config.min_window_sigma_bps > 0.0:
+                    ref_idx = int(ds.window_start_indices[w_idx]) - 1
+                    win_sigma_bps = float(ds.sigma_1m[ref_idx]) * math.sqrt(float(ds.window_minutes)) * 10_000.0
+                    if win_sigma_bps < self.config.min_window_sigma_bps:
+                        reject_reasons["LOW_VOL_TIE_GUARD"] = reject_reasons.get("LOW_VOL_TIE_GUARD", 0) + 1
+                        continue
                 prob_m0 = preds_by_sym[sym][0].get(w_idx, 0.5)
                 agg_m0 = preds_by_sym[sym][1].get(w_idx, 0.5)
 
@@ -823,6 +829,12 @@ class MultiHorizonEventRunner:
                     if w_idx is None:
                         continue
                     ds = dsets[sym]
+                    if runner.config.min_window_sigma_bps > 0.0:
+                        ref_idx = int(ds.window_start_indices[w_idx]) - 1
+                        win_sigma_bps = float(ds.sigma_1m[ref_idx]) * math.sqrt(float(ds.window_minutes)) * 10_000.0
+                        if win_sigma_bps < runner.config.min_window_sigma_bps:
+                            reject_reasons["LOW_VOL_TIE_GUARD"] = reject_reasons.get("LOW_VOL_TIE_GUARD", 0) + 1
+                            continue
                     prob_m0 = preds[sym][0].get(w_idx, 0.5)
                     agg_m0 = preds[sym][1].get(w_idx, 0.5)
                     quote = runner._quote_at_minute(ds, w_idx, 0)

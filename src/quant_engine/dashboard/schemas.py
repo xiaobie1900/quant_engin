@@ -204,7 +204,7 @@ class LiveDaemonStartRequest(BaseModel):
     """Validated parameters for starting the managed live/demo engine subprocess."""
 
     dry_run: bool = True
-    warmup_bars: int = Field(default=300, ge=50, le=50000)
+    warmup_bars: int = Field(default=3000, ge=0, le=50000)
     strategy: StrategyIdLiteral = "pa_v2.1"
     exec_tf: str | None = None
     ctx_tf: CtxTimeframeLiteral | None = "1h"

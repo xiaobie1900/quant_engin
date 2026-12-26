@@ -22,7 +22,12 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run quant_engine live loop on Binance Futures Demo.")
     parser.add_argument("--config", default="config/settings.example.yaml", help="YAML config path")
     parser.add_argument("--dry-run", action="store_true", help="Listen to mainnet WS without placing exchange orders")
-    parser.add_argument("--warmup-bars", type=int, default=300, help="Number of cached 5m bars for indicator warmup")
+    parser.add_argument(
+        "--warmup-bars",
+        type=int,
+        default=3000,
+        help="Number of cached 5m bars for indicator warmup (0 = auto-compute from slowest exec_tf x slow_ema_period)",
+    )
     parser.add_argument("--strategy", default=None, help="Strategy ID (pa_v1_mvp | pa_v2 | pa_v2.1; omit to use YAML default_strategy_id)")
     parser.add_argument(
         "--exec-tf",
@@ -130,12 +135,25 @@ async def _run() -> None:
     )
 
     pq_store = ParquetBarStore(cfg.storage.parquet_dir)
-    for sym in cfg.instrument_map():
+    for sym, inst in cfg.instrument_map().items():
         cached = pq_store.read_bars(sym, Timeframe.M5)
         if cached:
-            engine.warmup(sym, cached[-args.warmup_bars :])
+            target_warmup = args.warmup_bars
+            if target_warmup <= 0:
+                sym_tfs = cfg.strategy.resolve_exec_tfs(strategy_id=strategy_id, symbol=sym, explicit_tfs=exec_tfs)
+                max_tf_min = max((tf.interval_ms // 60_000 for tf in sym_tfs), default=240)
+                sym_params = cfg.strategy.resolve_params(
+                    strategy_id=strategy_id,
+                    symbol=sym,
+                    asset_class=inst.asset_class,
+                    strategy_level=strat_level,
+                    exec_tf=None,
+                )
+                ema_p = max(int(sym_params.get("ema_period") or 20), int(sym_params.get("slow_ema_period") or 0), 20)
+                target_warmup = min(50000, max(3000, ema_p * max(1, max_tf_min // 5)))
+            engine.warmup(sym, cached[-target_warmup:])
             print(
-                f"Warmed up {sym} with {min(len(cached), args.warmup_bars)} cached 5m bars.",
+                f"Warmed up {sym} with {min(len(cached), target_warmup)} cached 5m bars (target={target_warmup}).",
                 flush=True,
             )
 
