@@ -1105,7 +1105,7 @@ class LiveDaemonController:
                 "ctx_tf": req.ctx_tf if req else None,
                 "risk_level": req.risk_level if req else None,
                 "strategy_level": req.strategy_level if req else None,
-                "warmup_bars": req.warmup_bars if req else 300,
+                "warmup_bars": req.warmup_bars if req else 28800,
                 "run_id": self._run_id,
                 "exit_code": self._exit_code,
                 "cli_command": build_live_cli(req) if req else "",

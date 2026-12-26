@@ -21,10 +21,12 @@ const state = {
   min_prob_5m: 0.585,
   min_prob_15m: 0.605,
   min_ev: 0.02,
-  stake_pct_5m: 0.011,
-  stake_pct_15m: 0.020,
-  max_concurrent_5m: 3,
+  stake_pct_5m: 0.008,
+  stake_pct_15m: 0.022,
+  max_concurrent_5m: 1,
   max_concurrent_15m: 2,
+  chronological_cal_split: true,
+  min_window_sigma_bps: 0.0,
   daily_loss_limit_pct: 0.05,
   dd_half_size_pct: 0.09,
   use_champion_preset: true,
@@ -182,7 +184,7 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
       <div class="card">
         <div class="card-header">
           <div class="card-title">🧪 事件合约因果回测配置</div>
-          <button class="btn btn-sm" id="ec-bt-load-champ" title="一键恢复 DUAL_FIX_11_20_c3b 冠军参数">🏆 冠军预设</button>
+          <button class="btn btn-sm" id="ec-bt-load-champ" title="一键恢复 DUAL_V3_CHR_C1_BAL 冠军参数">🏆 冠军预设</button>
         </div>
         <div class="card-body">
           <div class="risk-preview-card" style="margin-bottom:10px;">
@@ -266,7 +268,7 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
             </div>
             <div class="form-group">
               <label class="form-label" for="ec-bt-s5">5m 单笔仓位比例</label>
-              <input type="number" id="ec-bt-s5" step="0.001" min="0.002" max="0.10" value="0.011" />
+              <input type="number" id="ec-bt-s5" step="0.001" min="0.002" max="0.10" value="0.008" />
             </div>
           </div>
 
@@ -277,7 +279,7 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
             </div>
             <div class="form-group">
               <label class="form-label" for="ec-bt-s15">15m 单笔仓位比例</label>
-              <input type="number" id="ec-bt-s15" step="0.001" min="0.002" max="0.10" value="0.020" />
+              <input type="number" id="ec-bt-s15" step="0.001" min="0.002" max="0.10" value="0.022" />
             </div>
           </div>
 
@@ -357,9 +359,9 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
   bindNum("ec-bt-days", "days", 30);
   bindNum("ec-bt-equity", "initial_equity", 1000);
   bindNum("ec-bt-p5", "min_prob_5m", 0.585);
-  bindNum("ec-bt-s5", "stake_pct_5m", 0.011);
+  bindNum("ec-bt-s5", "stake_pct_5m", 0.008);
   bindNum("ec-bt-p15", "min_prob_15m", 0.605);
-  bindNum("ec-bt-s15", "stake_pct_15m", 0.020);
+  bindNum("ec-bt-s15", "stake_pct_15m", 0.022);
   document.getElementById("ec-bt-champ-factors")?.addEventListener("change", (e) => { state.use_champion_preset = e.target.checked; updateCli(); });
   document.getElementById("ec-bt-save-db")?.addEventListener("change", (e) => { state.save_db = e.target.checked; updateCli(); });
   document.getElementById("ec-bt-copy-cli")?.addEventListener("click", () => copyText(computeCli()));
@@ -373,8 +375,12 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
     state.taker_half_spread = 0.01;
     state.min_prob_5m = 0.585;
     state.min_prob_15m = 0.605;
-    state.stake_pct_5m = 0.011;
-    state.stake_pct_15m = 0.020;
+    state.stake_pct_5m = 0.008;
+    state.stake_pct_15m = 0.022;
+    state.max_concurrent_5m = 1;
+    state.max_concurrent_15m = 2;
+    state.chronological_cal_split = true;
+    state.min_window_sigma_bps = 0.0;
     state.use_champion_preset = true;
     container.querySelectorAll("#ec-bt-horizon-seg button").forEach((b) => b.classList.toggle("active", b.dataset.hm === "dual_5m_15m"));
     document.getElementById("ec-bt-track").value = "SPOT_INDEX";
@@ -382,13 +388,13 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
     document.getElementById("ec-bt-sizing").value = "fixed_pct";
     document.getElementById("ec-bt-fee-mode").value = "taker_stress";
     document.getElementById("ec-bt-p5").value = "0.585";
-    document.getElementById("ec-bt-s5").value = "0.011";
+    document.getElementById("ec-bt-s5").value = "0.008";
     document.getElementById("ec-bt-p15").value = "0.605";
-    document.getElementById("ec-bt-s15").value = "0.020";
+    document.getElementById("ec-bt-s15").value = "0.022";
     document.getElementById("ec-bt-champ-factors").checked = true;
     syncHorizonRows();
     updateCli();
-    showToast("已加载双周期冠军预设 DUAL_FIX_11_20_c3b", "success");
+    showToast("已加载双周期冠军预设 DUAL_V3_CHR_C1_BAL", "success");
   });
 
   const submitBtn = document.getElementById("ec-bt-submit");

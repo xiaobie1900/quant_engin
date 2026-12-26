@@ -62,7 +62,7 @@ EVENT_DEFAULT_SYMBOLS: tuple[str, ...] = (
     "DOGEUSDT",
 )
 
-# Validated 5m + 15m Dual-Horizon Champion factor subsets & weights (DUAL_FIX_11_20_c3b)
+# Validated 5m + 15m Dual-Horizon Champion factor subsets & weights (DUAL_V3_CHR_C1_BAL)
 # Note: 5m strictly uses F16_lorentzian_knn_prob and excludes F12/F18/F19 per dual_horizon_champion_report.json
 CHAMPION_5M_FACTORS: tuple[str, ...] = (
     "F01_twap_spot_lead_basis",
@@ -104,14 +104,14 @@ CHAMPION_15M_FACTORS: tuple[str, ...] = (
 )
 
 EVENT_CHAMPION_META: dict[str, Any] = {
-    "preset_id": "DUAL_FIX_11_20_c3b",
-    "label": "双周期冠军 DUAL_FIX_11_20_c3b (5m+15m)",
-    "description": "5m f17_btc_log_100 (1.1% 固定 / P≥0.585 / 并发≤3) + 15m f16_ens_65_25_10 (2.0% 固定 / P≥0.605 / 并发≤2)",
+    "preset_id": "DUAL_V3_CHR_C1_BAL",
+    "label": "双周期冠军 DUAL_V3_CHR_C1_BAL (5m+15m)",
+    "description": "5m f17_btc_log_100 (0.8% 固定 / P≥0.585 / 并发≤1 / 时序校准) + 15m f16_ens_65_25_10 (2.2% 固定 / P≥0.605 / 并发≤2 / 时序校准)",
     "shared_risk": {
         "daily_loss_limit_pct": 0.05,
         "dd_half_size_pct": 0.09,
         "max_global_open_risk_pct": 0.048,
-        "max_concurrent_5m": 3,
+        "max_concurrent_5m": 1,
         "max_concurrent_15m": 2,
     },
 }
@@ -596,6 +596,8 @@ def submit_event_backtest_job(
                 weight_gbdt=0.0 if req.use_champion_preset else 0.10,
                 train_lookback_windows=12960,
                 retrain_interval_windows=576,
+                chronological_cal_split=req.chronological_cal_split,
+                min_window_sigma_bps=req.min_window_sigma_bps,
             )
             cfg_15m = EventStrategyConfig(
                 symbols=tuple(ds_15m.keys()),
@@ -617,6 +619,8 @@ def submit_event_backtest_job(
                 weight_gbdt=0.10,
                 train_lookback_windows=4320,
                 retrain_interval_windows=192,
+                chronological_cal_split=req.chronological_cal_split,
+                min_window_sigma_bps=0.0,
             )
             max_ts = min(int(ds_5m[s].window_start_ts[-1]) for s in ds_5m)
             start_ts = max_ts - req.days * 86_400_000
@@ -661,6 +665,8 @@ def submit_event_backtest_job(
                 weight_gbdt=0.0 if (req.use_champion_preset and win_min == 5) else 0.10,
                 train_lookback_windows=12960 if win_min == 5 else 4320,
                 retrain_interval_windows=576 if win_min == 5 else 192,
+                chronological_cal_split=req.chronological_cal_split,
+                min_window_sigma_bps=(req.min_window_sigma_bps if win_min == 5 else 0.0),
             )
             max_ts = min(int(ds[s].window_start_ts[-1]) for s in ds)
             start_ts = max_ts - req.days * 86_400_000

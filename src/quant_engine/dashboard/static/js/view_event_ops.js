@@ -156,7 +156,7 @@ function renderEcLiveStatus(st) {
     const hTxt = st.horizon_mode || (st.window_minutes ? `${st.window_minutes}m` : "dual_5m_15m");
     metaLine.textContent = st.running
       ? `模式: ${modeTxt} · 周期: ${hTxt} · 权益: ${st.equity}U · 写入连续实录库`
-      : "事件合约实时引擎未启动（默认加载 YAML 冠军参数 DUAL_FIX_11_20_c3b）";
+      : "事件合约实时引擎未启动（默认加载 YAML 冠军参数 DUAL_V3_CHR_C1_BAL）";
   }
 }
 
@@ -218,7 +218,7 @@ function renderEventEnvCard(meta) {
       <div class="risk-kv"><span class="rk">日内硬熔断</span><span class="rv">-${((risk.daily_loss_limit_pct || 0.05) * 100).toFixed(1)}%</span></div>
       <div class="risk-kv"><span class="rk">回撤自动半仓</span><span class="rv">≥ ${((risk.dd_half_size_pct || 0.09) * 100).toFixed(1)}%</span></div>
       <div class="risk-kv"><span class="rk">全局在途风险上限</span><span class="rv">${((risk.max_global_open_risk_pct || 0.048) * 100).toFixed(1)}%</span></div>
-      <div class="risk-kv"><span class="rk">同窗并发 (5m / 15m)</span><span class="rv">${risk.max_concurrent_5m || 3} / ${risk.max_concurrent_15m || 2}</span></div>
+      <div class="risk-kv"><span class="rk">同窗并发 (5m / 15m)</span><span class="rv">${risk.max_concurrent_5m ?? 1} / ${risk.max_concurrent_15m ?? 2}</span></div>
     </div>
   `;
 }
@@ -273,7 +273,7 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
               <option value="mainnet">Gate Mainnet 实盘 (api.gateio.ws → event_mainnet.db)</option>
             </select>
             <select id="ec-ops-live-win">
-              <option value="dual_5m_15m" selected>🏆 5m+15m 双周期 (冠军 DUAL_FIX_11_20_c3b)</option>
+              <option value="dual_5m_15m" selected>🏆 5m+15m 双周期 (冠军 DUAL_V3_CHR_C1_BAL)</option>
               <option value="5m">仅 5m 事件合约 (冠军 f17_btc_log_100)</option>
               <option value="15m">仅 15m 事件合约 (冠军 f16_ens_65_25_10)</option>
             </select>
@@ -342,9 +342,9 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
     const eq = Number(document.getElementById("ec-ops-live-equity")?.value) || 1000;
     const hintEl = document.getElementById("ec-ops-param-hint");
     const descMap = {
-      dual_5m_15m: "冠军双周期 (YAML ec_v1)：5m(1.1%固定 / P≥0.585 / 17因子 / 并发≤3) + 15m(2.0%固定 / P≥0.605 / 3模型16因子 / 并发≤2) · 共享日熔断 -5% / 回撤≥9%半仓",
-      "5m": "冠军 5m 单周期 (YAML ec_v1)：f17_btc_log_100 (17因子 / L2=100) · fixed_pct 1.1% · P≥0.585 · 并发≤3 · 日熔断 -5%",
-      "15m": "冠军 15m 单周期 (YAML ec_v1)：f16_ens_65_25_10 (16因子 / 0.65+0.25+0.10集成) · fixed_pct 2.0% · P≥0.605 · 并发≤2 · 日熔断 -5%",
+      dual_5m_15m: "冠军双周期 (YAML ec_v1 V3)：5m(0.8%固定 / P≥0.585 / 17因子 / 并发≤1 / 时序校准) + 15m(2.2%固定 / P≥0.605 / 3模型16因子 / 并发≤2 / 时序校准) · 共享日熔断 -5% / 回撤≥9%半仓",
+      "5m": "冠军 5m 单周期 (YAML ec_v1 V3)：f17_btc_log_100 (17因子 / L2=100 / 时序校准) · fixed_pct 0.8% · P≥0.585 · 并发≤1 · 日熔断 -5%",
+      "15m": "冠军 15m 单周期 (YAML ec_v1 V3)：f16_ens_65_25_10 (16因子 / 0.65+0.25+0.10集成 / 时序校准) · fixed_pct 2.2% · P≥0.605 · 并发≤2 · 日熔断 -5%",
     };
     const parts = [".\\.venv\\Scripts\\python.exe", "scripts/run_event_live.py", "--horizon", hm, "--equity", String(eq)];
     if (mode === "testnet") parts.push("--live", "--testnet");

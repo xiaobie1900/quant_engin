@@ -344,7 +344,7 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
               <option value="dry" selected>Dry-Run (仅监听主网行情不发单)</option>
               <option value="demo">正式连接模拟盘发单 (DEMO)</option>
             </select>
-            <input type="number" id="ops-live-warmup" value="${meta?.pa_champion?.recommended_warmup_bars || 3000}" min="50" max="50000" title="预热 5m K 线根数（4h/1d 冠军周期建议 ≥ 3000）" placeholder="预热 5m K 线根数" />
+            <input type="number" id="ops-live-warmup" value="${meta?.pa_champion?.recommended_warmup_bars ?? 28800}" min="0" max="50000" title="预热 5m K 线根数（0 = 按周期×慢均线自动计算，当前 1d EMA100 建议 28800）" placeholder="预热 5m K 线根数 (0=自动)" />
           </div>
           <div id="ops-live-tf-grid" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px;">
             <select id="ops-live-strategy">
@@ -534,9 +534,11 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
     const riskLvl = document.getElementById("ops-live-risk-level")?.value || "";
     const stratLvl = strat === "pa_v2.1" ? (document.getElementById("ops-live-strategy-level")?.value || "") : "";
     const execVal = document.getElementById("ops-live-exec-tf")?.value || "";
+    const rawWarmup = document.getElementById("ops-live-warmup")?.value;
+    const warmupVal = rawWarmup !== undefined && rawWarmup !== "" ? Number(rawWarmup) : (meta?.pa_champion?.recommended_warmup_bars ?? 28800);
     const payload = {
       dry_run: document.getElementById("ops-live-mode")?.value === "dry",
-      warmup_bars: Number(document.getElementById("ops-live-warmup")?.value) || 3000,
+      warmup_bars: Number.isFinite(warmupVal) ? warmupVal : 28800,
       strategy: strat,
       exec_tf: execVal || (isSingle ? null : (strat === "pa_v1_mvp" ? "5m" : "15m")),
       ctx_tf: isSingle ? null : (document.getElementById("ops-live-ctx-tf")?.value || "1h"),

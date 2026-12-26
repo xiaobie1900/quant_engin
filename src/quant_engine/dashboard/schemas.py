@@ -247,10 +247,12 @@ class EventBacktestJobRequest(BaseModel):
     min_prob_5m: float = Field(default=0.585, ge=0.50, le=0.85)
     min_prob_15m: float = Field(default=0.605, ge=0.50, le=0.85)
     min_ev: float = Field(default=0.02, ge=0.0, le=0.30)
-    stake_pct_5m: float = Field(default=0.011, ge=0.002, le=0.10)
-    stake_pct_15m: float = Field(default=0.020, ge=0.002, le=0.10)
-    max_concurrent_5m: int = Field(default=3, ge=1, le=6)
+    stake_pct_5m: float = Field(default=0.008, ge=0.002, le=0.10)
+    stake_pct_15m: float = Field(default=0.022, ge=0.002, le=0.10)
+    max_concurrent_5m: int = Field(default=1, ge=1, le=6)
     max_concurrent_15m: int = Field(default=2, ge=1, le=6)
+    chronological_cal_split: bool = True
+    min_window_sigma_bps: float = Field(default=0.0, ge=0.0, le=100.0)
     daily_loss_limit_pct: float = Field(default=0.05, ge=0.01, le=0.25)
     dd_half_size_pct: float = Field(default=0.09, ge=0.02, le=0.40)
     use_champion_preset: bool = True
