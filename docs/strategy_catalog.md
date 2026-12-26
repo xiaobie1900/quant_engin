@@ -84,7 +84,7 @@
    - `EventRiskGate` 支持 `fixed_pct` / `fractional_kelly` / `controlled_ladder`（**硬封顶 ≤2 阶，严禁无限马丁**，恢复阶抬高胜率门槛，达上限连亏触发冷却窗）、日内硬熔断、回撤半仓、同窗相关性并发锁与全局在途风险上限；
    - `MultiHorizonEventRunner` 同步驱动 `5m + 15m`（严格 Phase 1 全量入场审批 -> Phase 2 到期时间戳结算，零泄露）。
 
-### 2.2 当前双周期实盘冠军快照（`DUAL_V3_CHR_C1_BAL`）
+### 2.2 当前双周期实盘冠军快照（`DUAL_V3_CHR_C1_BAL_20261226_2158`）
 
 - **`5m` 引擎**：`f17_btc_log_100`（17 正交因子含 `F17` 与 `F20`，纯 L2 Logistic `l2_reg=100` + Platt），`anchor_5050_hold`，`min_prob_win=0.585`，固定仓位 **`0.8%`**，同窗上限 **`1`**，`chronological_cal_split=true`，`min_window_sigma_bps=0.0`（全年验证证明移除 `VOL16` 可消除辛普森悖论并令 `2026-08` 强牛月翻正）。
 - **`15m` 引擎**：`f16_ens_65_25_10`（16 正交因子，0.65 Logistic + 0.25 Gated + 0.10 GBDT + Platt），`anchor_5050_hold`，`min_prob_win=0.605`，固定仓位 **`2.2%`**，同窗上限 `2`，`chronological_cal_split=true`，`min_window_sigma_bps=0.0`。

@@ -156,7 +156,7 @@ function renderEcLiveStatus(st) {
     const hTxt = st.horizon_mode || (st.window_minutes ? `${st.window_minutes}m` : "dual_5m_15m");
     metaLine.textContent = st.running
       ? `模式: ${modeTxt} · 周期: ${hTxt} · 权益: ${st.equity}U · 写入连续实录库`
-      : "事件合约实时引擎未启动（默认加载 YAML 冠军参数 DUAL_V3_CHR_C1_BAL）";
+      : "事件合约实时引擎未启动（默认加载 YAML 冠军参数 DUAL_V3_CHR_C1_BAL_20261226_2158）";
   }
 }
 
@@ -273,7 +273,7 @@ export function initEventOpsView(eventMeta, { onJumpToReview } = {}) {
               <option value="mainnet">Gate Mainnet 实盘 (api.gateio.ws → event_mainnet.db)</option>
             </select>
             <select id="ec-ops-live-win">
-              <option value="dual_5m_15m" selected>🏆 5m+15m 双周期 (冠军 DUAL_V3_CHR_C1_BAL)</option>
+              <option value="dual_5m_15m" selected>🏆 5m+15m 双周期 (冠军 DUAL_V3_CHR_C1_BAL_20261226_2158)</option>
               <option value="5m">仅 5m 事件合约 (冠军 f17_btc_log_100)</option>
               <option value="15m">仅 15m 事件合约 (冠军 f16_ens_65_25_10)</option>
             </select>

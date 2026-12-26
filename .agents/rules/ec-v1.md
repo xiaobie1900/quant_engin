@@ -24,7 +24,7 @@ description: 事件合约线（EC）唯一实盘主力策略 ec_v1 的核心红�
 - `probability.py`：`EventProbabilityEnsemble`（纯 NumPy L2 Logistic + 以 `F15` 门控的交互模型 + 浅层 GBDT + Platt/Isotonic 校准）。
 - `policies.py`：4 套热切换执行模式（冠军 `anchor_5050_hold`、`dynamic_edge_hold`、`intra_window_swing`、`hybrid_ensemble`），盘中/TWAP 结合 BSM 数字期权公允价 $\Phi(d_2)$。
 
-## 三、当前双周期实盘冠军要点（`DUAL_V3_CHR_C1_BAL`）
+## 三、当前双周期实盘冠军要点（`DUAL_V3_CHR_C1_BAL_20261226_2158`）
 
 - **`5m`**：`f17_btc_log_100`（17 因子纯 L2 Logistic `l2_reg=100` + Platt），`anchor_5050_hold`，`min_prob_win=0.585`，固定仓位 **`0.8%`**，同窗上限 **`1`**，`chronological_cal_split=true`，`min_window_sigma_bps=0.0`（移除误伤强牛慢涨月的 `VOL16`）。
 - **`15m`**：`f16_ens_65_25_10`（16 因子 0.65/0.25/0.10 集成 + Platt），`anchor_5050_hold`，`min_prob_win=0.605`，固定仓位 **`2.2%`**，同窗上限 `2`，`chronological_cal_split=true`，`min_window_sigma_bps=0.0`。

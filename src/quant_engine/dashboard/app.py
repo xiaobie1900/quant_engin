@@ -649,7 +649,7 @@ def create_app(
 
         pa_champion = {
             "strategy_id": "pa_v2.1",
-            "label": "V2 无限多单并发通用冠军",
+            "label": "V2 无限多单并发通用冠军 (20261225_2305)",
             "symbols": pa_symbols,
             "exec_tfs_by_symbol": pa_exec_tfs_by_symbol,
             "risk": strategy_risks.get("pa_v2.1", cfg.risk.to_summary_dict()),

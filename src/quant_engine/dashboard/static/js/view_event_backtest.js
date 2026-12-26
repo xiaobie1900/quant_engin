@@ -184,7 +184,7 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
       <div class="card">
         <div class="card-header">
           <div class="card-title">🧪 事件合约因果回测配置</div>
-          <button class="btn btn-sm" id="ec-bt-load-champ" title="一键恢复 DUAL_V3_CHR_C1_BAL 冠军参数">🏆 冠军预设</button>
+          <button class="btn btn-sm" id="ec-bt-load-champ" title="一键恢复 DUAL_V3_CHR_C1_BAL_20261226_2158 冠军参数">🏆 冠军预设</button>
         </div>
         <div class="card-body">
           <div class="risk-preview-card" style="margin-bottom:10px;">
@@ -394,7 +394,7 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
     document.getElementById("ec-bt-champ-factors").checked = true;
     syncHorizonRows();
     updateCli();
-    showToast("已加载双周期冠军预设 DUAL_V3_CHR_C1_BAL", "success");
+    showToast("已加载双周期冠军预设 DUAL_V3_CHR_C1_BAL_20261226_2158", "success");
   });
 
   const submitBtn = document.getElementById("ec-bt-submit");

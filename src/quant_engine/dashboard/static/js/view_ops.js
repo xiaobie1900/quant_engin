@@ -334,7 +334,7 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
             <span class="badge ARCHIVED" id="ops-live-badge">STOPPED</span>
           </div>
           <div style="display:flex;gap:6px;align-items:center;">
-            <button type="button" class="btn btn-sm" id="ops-live-load-champ" title="一键恢复 PA_V2.1 V2 无限多单并发冠军启动参数">🏆 冠军预设</button>
+            <button type="button" class="btn btn-sm" id="ops-live-load-champ" title="一键恢复 PA_V2.1 V2 无限多单并发通用冠军 (20261225_2305) 启动参数">🏆 冠军预设</button>
             <button class="btn btn-sm" id="ops-live-jump" disabled>📈 查看实时 K 线</button>
           </div>
         </div>
@@ -372,7 +372,7 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
               <option value="aggressive">风控: 激进 (2.0% / 8x / 多单不限)</option>
             </select>
             <select id="ops-live-strategy-level" title="PA_V2.1 底层策略参数档位">
-              <option value="" selected>🏆 底层参数: V2 无限多单冠军快照</option>
+              <option value="" selected>🏆 底层参数: V2 无限多单冠军快照 (20261225_2305)</option>
               <option value="conservative">底层参数: 保守 (严选信号)</option>
               <option value="moderate">底层参数: 稳健 (均衡)</option>
               <option value="aggressive">底层参数: 激进 (高频)</option>
@@ -524,7 +524,7 @@ export function initOpsView(meta, { onJumpToChart } = {}) {
     if (stratLvlEl) stratLvlEl.value = "";
     if (warmupEl) warmupEl.value = String(meta?.pa_champion?.recommended_warmup_bars || 3000);
     syncLiveCtxVisibility(false);
-    showToast("已一键恢复 PA_V2.1 V2 无限多单并发冠军启动参数（分品种多周期 + 分数凯利 + V2冠军快照）", "success");
+    showToast("已一键恢复 PA_V2.1 V2 无限多单并发通用冠军 (20261225_2305) 启动参数（分品种多周期 + 分数凯利 + V2冠军快照）", "success");
   });
   syncLiveCtxVisibility(true);
 

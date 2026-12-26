@@ -29,7 +29,7 @@ description: 永续合约线（PA）唯一实盘主力策略 pa_v2.1 的核心�
 ## 三、风控协同与当前 V2 实盘冠军要点
 
 - **风控并发**（`PortfolioRiskGate`）：`max_positions_per_symbol=0`、`max_positions_per_tf=0`、`allow_hedge=true`；Fractional Kelly（`kelly_fraction=0.12`，单笔 `[0.8%, 1.8%]`，`12%` 回撤阶梯降仓），总风险上限 `6.0%`、相关性同向 `4.5%` 兜底。
-- **V2 冠军核心配置**（四标的共享零过拟合参数，详见 `config/settings.example.yaml`）：
+- **V2 冠军核心配置（`20261225_2305`）**（四标的共享零过拟合参数，详见 `config/settings.example.yaml`）：
   - 启用 3 大核心 Setup：`H2_L2_EMA`（`enable_h3_l3_flag=true`）+ `BREAKOUT_PULLBACK` + `COMPRESSION_BREAKOUT`；
   - `entry_order_mode=limit_pullback`（回撤 `0.35`，TTL `4`）、`slow_ema_period=100`（`trend_only`）、`min_bars_between_signals=3`、`swing_target_r=3.80`、利润棘轮 `1.60R -> +0.80R`、`single_bar_bo_atr=1.40`、`min_sl_atr=2.80`、`comp_max_height_atr=2.00`；
   - 品种周期：`BTCUSDT: ["4h"]`，`ETH/XAU/XAG: ["4h", "1d"]`（封存盲测 PF `1.83` / `+60.3%` / DD `10.4%`，4/4 标的盈利）。

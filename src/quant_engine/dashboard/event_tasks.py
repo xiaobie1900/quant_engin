@@ -62,7 +62,7 @@ EVENT_DEFAULT_SYMBOLS: tuple[str, ...] = (
     "DOGEUSDT",
 )
 
-# Validated 5m + 15m Dual-Horizon Champion factor subsets & weights (DUAL_V3_CHR_C1_BAL)
+# Validated 5m + 15m Dual-Horizon Champion factor subsets & weights (DUAL_V3_CHR_C1_BAL_20261226_2158)
 # Note: 5m strictly uses F16_lorentzian_knn_prob and excludes F12/F18/F19 per dual_horizon_champion_report.json
 CHAMPION_5M_FACTORS: tuple[str, ...] = (
     "F01_twap_spot_lead_basis",
@@ -104,8 +104,8 @@ CHAMPION_15M_FACTORS: tuple[str, ...] = (
 )
 
 EVENT_CHAMPION_META: dict[str, Any] = {
-    "preset_id": "DUAL_V3_CHR_C1_BAL",
-    "label": "双周期冠军 DUAL_V3_CHR_C1_BAL (5m+15m)",
+    "preset_id": "DUAL_V3_CHR_C1_BAL_20261226_2158",
+    "label": "双周期冠军 DUAL_V3_CHR_C1_BAL_20261226_2158 (5m+15m)",
     "description": "5m f17_btc_log_100 (0.8% 固定 / P≥0.585 / 并发≤1 / 时序校准) + 15m f16_ens_65_25_10 (2.2% 固定 / P≥0.605 / 并发≤2 / 时序校准)",
     "shared_risk": {
         "daily_loss_limit_pct": 0.05,

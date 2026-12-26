@@ -329,7 +329,7 @@ strategy:
           enable_weak_ft_tighten: false
 
       # [块 4] 个股/标的专属配置（策略 × 个股 = 1 × N，支持分品种自由配置 exec_tfs 多周期列表与 tf_params 周期微调）
-      # 2026-12-25 V2 无限多单并发通用冠军（Stage 8A 参数寻优 + 封存盲测最后25%验收，旧 V1 冠军已归档至 param_versions 与 config/champion_history.json）：
+      # 2026-12-25 23:05 CST · V2 无限多单并发通用冠军 (20261225_2305)（Stage 8A 参数寻优 + 封存盲测最后25%验收，旧 V1 冠军已归档至 param_versions 与 config/champion_history.json）：
       #   - 四标的共享同一套零过拟合 PA 参数（H2/L2+H3/L3 + BREAKOUT_PULLBACK + COMPRESSION_BREAKOUT + limit_pullback 挂单入场 + EMA100 顺势过滤 + 1.60R 锁 +0.80R 棘轮）
       #   - 彻底取消单品种/单周期单仓限制（max_positions_per_symbol=0, max_positions_per_tf=0, allow_hedge=true），由 Fractional Kelly(0.12, 0.8~1.8%) + 组合 6.0% / 相关性 4.5% + 12% 回撤降仓兜底
       #   - 统一账户实绩（含完整双边费率/滑点与资金费率）：
@@ -651,7 +651,7 @@ strategy:
 
     # ==========================================================================
     # 策略四：ec_v1（Gate.io 5m+15m 双周期多因子加密货币事件合约策略）
-    # 说明：2026-12-26 V3 终极冠军 DUAL_V3_CHR_C1_BAL（415天/717万根1m数据全年验证）
+    # 说明：2026-12-26 21:58 CST · V3 终极冠军 DUAL_V3_CHR_C1_BAL_20261226_2158（415天/717万根1m数据全年验证）
     #       修复池化校准时序切分 Bug + 5m 同窗单仓去共振 + 去掉误伤强牛月的 VOL16 硬阈值 + 仓位向压舱石 15m 倾斜
     #       全额 Taker 含 1-tick 滑点 $0.5275/张实绩：
     #       - 纯未触碰盲测 (255d, 2025-12-23~2026-09-03): n=6,818 / WR 59.0% / EV +12.99% / DD 17.8% / MC95 31.8%

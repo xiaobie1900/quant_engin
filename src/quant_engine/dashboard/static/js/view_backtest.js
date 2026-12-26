@@ -803,7 +803,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
           ? ` · 已入库版本 ${champ.active_version.version_id}（已归档旧版 ${champ.archived_version_count || 0} 条）`
           : "";
         previewEl.innerHTML = `
-          <div class="risk-preview-desc">🏆 ${escHtml(champ?.label || "V2 无限多单并发通用冠军")}（四标的共享零过拟合参数${escHtml(verTag)}）</div>
+          <div class="risk-preview-desc">🏆 ${escHtml(champ?.label || "V2 无限多单并发通用冠军 (20261225_2305)")}（四标的共享零过拟合参数${escHtml(verTag)}）</div>
           <div class="risk-preview-grid">
             <div class="risk-kv"><span class="rk">启用 Setup</span><span class="rv">${enabledCount} / ${totalCount}</span></div>
             <div class="risk-kv"><span class="rk">入场模式</span><span class="rv">${escHtml(cp.entry_order_mode || "limit_pullback")}(${escHtml(cp.limit_entry_retrace || "0.35")})</span></div>
@@ -881,7 +881,7 @@ export function initBacktestView(meta, { onJumpToChart } = {}) {
     syncPaProfilePreview();
     syncDaysControls();
     updateCliPreview();
-    showToast("已一键加载 PA_V2.1 V2 无限多单并发冠军参数（4标的 + 分品种多周期 + 分数凯利）", "success");
+    showToast("已一键加载 PA_V2.1 V2 无限多单并发通用冠军 (20261225_2305) 参数（4标的 + 分品种多周期 + 分数凯利）", "success");
   });
 
   function syncDaysControls() {
