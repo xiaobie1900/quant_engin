@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import uvicorn
+from dotenv import load_dotenv
 
 from quant_engine.config import AppConfig
 from quant_engine.dashboard.app import WEB_DIST_DIR, create_app
@@ -44,6 +45,8 @@ def _lan_ips() -> list[str]:
 
 
 def main() -> None:
+    # 遵循 init > OS Env > .env 优先级：仅补全未在 OS Env 设置的 .env 项（含 QE_DASHBOARD_TOKEN）
+    load_dotenv(override=False)
     args = parse_args()
     token = (args.token or os.environ.get("QE_DASHBOARD_TOKEN") or "").strip()
     # 红线：非回环地址暴露工作台(含启停实盘能力)必须设置令牌，否则拒绝启动
