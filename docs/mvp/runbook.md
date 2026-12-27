@@ -391,7 +391,21 @@
 ./scripts/termux/dashboard.sh stop      # 优雅停止工作台及其子进程并释放唤醒锁
 ```
 
-可选环境变量：`QE_HOST`（默认 `0.0.0.0`）、`QE_PORT`（默认 `8000`）、`QE_WAKE_LOCK`（默认 `1`，设 `0` 禁用唤醒锁）、`QE_PROOT_DISTRO`（默认 `debian`）。
+可选环境变量：`QE_HOST`（默认 `0.0.0.0`）、`QE_PORT`（默认 `8000`）、`QE_WAKE_LOCK`（默认 `1`，设 `0` 禁用唤醒锁）、`QE_PROOT_DISTRO`（默认 `debian`）。脚本调用受保护的 `/api/*` 时会自动从环境变量或 `.env` 读取 `QE_DASHBOARD_TOKEN`。
+
+### 开发机一键构建并同步前端至 Termux（`scripts/deploy_dashboard_termux.py`）
+
+`dashboard_web/dist/` 不提交入库。修改前端源码后，可在开发机秒级构建并通过 SSH/SCP 同步到 Termux（避免在手机 proot 内运行 `npm ci`）：
+
+```powershell
+# 在 .env 配置 QE_TERMUX_SSH / QE_TERMUX_PORT / QE_TERMUX_DIR 后一键执行
+.\.venv\Scripts\python.exe scripts/deploy_dashboard_termux.py
+
+# 或显式指定目标并顺带在 Termux 执行 git pull 后重启
+.\.venv\Scripts\python.exe scripts/deploy_dashboard_termux.py --target <user@host> --port 8022 --remote-dir ~/project/quant_engine --pull
+```
+
+常用参数：`--target`（回退 `QE_TERMUX_SSH`）、`--port`（回退 `QE_TERMUX_PORT`，默认 `8022`）、`--remote-dir`（回退 `QE_TERMUX_DIR`）、`--skip-build`（跳过本机构建直接同步）、`--install`（强制 `npm ci`）、`--pull`（远端先 `git pull`）、`--no-restart`（仅同步不重启）。
 
 ---
 

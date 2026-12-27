@@ -29,6 +29,9 @@ description: Quant Engine 日常开发规范、文档同步规则、代码注释
 - 每当对项目内任意策略进行相关修改或变动——**无论涉及策略/子策略本身的新增、删除、重构，还是策略参数、冠军快照或风控默认值的增删改**——必须同步排查并适配工作台（`src/quant_engine/dashboard/` 后端接口、`schemas.py`、`tasks.py`、`event_tasks.py` 及 `dashboard_web/` 前端视图与文案）：
   - 同步更新默认值、一键冠军预设、参数校验边界、CLI 命令预览、风控/参数展示卡片与提示文案；
   - 严禁出现 YAML/策略代码已更新而工作台仍残留旧预设、旧默认值或旧冠军名称的漂移状态。
+- **前端构建产物与 Termux 同步约定**：
+  - `dashboard_web/dist/` 属于编译产物，**始终保持在 `.gitignore` 中，不提交入库**，避免哈希文件名污染 Git 历史；
+  - 修改 `dashboard_web/` 前端源码后，必须在开发机执行 `python scripts/build_dashboard.py` 验证构建通过；如需部署到 Termux 手机端，使用 `scripts/deploy_dashboard_termux.py` 本机构建后 `scp` 同步 `dist/`（严禁在 Termux/proot 内执行 `npm ci`，且严禁在仓库脚本中硬编码个人 SSH 地址，统一经 CLI 参数或 `.env` 中的 `QE_TERMUX_*` 注入）。
 
 ## 5. 代码注释规范
 
