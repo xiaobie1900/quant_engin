@@ -9,6 +9,7 @@ from quant_engine.storage.event_parquet_store import (
     EventParquetStore,
     RollingEvent1mCache,
     merge_1m_numpy,
+    merge_live_cache_into_archive,
     read_event_1m_with_live_cache,
 )
 
@@ -160,3 +161,30 @@ def test_read_event_1m_with_live_cache_merges_and_prefers_live(tmp_path: Path) -
     assert list(sliced["ts_open"]) == [t0 + i * step for i in range(1, 7)]
     assert float(sliced["close"][0]) == 101.0
     assert float(sliced["close"][-1]) == 206.0
+
+
+def test_merge_live_cache_into_archive_appends_without_truncating_and_detects_gap(tmp_path: Path) -> None:
+    t0 = 1_700_000_000_000
+    step = 60_000
+    base_dir = tmp_path / "event_1m"
+    live_dir = base_dir / ".live_cache"
+    main_store = EventParquetStore(base_dir)
+    live_store = EventParquetStore(live_dir)
+
+    # Contiguous overlap: main has 0..9, live has 7..14 -> append-only merge yields 0..14 (zero truncation)
+    main_store.write_raw_rows("BTCUSDT", "spot", [_make_row(t0 + i * step, 100.0 + i) for i in range(10)])
+    live_store.write_raw_rows("BTCUSDT", "spot", [_make_row(t0 + i * step, 200.0 + i) for i in range(7, 15)])
+
+    # Disjoint gap: main has 0..4, live has 10..14 -> 5-minute gap detected and reported
+    main_store.write_raw_rows("ETHUSDT", "spot", [_make_row(t0 + i * step, 100.0 + i) for i in range(5)])
+    live_store.write_raw_rows("ETHUSDT", "spot", [_make_row(t0 + i * step, 200.0 + i) for i in range(10, 15)])
+
+    summary = merge_live_cache_into_archive(base_dir, ("BTCUSDT", "ETHUSDT"), markets=("spot",))
+    assert summary["updated_series"] == 2
+    assert summary["added_bars"] == 10  # +5 for BTC, +5 for ETH
+    assert summary["gaps"] == [("ETHUSDT", "spot", 5)]
+
+    btc_merged = main_store.read_numpy("BTCUSDT", "spot")
+    assert list(btc_merged["ts_open"]) == [t0 + i * step for i in range(15)]
+    assert float(btc_merged["close"][0]) == 100.0  # Old archive rows strictly preserved
+    assert float(btc_merged["close"][14]) == 214.0

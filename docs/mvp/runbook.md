@@ -246,12 +246,13 @@
 | `--initial-equity` | `str` | `1000` | 初始账户权益（USDT） |
 | `--min-prob` | `str` | `0.56` | 单周期默认最小模型校准胜率门槛（未传 `--horizon` 时生效） |
 | `--min-prob-5m` / `--min-prob-15m` | `str` | `0.585` / `0.605` | `5m` 与 `15m` 最小校准胜率门槛 |
-| `--stake-pct-5m` / `--stake-pct-15m` | `str` | `0.011` / `0.020` | `5m` 与 `15m` 单笔基础仓位比例 |
-| `--max-concurrent-5m` / `--max-concurrent-15m` | `int` | `3` / `2` | `5m` 与 `15m` 同窗口相关性并发上限 |
+| `--stake-pct-5m` / `--stake-pct-15m` | `str` | `0.008` / `0.022` | `5m` 与 `15m` 单笔基础仓位比例（V3 冠军默认配比） |
+| `--max-concurrent-5m` / `--max-concurrent-15m` | `int` | `1` / `2` | `5m` 与 `15m` 同窗口相关性并发上限 |
 | `--daily-loss-limit` | `str` | `0.05` | UTC 日内亏损硬熔断比例 |
 | `--dd-half-size` | `str` | `0.09` | 触发自动半仓保护的回撤阈值 |
-| `--min-ev` | `str` | `0.04` | 最小每股净数学期望门槛 |
-| `--champion-preset` / `--no-champion-preset` | `flag` | `false` | 是否启用已验证 `DUAL_FIX_11_20_c3b` 冠军因子子集与模型权重 |
+| `--min-ev` | `str` | `0.01` | 最小每股净数学期望门槛 |
+| `--chronological-cal-split` / `--no-chronological-cal-split` | `flag` | `true` | 是否按时间戳全局排序后再切分 80/20 样本外 Platt 校准（V3 默认开启） |
+| `--champion-preset` / `--no-champion-preset` | `flag` | `false` | 是否启用已验证 V3 `DUAL_V3_CHR_C1_BAL_20261226_2158` 冠军因子子集与模型权重 |
 | `--no-save-db` | `flag` | `false` | 跳过写入 `data/event_backtest.db` |
 | `--params-json` | `str` | 空 | 可选 `EventStrategyConfig` JSON 快照路径（仅单周期模式，传入时覆盖命令行策略参数） |
 | `--config` | `str` | 空 | 可选 YAML 配置文件路径 |
@@ -316,6 +317,7 @@
 | `--no-ws` | `flag` | `false` | 禁用双源 `kline_1m` WebSocket 流，仅使用 Keep-Alive 并发 REST 轮询兜底模式 |
 | `--once` | `flag` | `false` | 仅评估当前最新完成的一个整点窗口并退出 |
 | `--skip-preflight` | `flag` | `false` | 跳过启动前网络与行情连通性体检（默认强制预检，失败自动阻止启动） |
+| `--max-entry-delay-s` | `float` | `45.0` | 窗口开盘延迟保护阈值（秒；超过则仅同步行情与预热模型、跳过陈旧窗口开仓，传 `0` 关闭，`--once` 不生效） |
 | `--notify-horizons` | `str` | 空 | 覆盖 YAML/env 的通知周期筛选（逗号分隔，如 `15m` 或 `5m,15m`） |
 | `--notify-symbols` | `str` | 空 | 覆盖 YAML/env 的通知标的筛选（逗号分隔，如 `BTCUSDT,ETHUSDT`） |
 

@@ -789,3 +789,131 @@ def test_fit_pooled_event_ensemble_pools_multiple_symbols_and_respects_bounds() 
     x_neg[1] = -2.0
     assert model.predict_one(x_pos).prob_up > 0.65
     assert model.predict_one(x_neg).prob_up < 0.35
+
+
+def test_restore_continuous_account_preserves_settlement_order_on_tie_timestamps(tmp_path: Path) -> None:
+    """Simultaneous multi-symbol settlements with identical exit_ts must restore in rowid order, not UUID order."""
+    import sys
+
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+
+    from run_event_live import _restore_continuous_account
+
+    demo_store = EventSQLiteStore(tmp_path / "event_demo.db", env_mode=EnvMode.DEMO)
+    try:
+        t_start = 1_700_000_000_000
+        t_end = t_start + 300_000
+        # First settled trade has lexicographically LARGER trade_id ("ev_zzz"); second has SMALLER ("ev_aaa")
+        t1 = _sample_trade(
+            "ev_zzz_first",
+            symbol="SOLUSDT",
+            window_start_ts=t_start,
+            horizon_min=5,
+            net_pnl="9.86",
+            equity_after="1009.86",
+        )
+        t2 = _sample_trade(
+            "ev_aaa_second",
+            symbol="BNBUSDT",
+            window_start_ts=t_start,
+            horizon_min=5,
+            net_pnl="9.86",
+            equity_after="1019.72",
+        )
+        assert t1.exit_ts == t2.exit_ts == t_end
+
+        demo_store.save_trades("sess_1", [t1], session_id="sess_1")
+        demo_store.save_trades("sess_1", [t2], session_id="sess_1")
+
+        listed = demo_store.list_trades()
+        assert [t.trade_id for t in listed] == ["ev_zzz_first", "ev_aaa_second"]
+
+        restored = _restore_continuous_account(demo_store, Decimal("1000.00"), as_of_ts_ms=t_end + 60_000)
+        assert restored.equity == Decimal("1019.72")
+        assert restored.peak_equity == Decimal("1019.72")
+    finally:
+        demo_store.close()
+
+
+def test_live_rank_and_approve_top_ev_global_cap_and_stale_guard() -> None:
+    """Live approval helper must pick Top-EV symbols, enforce global open risk cap, and guard stale windows."""
+    import sys
+
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+
+    from run_event_live import is_stale_entry_window, rank_and_approve_horizon_candidates
+    from quant_engine.domain.event_models import EventSignalPlan, EventSizingMode
+    from quant_engine.risk.event_gate import EventRiskAccountState, EventRiskGate
+    from quant_engine.strategy.event_contract.config import EventStrategyConfig
+
+    cur_ts = 1_700_000_400_000
+
+    def _cand(sym: str, ev: str, prob: str) -> dict:
+        plan = EventSignalPlan(
+            signal_id=f"sig_{sym}",
+            symbol=sym,
+            window_start_ts=cur_ts,
+            window_end_ts=cur_ts + 300_000,
+            ts_event=cur_ts,
+            minute_in_window=0,
+            outcome=EventOutcome.UP,
+            execution_mode=EventExecutionMode.ANCHOR_5050_HOLD,
+            settlement_track=EventSettlementTrack.SPOT_INDEX,
+            is_maker_entry=False,
+            limit_price=Decimal("0.51"),
+            model_prob_win=Decimal(prob),
+            market_implied_prob=Decimal("0.51"),
+            net_ev_per_share=Decimal(ev),
+            confidence_agreement=Decimal("1.00"),
+        )
+        return {"symbol": sym, "plan": plan}
+
+    # 1. Top-EV ranking: DOGEUSDT (EV 0.12) must beat earlier-listed ETHUSDT (EV 0.06) when max_conc=1
+    cfg = EventStrategyConfig(
+        window_minutes=5,
+        sizing_mode=EventSizingMode.FIXED_PCT,
+        base_stake_pct=Decimal("0.01"),
+        max_stake_pct=Decimal("0.02"),
+        max_concurrent_correlated=1,
+        max_window_portfolio_risk_pct=Decimal("0.048"),
+    )
+    gate = EventRiskGate(cfg)
+    acc = EventRiskAccountState(equity=Decimal("1000"), peak_equity=Decimal("1000"))
+    ladder_state = {"ladder_step": 0, "cooldown_remaining_windows": 0, "consecutive_losses": 0}
+
+    decisions, open_risk = rank_and_approve_horizon_candidates(
+        [_cand("ETHUSDT", "0.06", "0.59"), _cand("DOGEUSDT", "0.12", "0.65")],
+        risk_gate=gate,
+        account=acc,
+        horizon_ladder_state=ladder_state,
+        current_open_risk=Decimal("0"),
+        max_open_risk=Decimal("48.00"),
+        cur_boundary=cur_ts,
+    )
+    assert decisions[0][0]["symbol"] == "DOGEUSDT" and decisions[0][1].approved is True
+    assert decisions[1][0]["symbol"] == "ETHUSDT" and decisions[1][1].reject_reason == "MAX_CORRELATED_CONCURRENT"
+    assert open_risk > Decimal("0")
+
+    # 2. Global open risk cap blocks order that pushes total 5m+15m open exposure above 4.8% (48U)
+    decisions_cap, open_risk_cap = rank_and_approve_horizon_candidates(
+        [_cand("BTCUSDT", "0.10", "0.63")],
+        risk_gate=gate,
+        account=acc,
+        horizon_ladder_state=ladder_state,
+        current_open_risk=Decimal("42.00"),
+        max_open_risk=Decimal("48.00"),
+        cur_boundary=cur_ts,
+    )
+    assert decisions_cap[0][1].approved is False
+    assert decisions_cap[0][1].reject_reason == "GLOBAL_OPEN_RISK_CAP"
+    assert open_risk_cap == Decimal("42.00")
+
+    # 3. Stale entry window guard: allows 15s normal retrain lag, rejects 95s mid-window restart
+    stale_ok, d1 = is_stale_entry_window(cur_ts, cur_ts + 15_000, 5, max_delay_s=45.0)
+    stale_bad, d2 = is_stale_entry_window(cur_ts, cur_ts + 95_000, 5, max_delay_s=45.0)
+    assert stale_ok is False and d1 == 15.0
+    assert stale_bad is True and d2 == 95.0

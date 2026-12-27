@@ -411,8 +411,10 @@ class EventSQLiteStore:
             clauses.append("horizon_tag = ?")
             params.append(horizon_tag)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        # Order by settlement timestamp then SQLite rowid so simultaneous settlements in the same
+        # window preserve exact settlement & equity_after progression instead of random UUID order.
         rows = self._conn.execute(
-            f"SELECT * FROM event_trades {where} ORDER BY exit_ts ASC, entry_ts ASC, trade_id ASC",
+            f"SELECT * FROM event_trades {where} ORDER BY exit_ts ASC, rowid ASC",
             params,
         ).fetchall()
         return [self._row_to_trade(r) for r in rows]

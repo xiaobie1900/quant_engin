@@ -57,14 +57,20 @@ def main() -> None:
     parser.add_argument("--min-prob", type=str, default="0.56", help="Single-horizon min calibrated win probability")
     parser.add_argument("--min-prob-5m", type=str, default="0.585", help="5m min win probability")
     parser.add_argument("--min-prob-15m", type=str, default="0.605", help="15m min win probability")
-    parser.add_argument("--stake-pct-5m", type=str, default="0.011", help="5m base stake fraction")
-    parser.add_argument("--stake-pct-15m", type=str, default="0.020", help="15m base stake fraction")
-    parser.add_argument("--max-concurrent-5m", type=int, default=3)
+    parser.add_argument("--stake-pct-5m", type=str, default="0.008", help="5m base stake fraction (V3 default: 0.008)")
+    parser.add_argument("--stake-pct-15m", type=str, default="0.022", help="15m base stake fraction (V3 default: 0.022)")
+    parser.add_argument("--max-concurrent-5m", type=int, default=1)
     parser.add_argument("--max-concurrent-15m", type=int, default=2)
     parser.add_argument("--daily-loss-limit", type=str, default="0.05")
     parser.add_argument("--dd-half-size", type=str, default="0.09")
-    parser.add_argument("--min-ev", type=str, default="0.04")
-    parser.add_argument("--champion-preset", action=argparse.BooleanOptionalAction, default=False, help="Use validated DUAL_FIX_11_20_c3b factor subsets and weights")
+    parser.add_argument("--min-ev", type=str, default="0.01")
+    parser.add_argument(
+        "--chronological-cal-split",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Sort pooled samples chronologically before 80/20 Platt calibration split (V3 default: True)",
+    )
+    parser.add_argument("--champion-preset", action=argparse.BooleanOptionalAction, default=False, help="Use validated V3 DUAL_V3_CHR_C1_BAL_20261226_2158 factor subsets and weights")
     parser.add_argument("--no-save-db", action="store_true", default=False, help="Skip writing to event_backtest.db")
     parser.add_argument("--params-json", type=str, default=None, help="Optional JSON file with EventStrategyConfig")
     parser.add_argument("--config", type=str, default=None)
@@ -114,6 +120,7 @@ def main() -> None:
             taker_half_spread=taker_half_spread,
             min_prob_win=Decimal(args.min_prob_5m),
             min_ev_per_share=Decimal(args.min_ev),
+            min_model_agreement=Decimal("0.35") if args.champion_preset else Decimal("0.50"),
             base_stake_pct=Decimal(args.stake_pct_5m),
             max_concurrent_correlated=args.max_concurrent_5m,
             daily_loss_limit_pct=Decimal(args.daily_loss_limit),
@@ -125,6 +132,7 @@ def main() -> None:
             weight_gbdt=0.0 if args.champion_preset else 0.10,
             train_lookback_windows=12960,
             retrain_interval_windows=576,
+            chronological_cal_split=args.chronological_cal_split,
         )
         cfg_15m = EventStrategyConfig(
             symbols=tuple(ds_15m.keys()),
@@ -136,16 +144,19 @@ def main() -> None:
             taker_half_spread=taker_half_spread,
             min_prob_win=Decimal(args.min_prob_15m),
             min_ev_per_share=Decimal(args.min_ev),
+            min_model_agreement=Decimal("0.45") if args.champion_preset else Decimal("0.50"),
             base_stake_pct=Decimal(args.stake_pct_15m),
             max_concurrent_correlated=args.max_concurrent_15m,
             daily_loss_limit_pct=Decimal(args.daily_loss_limit),
             drawdown_halve_threshold_pct=Decimal(args.dd_half_size),
             enabled_factors=CHAMPION_15M_FACTORS if args.champion_preset else EventStrategyConfig().enabled_factors,
+            l2_reg=80.0 if args.champion_preset else 60.0,
             weight_logistic=0.65,
             weight_gated=0.25,
             weight_gbdt=0.10,
             train_lookback_windows=4320,
             retrain_interval_windows=192,
+            chronological_cal_split=args.chronological_cal_split,
         )
         max_ts = min(int(ds_5m[s].window_start_ts[-1]) for s in ds_5m)
         start_ts = max_ts - args.days * 86_400_000
@@ -192,12 +203,13 @@ def main() -> None:
                     if args.champion_preset
                     else EventStrategyConfig().enabled_factors
                 ),
-                l2_reg=100.0 if (args.champion_preset and win_min == 5) else 60.0,
+                l2_reg=100.0 if (args.champion_preset and win_min == 5) else (80.0 if args.champion_preset else 60.0),
                 weight_logistic=1.0 if (args.champion_preset and win_min == 5) else 0.65,
                 weight_gated=0.0 if (args.champion_preset and win_min == 5) else 0.25,
                 weight_gbdt=0.0 if (args.champion_preset and win_min == 5) else 0.10,
                 train_lookback_windows=12960 if win_min == 5 else 4320,
                 retrain_interval_windows=576 if win_min == 5 else 192,
+                chronological_cal_split=args.chronological_cal_split,
             )
 
         datasets = _load_horizon(ev_cfg.window_minutes, ev_cfg.knn_lookback_windows, ev_cfg.symbols)

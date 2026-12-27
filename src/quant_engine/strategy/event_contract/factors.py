@@ -351,6 +351,25 @@ class EventFactorExtractor:
             for wi, idx_m0 in enumerate(w_arr):
                 factors[idx_m0 - 1, 15] = np.clip((knn_probs[wi] - 0.5) * 6.0, -3.0, 3.0)
 
+            # Live inference parity: `w_arr` only covers historical completed windows (`idx < n - w_min`),
+            # so the trailing bar right before an upcoming window boundary (`ts_open + 60s == next_boundary`)
+            # would otherwise stay 0.0. Populate it using the exact same strictly-past slice
+            # (`window_start_ts <= next_boundary - 2 * w_ms`) as backtest's `hi = w - 1`.
+            next_boundary_ts = int(ts_spot[n - 1]) + 60_000
+            if n > 250 and next_boundary_ts % w_ms == 0:
+                cutoff_start_ts = next_boundary_ts - 2 * w_ms
+                hi = int(np.searchsorted(w_start_ts, cutoff_start_ts, side="right"))
+                lo = max(0, hi - knn_lookback_windows)
+                if hi - lo >= knn_k:
+                    hist_x = w_feat_sub[lo:hi]
+                    hist_y = y_up_spot[lo:hi]
+                    query_x = factors[n - 1, knn_cols]
+                    dist = np.log1p(np.abs(hist_x - query_x)).sum(axis=1)
+                    nn_idx = np.argpartition(dist, knn_k)[:knn_k]
+                    weights = 1.0 / (dist[nn_idx] + 0.5)
+                    p_live_knn = float(np.sum(weights * hist_y[nn_idx]) / np.sum(weights))
+                    factors[n - 1, 15] = float(np.clip((p_live_knn - 0.5) * 6.0, -3.0, 3.0))
+
         return EventFactorDataset(
             symbol=symbol.upper(),
             window_minutes=w_min,

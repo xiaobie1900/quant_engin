@@ -470,3 +470,25 @@ def test_event_runner_low_vol_tie_guard() -> None:
     )
     assert rep.total_trades == 0
     assert rep.reject_reasons.get("LOW_VOL_TIE_GUARD", 0) == 1
+
+
+def test_f16_live_trailing_boundary_matches_backtest_exactly() -> None:
+    """F16 Lorentzian k-NN at live trailing boundary must match backtest bit-for-bit with zero lookahead."""
+    ext = EventFactorExtractor()
+    spot_full = _make_synthetic_1m(n=2400, seed=55)
+    perp_full = _make_synthetic_1m(n=2400, seed=56)
+
+    for win_min in (5, 15):
+        bt_ds = ext.build_dataset("ETHUSDT", spot_full, perp_full, window_minutes=win_min, knn_lookback_windows=80, knn_k=12)
+        # Pick a historical window boundary well inside the series and truncate right before it (live view)
+        target_wi = len(bt_ds.window_start_indices) - 10
+        target_m0 = int(bt_ds.window_start_indices[target_wi])
+        spot_live = {k: v[:target_m0].copy() for k, v in spot_full.items()}
+        perp_live = {k: v[:target_m0].copy() for k, v in perp_full.items()}
+
+        live_ds = ext.build_dataset("ETHUSDT", spot_live, perp_live, window_minutes=win_min, knn_lookback_windows=80, knn_k=12)
+        live_last = len(live_ds.spot_close) - 1
+        assert live_last == target_m0 - 1
+        # Entire 20-factor vector including F16 (col 15) must match backtest identically
+        np.testing.assert_allclose(live_ds.bar_factors[live_last], bt_ds.bar_factors[target_m0 - 1], rtol=0.0, atol=1e-12)
+        assert float(live_ds.bar_factors[live_last, 15]) != 0.0

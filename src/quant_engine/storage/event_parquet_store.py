@@ -260,6 +260,60 @@ def read_event_1m_with_live_cache(
         return merge_1m_arrays(main_data, live_data)
     return live_data or main_data
 
+
+def merge_live_cache_into_archive(
+    base_dir: Path | str = "data/parquet/event_1m",
+    symbols: list[str] | tuple[str, ...] = (),
+    *,
+    markets: tuple[str, ...] = ("spot", "perp"),
+    live_cache_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Append-only merge of `.live_cache/` into main `event_1m/` parquet files.
+
+    Prevents a permanent data gap once the 10-day rolling `.live_cache/` slides past the last
+    synced timestamp of the main 45d+ training archive. Never truncates historical archive rows.
+    """
+    base_path = Path(base_dir)
+    live_path = Path(live_cache_dir) if live_cache_dir is not None else (base_path / ".live_cache")
+    summary: dict[str, Any] = {"updated_series": 0, "added_bars": 0, "gaps": []}
+    if not base_path.exists() or not live_path.exists():
+        return summary
+
+    main_store = EventParquetStore(base_path)
+    live_store = EventParquetStore(live_path)
+
+    for sym in symbols:
+        su = sym.upper()
+        for mkt in markets:
+            ml = mkt.lower()
+            main_p = main_store.path_for(su, ml)
+            live_p = live_store.path_for(su, ml)
+            if not main_p.exists() or not live_p.exists():
+                continue
+            try:
+                main_ts = main_store.read_ts_open(su, ml)
+                live_ts = live_store.read_ts_open(su, ml)
+                if len(main_ts) == 0 or len(live_ts) == 0:
+                    continue
+                main_last = int(main_ts[-1])
+                live_first = int(live_ts[0])
+                live_last = int(live_ts[-1])
+                if live_first > main_last + 60_000:
+                    gap_min = (live_first - main_last) // 60_000 - 1
+                    summary["gaps"].append((su, ml, gap_min))
+                if live_last <= main_last:
+                    continue
+                main_data = main_store.read_numpy(su, ml)
+                live_data = live_store.read_numpy(su, ml)
+                merged = merge_1m_arrays(main_data, live_data, min_ts_ms=None)
+                added = max(0, len(merged["ts_open"]) - len(main_data["ts_open"]))
+                main_store.write_numpy(su, ml, merged)
+                summary["updated_series"] += 1
+                summary["added_bars"] += added
+            except Exception:
+                continue
+    return summary
+
     def read_rich_bars(
         self,
         symbol: str,

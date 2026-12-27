@@ -57,9 +57,10 @@ from quant_engine.domain.event_models import (
     ONE,
     ZERO,
 )
-from quant_engine.risk.event_gate import EventRiskAccountState, EventRiskGate
+from quant_engine.risk.event_gate import EventRiskAccountState, EventRiskApproval, EventRiskGate
 from quant_engine.storage.event_parquet_store import (
     RollingEvent1mCache,
+    merge_live_cache_into_archive,
     read_event_1m_with_live_cache,
     rows_to_1m_numpy,
 )
@@ -69,7 +70,7 @@ from quant_engine.storage.event_sqlite_store import (
     EventSQLiteStore,
 )
 from quant_engine.storage.file_logger import install_process_file_logger
-from quant_engine.strategy.event_contract.config import EventStrategyConfig
+from quant_engine.strategy.event_contract.config import ALL_EVENT_FACTORS, EventStrategyConfig
 from quant_engine.strategy.event_contract.engine import EventContractEngine, fit_pooled_event_ensemble
 from quant_engine.strategy.event_contract.factors import EventFactorExtractor
 from quant_engine.strategy.event_contract.probability import EventProbabilityEnsemble
@@ -351,6 +352,81 @@ def should_retrain_model(
     return (cur_boundary_ms - last_trained_ts_ms) >= interval_ms
 
 
+def is_stale_entry_window(
+    cur_boundary_ms: int,
+    now_ms: int,
+    window_minutes: int,
+    *,
+    max_delay_s: float = 45.0,
+) -> tuple[bool, float]:
+    """Return `(is_stale, delay_s)` to guard against entering mid-window after a restart/lag.
+
+    Caps acceptable entry lag at `min(max_delay_s, 25% of window duration)` when `max_delay_s > 0`.
+    """
+    delay_s = max(0.0, (now_ms - cur_boundary_ms) / 1000.0)
+    if max_delay_s <= 0.0:
+        return False, delay_s
+    effective_cap = min(float(max_delay_s), max(10.0, float(window_minutes) * 60.0 * 0.25))
+    return delay_s > effective_cap, delay_s
+
+
+def rank_and_approve_horizon_candidates(
+    candidates: list[dict[str, Any]],
+    *,
+    risk_gate: EventRiskGate,
+    account: EventRiskAccountState,
+    horizon_ladder_state: dict[str, int],
+    current_open_risk: Decimal,
+    max_open_risk: Decimal,
+    cur_boundary: int,
+) -> tuple[list[tuple[dict[str, Any], EventRiskApproval]], Decimal]:
+    """Rank qualifying symbols by Top net-EV and apply isolated per-horizon + global risk rails.
+
+    Mirrors `MultiHorizonEventRunner` in `event_runner.py`:
+      1. Sorts candidates by descending `net_ev_per_share` (deterministic symbol tie-break).
+      2. Resets only this horizon's per-window slot tracker without overwriting global open risk.
+      3. Enforces per-horizon isolated ladder/cooldown state and global open risk ceiling.
+    """
+    ordered = sorted(
+        candidates,
+        key=lambda item: (-item["plan"].net_ev_per_share, item["symbol"]),
+    )
+    # Reset per-horizon slot tracker for this timestamp without clobbering UTC day or global risk
+    account.window_active_risk_usdt = ZERO
+    account.window_active_symbols.pop(cur_boundary, None)
+
+    decisions: list[tuple[dict[str, Any], EventRiskApproval]] = []
+    open_risk = current_open_risk
+    for item in ordered:
+        plan = item["plan"]
+        if open_risk >= max_open_risk:
+            decisions.append((item, EventRiskApproval(False, "GLOBAL_OPEN_RISK_CAP")))
+            continue
+
+        account.ladder_step = horizon_ladder_state["ladder_step"]
+        account.cooldown_remaining_windows = horizon_ladder_state["cooldown_remaining_windows"]
+        account.consecutive_losses = horizon_ladder_state["consecutive_losses"]
+
+        approval = risk_gate.evaluate(plan, account)
+        if not approval.approved:
+            decisions.append((item, approval))
+            continue
+
+        if open_risk + approval.stake_usdt > max_open_risk:
+            # Roll back per-horizon slot reservation since global cap rejected this order
+            account.window_active_risk_usdt = max(ZERO, account.window_active_risk_usdt - approval.stake_usdt)
+            active_syms = account.window_active_symbols.get(cur_boundary)
+            if active_syms and plan.symbol in active_syms:
+                active_syms.remove(plan.symbol)
+            decisions.append((item, EventRiskApproval(False, "GLOBAL_OPEN_RISK_CAP")))
+            continue
+
+        open_risk += approval.stake_usdt
+        decisions.append((item, approval))
+
+    return decisions, open_risk
+
+
 async def _wait_for_ws_boundary_bars(
     ws_feed: BinanceDual1mWSFeed | None,
     rolling_cache: RollingEvent1mCache,
@@ -479,6 +555,12 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
         else 0.0
     )
     open_shadow_positions: list[dict[str, Any]] = []
+    open_live_positions: list[dict[str, Any]] = []
+    # Isolate recovery ladder & cooldown per horizon so e.g. a 5m loss never escalates 15m sizing
+    horizon_ladder_states: dict[str, dict[str, int]] = {
+        h: {"ladder_step": 0, "cooldown_remaining_windows": 0, "consecutive_losses": 0}
+        for h, _ in horizon_list
+    }
     # In-memory cache of shared cross-symbol pooled ensembles keyed by horizon_tag -> (last_train_ts_ms, ensemble)
     pooled_model_cache: dict[str, tuple[int, EventProbabilityEnsemble]] = {}
 
@@ -617,10 +699,14 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
             # Phase 1: Settle all due Shadow Dry-Run positions BEFORE opening new trades (zero leakage)
             if dry_run and open_shadow_positions:
                 still_open: list[dict[str, Any]] = []
+                due_shadow: list[dict[str, Any]] = []
                 for pos in open_shadow_positions:
                     if pos["window_end_ts"] > cur_boundary:
                         still_open.append(pos)
-                        continue
+                    else:
+                        due_shadow.append(pos)
+                due_shadow.sort(key=lambda p: (p["window_end_ts"], p["plan"].symbol))
+                for pos in due_shadow:
                     sym_p = pos["plan"].symbol
                     spot_pair = raw_cache.get(sym_p)
                     end_px = (
@@ -634,12 +720,24 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                         else:
                             print(f"  [WARN] Missing settlement 1m bar for {sym_p} ({pos['horizon_tag']}), dropped.", flush=True)
                         continue
+                    h_state = horizon_ladder_states[pos["horizon_tag"]]
+                    account.ladder_step = h_state["ladder_step"]
+                    account.cooldown_remaining_windows = h_state["cooldown_remaining_windows"]
+                    account.consecutive_losses = h_state["consecutive_losses"]
                     settled_rec = settle_shadow_position(
                         pos,
                         end_spot_price=end_px,
                         account=account,
                         risk_gate=risk_gates[pos["horizon_tag"]],
                     )
+                    h_state["ladder_step"] = account.ladder_step
+                    h_state["cooldown_remaining_windows"] = account.cooldown_remaining_windows
+                    h_state["consecutive_losses"] = account.consecutive_losses
+                    # Enforce global daily circuit breaker across all horizons
+                    if account.day_start_equity > ZERO:
+                        dloss = (account.day_start_equity - account.equity) / account.day_start_equity
+                        if dloss >= primary_cfg.daily_loss_limit_pct:
+                            account.daily_halted = True
                     event_store.save_trades(session_id, [settled_rec], session_id=session_id)
                     settle_msg = (
                         f"[SETTLE {pos['horizon_tag']}] {sym_p} {settled_rec.outcome.value} | "
@@ -663,11 +761,24 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                     event_notifier.notify_settle(pos["horizon_tag"], sym_p, settle_title, settle_body)
                 open_shadow_positions = still_open
 
+            # Sync UTC day reset ONCE per boundary & decrement each due horizon's cooldown independently
+            account.cooldown_remaining_windows = 0
+            risk_gates[horizon_list[0][0]].on_new_window(account, cur_boundary)
+            for h_tag_due, _ in due_horizons:
+                if horizon_ladder_states[h_tag_due]["cooldown_remaining_windows"] > 0:
+                    horizon_ladder_states[h_tag_due]["cooldown_remaining_windows"] -= 1
+
+            # Track global in-flight open risk across all horizons (parity with MultiHorizonEventRunner)
+            open_live_positions = [p for p in open_live_positions if p["window_end_ts"] > cur_boundary]
+            active_open_positions = open_shadow_positions if dry_run else open_live_positions
+            current_open_risk = sum((p["stake_usdt"] for p in active_open_positions), ZERO)
+            max_open_risk = account.equity * primary_cfg.max_window_portfolio_risk_pct
+            archive_synced_this_round = False
+
             for h_tag, h_cfg in due_horizons:
                 t_calc = time.perf_counter()
                 w_ms = h_cfg.window_minutes * 60_000
                 risk_gate = risk_gates[h_tag]
-                risk_gate.on_new_window(account, cur_boundary)
 
                 datasets = {}
                 for sym in h_cfg.symbols:
@@ -693,6 +804,23 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                 cached_pooled = pooled_model_cache.get(h_tag)
                 retrained = False
                 if cached_pooled is None or should_retrain_model(cached_pooled[0], cur_boundary, h_cfg):
+                    # Append-only fold `.live_cache/` into main archive before retrain so the 10d
+                    # rolling cache never slides past the main archive and creates a training hole.
+                    if not archive_synced_this_round:
+                        arch_sync = merge_live_cache_into_archive(event_1m_dir, all_symbols)
+                        archive_synced_this_round = True
+                        if arch_sync["updated_series"] > 0:
+                            print(
+                                f"  [ARCHIVE] 已将 .live_cache 增量归档至主库: "
+                                f"{arch_sync['updated_series']} 条序列 (+{arch_sync['added_bars']:,} 根 1m)",
+                                flush=True,
+                            )
+                        for g_sym, g_mkt, g_min in arch_sync["gaps"]:
+                            print(
+                                f"  [WARN] 主库与 .live_cache 存在 {g_min} 分钟断层 ({g_sym}:{g_mkt})，"
+                                "请运行 scripts/sync_event_data.py 补齐历史区间。",
+                                flush=True,
+                            )
                     t_fit = time.perf_counter()
                     pooled_model, fit_meta = _fit_live_pooled_model(
                         event_1m_dir,
@@ -722,6 +850,25 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                     pooled_model = cached_pooled[1]
 
                 fit_count = 1 if retrained else 0
+
+                # Guard against stale mid-window entries after restart/network stall (still pre-warms model above!)
+                if not args.once:
+                    stale, stale_delay_s = is_stale_entry_window(
+                        cur_boundary,
+                        int(time.time() * 1000),
+                        h_cfg.window_minutes,
+                        max_delay_s=args.max_entry_delay_s,
+                    )
+                    if stale:
+                        print(
+                            f"  [SKIP:STALE:{h_tag}] 当前窗口延迟 +{stale_delay_s:.1f}s 超过安全阈值 "
+                            f"{args.max_entry_delay_s:.0f}s，已跳过本轮开仓，等待下一整点边界。",
+                            flush=True,
+                        )
+                        continue
+
+                # Step A: Evaluate ALL symbols first to gather candidates for Top-EV ranking
+                window_candidates: list[dict[str, Any]] = []
                 for sym, ds in datasets.items():
                     try:
                         eng = EventContractEngine(symbol=sym, params=h_cfg.model_dump())
@@ -754,7 +901,13 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                             fair_prob_up=fair_up,
                             half_spread_taker=h_cfg.taker_half_spread,
                         )
-                        pred = pooled_model.predict_one(ds.bar_factors[last_idx])
+                        feat_row = ds.bar_factors[last_idx]
+                        pred = pooled_model.predict_one(feat_row)
+                        top_factors = {
+                            ALL_EVENT_FACTORS[i]: round(float(feat_row[i]), 3)
+                            for i in range(len(ALL_EVENT_FACTORS))
+                            if abs(float(feat_row[i])) >= 0.75
+                        }
                         plan = eng.policy.evaluate_entry(
                             symbol=sym,
                             minute_in_window=0,
@@ -763,6 +916,7 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                             agreement=pred.agreement,
                             config=h_cfg,
                             fee_model=eng.fee_model,
+                            top_factors=top_factors,
                         )
                         print(
                             f"  [{h_tag}] {sym:<8} | P_up={pred.prob_up:.3f} | Agg={pred.agreement:.2f} | "
@@ -770,82 +924,132 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                             flush=True,
                         )
                         if plan is not None:
-                            approval = risk_gate.evaluate(plan, account)
-                            event_store.save_signal(
-                                session_id,
-                                EventSignalAuditRecord(
-                                    signal_id=plan.signal_id,
-                                    symbol=sym,
-                                    horizon_tag=h_tag,
-                                    window_start_ts=plan.window_start_ts,
-                                    ts_event=plan.ts_event,
-                                    outcome=plan.outcome.value,
-                                    model_prob_win=plan.model_prob_win,
-                                    market_implied_prob=plan.market_implied_prob,
-                                    net_ev_per_share=plan.net_ev_per_share,
-                                    decision="APPROVED" if approval.approved else "REJECTED",
-                                    reject_reason=approval.reject_reason,
-                                    top_factors=plan.top_factors,
-                                    rationale_summary=plan.rationale_summary,
-                                    session_id=session_id,
-                                ),
+                            window_candidates.append(
+                                {
+                                    "symbol": sym,
+                                    "ds": ds,
+                                    "last_idx": last_idx,
+                                    "eng": eng,
+                                    "plan": plan,
+                                }
                             )
-                            if approval.approved:
-                                res = executor.place_event_order(plan, approval.shares, dry_run=dry_run)
-                                if dry_run:
-                                    start_spot_px = (
-                                        float(ds.spot_ohlc4[last_idx])
-                                        if h_cfg.settlement_track is EventSettlementTrack.TWAP_60S
-                                        else float(ds.spot_close[last_idx])
-                                    )
-                                    est_fee = eng.fee_model.order_fee(
-                                        plan.limit_price,
-                                        approval.shares,
-                                        is_maker=plan.is_maker_entry,
-                                    )
-                                    open_shadow_positions.append(
-                                        {
-                                            "plan": plan,
-                                            "horizon_tag": h_tag,
-                                            "window_end_ts": plan.window_end_ts,
-                                            "entry_price": plan.limit_price,
-                                            "shares": approval.shares,
-                                            "stake_usdt": approval.stake_usdt,
-                                            "entry_fee_usdt": est_fee,
-                                            "ladder_step": approval.ladder_step,
-                                            "start_spot_price": start_spot_px,
-                                        }
-                                    )
-                                sig_title, sig_body = format_event_signal_alert(
-                                    mode_label=mode_label,
-                                    horizon_tag=h_tag,
-                                    symbol=sym,
-                                    outcome=plan.outcome.value,
-                                    limit_price=plan.limit_price,
-                                    shares=approval.shares,
-                                    stake_usdt=approval.stake_usdt,
-                                    model_prob_win=plan.model_prob_win,
-                                    net_ev_per_share=plan.net_ev_per_share,
-                                    confidence_agreement=plan.confidence_agreement,
-                                    execution_mode=plan.execution_mode.value,
-                                    window_end_ts=plan.window_end_ts,
-                                )
-                                event_notifier.notify_signal(h_tag, sym, sig_title, sig_body)
-                                order_status = str(res.get("status", ""))
-                                print(f"    -> Order result: {order_status}", flush=True)
-                                if not dry_run and order_status.upper() in {"ERROR", "FAILED", "REJECTED"}:
-                                    err_title, err_body = format_event_error_alert(
-                                        mode_label=mode_label,
-                                        detail=f"下单状态: {order_status}\n详情: {res}",
-                                        horizon_tag=h_tag,
-                                        symbol=sym,
-                                    )
-                                    event_notifier.notify_error(err_title, err_body, horizon_tag=h_tag, symbol=sym)
                     except Exception as exc:
                         print(f"  [ERR] [{h_tag}] {sym}: {exc}", flush=True)
                         err_title, err_body = format_event_error_alert(
                             mode_label=mode_label,
                             detail=f"评估异常: {type(exc).__name__}: {exc}",
+                            horizon_tag=h_tag,
+                            symbol=sym,
+                        )
+                        event_notifier.notify_error(err_title, err_body, horizon_tag=h_tag, symbol=sym)
+
+                # Step B: Rank candidates by Top net-EV & apply isolated horizon + global open risk rails
+                decisions, current_open_risk = rank_and_approve_horizon_candidates(
+                    window_candidates,
+                    risk_gate=risk_gate,
+                    account=account,
+                    horizon_ladder_state=horizon_ladder_states[h_tag],
+                    current_open_risk=current_open_risk,
+                    max_open_risk=max_open_risk,
+                    cur_boundary=cur_boundary,
+                )
+                for item, approval in decisions:
+                    sym = item["symbol"]
+                    ds = item["ds"]
+                    last_idx = item["last_idx"]
+                    eng = item["eng"]
+                    plan = item["plan"]
+                    try:
+                        event_store.save_signal(
+                            session_id,
+                            EventSignalAuditRecord(
+                                signal_id=plan.signal_id,
+                                symbol=sym,
+                                horizon_tag=h_tag,
+                                window_start_ts=plan.window_start_ts,
+                                ts_event=plan.ts_event,
+                                outcome=plan.outcome.value,
+                                model_prob_win=plan.model_prob_win,
+                                market_implied_prob=plan.market_implied_prob,
+                                net_ev_per_share=plan.net_ev_per_share,
+                                decision="APPROVED" if approval.approved else "REJECTED",
+                                reject_reason=approval.reject_reason,
+                                top_factors=plan.top_factors,
+                                rationale_summary=plan.rationale_summary,
+                                session_id=session_id,
+                            ),
+                        )
+                        if approval.approved:
+                            res = executor.place_event_order(plan, approval.shares, dry_run=dry_run)
+                            if dry_run:
+                                start_spot_px = (
+                                    float(ds.spot_ohlc4[last_idx])
+                                    if h_cfg.settlement_track is EventSettlementTrack.TWAP_60S
+                                    else float(ds.spot_close[last_idx])
+                                )
+                                est_fee = eng.fee_model.order_fee(
+                                    plan.limit_price,
+                                    approval.shares,
+                                    is_maker=plan.is_maker_entry,
+                                )
+                                open_shadow_positions.append(
+                                    {
+                                        "plan": plan,
+                                        "horizon_tag": h_tag,
+                                        "window_end_ts": plan.window_end_ts,
+                                        "entry_price": plan.limit_price,
+                                        "shares": approval.shares,
+                                        "stake_usdt": approval.stake_usdt,
+                                        "entry_fee_usdt": est_fee,
+                                        "ladder_step": approval.ladder_step,
+                                        "start_spot_price": start_spot_px,
+                                    }
+                                )
+                            else:
+                                open_live_positions.append(
+                                    {
+                                        "window_end_ts": plan.window_end_ts,
+                                        "stake_usdt": approval.stake_usdt,
+                                    }
+                                )
+                            sig_title, sig_body = format_event_signal_alert(
+                                mode_label=mode_label,
+                                horizon_tag=h_tag,
+                                symbol=sym,
+                                outcome=plan.outcome.value,
+                                limit_price=plan.limit_price,
+                                shares=approval.shares,
+                                stake_usdt=approval.stake_usdt,
+                                model_prob_win=plan.model_prob_win,
+                                net_ev_per_share=plan.net_ev_per_share,
+                                confidence_agreement=plan.confidence_agreement,
+                                execution_mode=plan.execution_mode.value,
+                                window_end_ts=plan.window_end_ts,
+                            )
+                            event_notifier.notify_signal(h_tag, sym, sig_title, sig_body)
+                            order_status = str(res.get("status", ""))
+                            print(
+                                f"    -> [{h_tag}] {sym} APPROVED (EV=+{plan.net_ev_per_share:.3f}) | Order: {order_status}",
+                                flush=True,
+                            )
+                            if not dry_run and order_status.upper() in {"ERROR", "FAILED", "REJECTED"}:
+                                err_title, err_body = format_event_error_alert(
+                                    mode_label=mode_label,
+                                    detail=f"下单状态: {order_status}\n详情: {res}",
+                                    horizon_tag=h_tag,
+                                    symbol=sym,
+                                )
+                                event_notifier.notify_error(err_title, err_body, horizon_tag=h_tag, symbol=sym)
+                        else:
+                            print(
+                                f"    -> [{h_tag}] {sym} REJECTED ({approval.reject_reason}, EV=+{plan.net_ev_per_share:.3f})",
+                                flush=True,
+                            )
+                    except Exception as exc:
+                        print(f"  [ERR] [{h_tag}] {sym}: {exc}", flush=True)
+                        err_title, err_body = format_event_error_alert(
+                            mode_label=mode_label,
+                            detail=f"下单/落盘异常: {type(exc).__name__}: {exc}",
                             horizon_tag=h_tag,
                             symbol=sym,
                         )
@@ -912,6 +1116,12 @@ def main() -> None:
         action="store_true",
         default=False,
         help="Skip startup network & market-data connectivity preflight check",
+    )
+    parser.add_argument(
+        "--max-entry-delay-s",
+        type=float,
+        default=45.0,
+        help="Skip opening new entries if window boundary delay exceeds this threshold in seconds (0 disables; ignored with --once)",
     )
     parser.add_argument(
         "--notify-horizons",
