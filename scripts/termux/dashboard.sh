@@ -66,6 +66,37 @@ http_alive() {
   command -v curl >/dev/null 2>&1 && curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/api/auth/status" >/dev/null 2>&1
 }
 
+read_dashboard_token() {
+  # 遵循 OS Env > .env 优先级读取访问令牌，用于受保护的 /api/* 调用
+  if [[ -n "${QE_DASHBOARD_TOKEN:-}" ]]; then
+    printf '%s' "${QE_DASHBOARD_TOKEN}" | tr -d '\r\n'
+    return 0
+  fi
+  if [[ -f "${ROOT}/.env" ]]; then
+    local line val
+    line="$(grep -E '^[[:space:]]*QE_DASHBOARD_TOKEN[[:space:]]*=' "${ROOT}/.env" | tail -n 1 || true)"
+    if [[ -n "${line}" ]]; then
+      val="${line#*=}"
+      val="$(printf '%s' "${val}" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+      val="${val#\"}"
+      val="${val%\"}"
+      val="${val#\'}"
+      val="${val%\'}"
+      printf '%s' "${val}"
+    fi
+  fi
+}
+
+api_curl() {
+  local token
+  token="$(read_dashboard_token)"
+  if [[ -n "${token}" ]]; then
+    curl -fsS -H "Authorization: Bearer ${token}" "$@"
+  else
+    curl -fsS "$@"
+  fi
+}
+
 print_lan_ip() {
   local ip=""
   if command -v python3 >/dev/null 2>&1; then
@@ -112,6 +143,11 @@ cmd_start() {
   fi
 
   acquire_wake_lock
+
+  if [[ ! -f "${ROOT}/dashboard_web/dist/index.html" ]]; then
+    echo "[WARN] 未检测到前端构建产物 (${ROOT}/dashboard_web/dist/index.html)"
+    echo "       建议在电脑执行 scripts/build_dashboard.py 后同步 dashboard_web/dist/ 到本机。"
+  fi
 
   echo "[INFO] 正在后台启动工作台 (mode=${launch_mode}, ${HOST}:${PORT}) ..."
   echo "=== [$(date '+%Y-%m-%d %H:%M:%S')] START dashboard (mode=${launch_mode}, ${HOST}:${PORT}) ===" >> "${LOG_FILE}"
@@ -189,8 +225,8 @@ cmd_stop() {
 
   # Try graceful shutdown of managed EC / PA child daemons first via local HTTP API
   if command -v curl >/dev/null 2>&1; then
-    curl -fsS --max-time 3 -X POST "http://127.0.0.1:${PORT}/api/event/live/stop" >/dev/null 2>&1 || true
-    curl -fsS --max-time 3 -X POST "http://127.0.0.1:${PORT}/api/live/stop" >/dev/null 2>&1 || true
+    api_curl --max-time 3 -X POST "http://127.0.0.1:${PORT}/api/event/live/stop" >/dev/null 2>&1 || true
+    api_curl --max-time 3 -X POST "http://127.0.0.1:${PORT}/api/live/stop" >/dev/null 2>&1 || true
   fi
 
   # Signal the whole session/process group (stops proot + python + any remaining children cleanly)
@@ -231,7 +267,7 @@ cmd_status() {
       echo "          HTTP 健康检查: 未响应（可能仍在启动中）"
     fi
     if command -v curl >/dev/null 2>&1; then
-      curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/api/event/live/status" 2>/dev/null | \
+      api_curl --max-time 2 "http://127.0.0.1:${PORT}/api/event/live/status" 2>/dev/null | \
         python3 -c 'import sys,json; d=json.load(sys.stdin); print("          事件合约引擎:", "运行中 PID="+str(d.get("pid"))+" ("+str(d.get("mode"))+" "+str(d.get("horizon_mode"))+")" if d.get("running") else "未运行")' 2>/dev/null || true
     fi
     if [[ -f "${LOG_FILE}" ]]; then
