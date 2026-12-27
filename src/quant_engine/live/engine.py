@@ -454,13 +454,13 @@ class LiveTradingEngine:
                     )
 
                 if evaluation.decision is RiskDecision.APPROVED:
-                    _, entry_order = self._oms.submit_plan(plan, evaluation.approved_quantity, exec_bar.ts_close)
-                    if self._store is not None:
-                        self._store.save_order(entry_order, run_id=self.run_id)
+                    pos_ctx, entry_order = self._oms.submit_plan(plan, evaluation.approved_quantity, exec_bar.ts_close)
                     if not self._dry_run:
                         try:
                             self._executor.place_order(entry_order)
                         except Exception as exc:
+                            # Roll back local PENDING_ENTRY so a rejected order never consumes a risk slot
+                            self._oms.reject_pending_entry(pos_ctx.position_id, str(exc))
                             print(
                                 f"[ERROR] 开仓下单异常（不中断行情流）: symbol={plan.symbol} "
                                 f"cid={entry_order.client_order_id} err={exc}",
@@ -473,6 +473,8 @@ class LiveTradingEngine:
                                 level="ERROR",
                             )
                             continue
+                    if self._store is not None:
+                        self._store.save_order(entry_order, run_id=self.run_id)
                     sig_title, sig_body = format_perp_signal_alert(
                         mode_label=self._mode_label,
                         strategy_id=engine.strategy_id,

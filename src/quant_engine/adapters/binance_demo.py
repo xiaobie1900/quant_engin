@@ -89,7 +89,14 @@ class BinanceDemoExecutor(ExecutionAdapter):
             params["reduceOnly"] = "true"
         return params
 
-    def _signed_request(self, method: str, path: str, params: dict[str, Any] | None = None) -> Any:
+    def _signed_request(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None = None,
+        *,
+        allow_non_json: bool = False,
+    ) -> Any:
         if not self._binance.api_key or not self._binance.api_secret:
             raise RuntimeError("Binance API key/secret must be configured for signed requests")
 
@@ -110,6 +117,11 @@ class BinanceDemoExecutor(ExecutionAdapter):
                         raise RuntimeError(
                             f"Binance API error {resp.status_code} on {method} {path}: {resp.text}"
                         )
+                    if allow_non_json:
+                        try:
+                            return resp.json()
+                        except ValueError:
+                            return resp.text
                     return resp.json()
             except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
                 # Safe to retry because TCP/TLS handshake never completed (no order transmitted)
@@ -121,7 +133,21 @@ class BinanceDemoExecutor(ExecutionAdapter):
         assert last_exc is not None
         raise last_exc
 
-    def place_order(self, order: OrderSpec) -> str:
+    @staticmethod
+    def _is_tradfi_agreement_error(exc: Exception) -> bool:
+        """Return True when Binance rejects a TradFi perpetual order pending agreement (-4411)."""
+        msg = str(exc)
+        return '"code":-4411' in msg or '"code": -4411' in msg or "TradFi-Perps agreement" in msg
+
+    def sign_tradfi_agreement(self) -> str:
+        """Sign Binance USDS-M Futures TradFi-Perps agreement (required for XAU/XAG contracts).
+
+        Binance returns HTTP 200 with plain text ``SUCCESS`` despite ``application/json`` header.
+        """
+        res = self._signed_request("POST", "/fapi/v1/stock/contract", allow_non_json=True)
+        return str(res)
+
+    def _submit_order_once(self, order: OrderSpec) -> str:
         now_ms = int(time.time() * 1000)
         if order.order_type is OrderType.STOP_MARKET:
             params = self.build_algo_order_params(order, now_ms)
@@ -130,6 +156,25 @@ class BinanceDemoExecutor(ExecutionAdapter):
         params = self.build_order_params(order, now_ms)
         data = self._signed_request("POST", "/fapi/v1/order", params)
         return str(data.get("orderId", ""))
+
+    def place_order(self, order: OrderSpec) -> str:
+        try:
+            return self._submit_order_once(order)
+        except RuntimeError as exc:
+            if not self._is_tradfi_agreement_error(exc):
+                raise
+            # Only auto-sign the TradFi-Perps agreement on Demo/Testnet; never silently sign on Mainnet
+            if not self._binance.use_demo:
+                raise RuntimeError(
+                    f"{exc} (主网请先在 Binance Web/App TradFi 合约页面手动签署协议，"
+                    "或显式调用 BinanceDemoExecutor.sign_tradfi_agreement())"
+                ) from exc
+            print(
+                f"[ORDER] 检测到 -4411 (TradFi-Perps 协议未签署)，模拟盘自动签署后重试: symbol={order.symbol}",
+                flush=True,
+            )
+            self.sign_tradfi_agreement()
+            return self._submit_order_once(order)
 
     @staticmethod
     def _is_unknown_order_error(exc: Exception) -> bool:

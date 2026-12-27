@@ -290,3 +290,131 @@ def test_live_engine_notifies_on_clean_ws_reconnect(tmp_path) -> None:
         assert "重连" in spy.sent[1][0]
     finally:
         store.close()
+
+
+def test_binance_demo_tradfi_4411_auto_signs_on_demo_only(monkeypatch) -> None:
+    import pytest
+
+    from quant_engine.config import BinanceConfig
+
+    entry = OrderSpec(
+        client_order_id="ord_xag_1",
+        position_id="pos_1",
+        symbol="XAGUSDT",
+        side=Side.LONG,
+        purpose=OrderPurpose.ENTRY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("10"),
+        price=Decimal("42.86"),
+        ts_event=1700000000000,
+    )
+
+    # 1. Demo mode: auto-signs via POST /fapi/v1/stock/contract (even plain-text 'SUCCESS') and retries once
+    demo_ex = BinanceDemoExecutor(BinanceConfig(api_key="k", api_secret="s", use_demo=True))
+    calls: list[tuple[str, str, bool]] = []
+    order_attempts = 0
+
+    def _fake_demo_req(method, path, params=None, *, allow_non_json=False):
+        nonlocal order_attempts
+        calls.append((method, path, allow_non_json))
+        if path == "/fapi/v1/order":
+            order_attempts += 1
+            if order_attempts == 1:
+                raise RuntimeError(
+                    'Binance API error 400 on POST /fapi/v1/order: '
+                    '{"code":-4411,"msg":"Please sign TradFi-Perps agreement contract fapi."}'
+                )
+            return {"orderId": 999001}
+        if path == "/fapi/v1/stock/contract":
+            assert allow_non_json is True
+            return "SUCCESS"
+        raise AssertionError(f"Unexpected path {path}")
+
+    monkeypatch.setattr(demo_ex, "_signed_request", _fake_demo_req)
+    assert demo_ex.place_order(entry) == "999001"
+    assert calls == [
+        ("POST", "/fapi/v1/order", False),
+        ("POST", "/fapi/v1/stock/contract", True),
+        ("POST", "/fapi/v1/order", False),
+    ]
+
+    # 2. Mainnet mode: must NOT auto-sign legal agreement; raise clear error
+    mainnet_ex = BinanceDemoExecutor(BinanceConfig(api_key="k", api_secret="s", use_demo=False))
+    mainnet_calls: list[str] = []
+
+    def _fake_mainnet_req(method, path, params=None, *, allow_non_json=False):
+        mainnet_calls.append(f"{method} {path}")
+        raise RuntimeError(
+            'Binance API error 400 on POST /fapi/v1/order: '
+            '{"code":-4411,"msg":"Please sign TradFi-Perps agreement contract fapi."}'
+        )
+
+    monkeypatch.setattr(mainnet_ex, "_signed_request", _fake_mainnet_req)
+    with pytest.raises(RuntimeError, match="手动签署"):
+        mainnet_ex.place_order(entry)
+    assert mainnet_calls == ["POST /fapi/v1/order"]
+
+
+def test_binance_demo_signed_request_allow_non_json(monkeypatch) -> None:
+    import httpx
+
+    from quant_engine.config import BinanceConfig
+
+    ex = BinanceDemoExecutor(BinanceConfig(api_key="k", api_secret="s", use_demo=True))
+
+    class _FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def request(self, method, path, params=None, headers=None):
+            # Mimics real Binance /fapi/v1/stock/contract response: HTTP 200 plain text 'SUCCESS'
+            return httpx.Response(
+                200,
+                content=b"SUCCESS",
+                headers={"content-type": "application/json"},
+            )
+
+    monkeypatch.setattr(ex._http_factory, "create_sync_client", lambda base_url: _FakeClient())
+    assert ex.sign_tradfi_agreement() == "SUCCESS"
+
+
+def test_position_manager_reject_pending_entry_guards_open_positions() -> None:
+    from quant_engine.domain.enums import ExitMode, MarketRegime, PositionState, SignalSource
+    from quant_engine.domain.models import EntrySpec, ExitPolicySpec, InstrumentSpec, TradePlan
+    from quant_engine.oms.position_sm import PositionManager
+
+    inst = InstrumentSpec(
+        symbol="XAGUSDT",
+        tick_size=Decimal("0.01"),
+        step_size=Decimal("0.001"),
+        min_notional=Decimal("5"),
+    )
+    pm = PositionManager({"XAGUSDT": inst})
+    plan = TradePlan(
+        signal_id="sig_xag_1",
+        symbol="XAGUSDT",
+        side=Side.LONG,
+        scenario_tag="COMPRESSION_BREAKOUT",
+        source=SignalSource.PYTHON_PA,
+        ts_event=1700000000000,
+        entry_spec=EntrySpec(OrderType.LIMIT, Decimal("42.86")),
+        initial_stop_loss=Decimal("42.00"),
+        exit_policy=ExitPolicySpec(ExitMode.FIXED_LIMIT_TP),
+        regime=MarketRegime.RANGE_SWEEP,
+    )
+    ctx, _ = pm.submit_plan(plan, Decimal("10"), 1700000000000)
+    assert len(pm.active_positions()) == 1
+    assert pm.reject_pending_entry(ctx.position_id, "-4411") is True
+    assert ctx.state is PositionState.CLOSED
+    assert ctx.active_entry_order_id is None
+    assert len(pm.active_positions()) == 0
+    assert ctx.exit_rationale is not None and ctx.exit_rationale.code == "ENTRY_ORDER_REJECTED"
+
+    # Must not roll back already open positions
+    ctx2, _ = pm.submit_plan(plan, Decimal("10"), 1700000000000)
+    ctx2.state = PositionState.OPEN_INITIAL
+    assert pm.reject_pending_entry(ctx2.position_id, "err") is False
+    assert ctx2.state is PositionState.OPEN_INITIAL

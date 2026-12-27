@@ -97,6 +97,20 @@ class PositionManager:
         )
         return ctx, order
 
+    def reject_pending_entry(self, position_id: str, reason: str = "") -> bool:
+        """Roll back a PENDING_ENTRY position when exchange entry order placement fails."""
+        ctx = self.positions.get(position_id)
+        if ctx is None or ctx.state is not PositionState.PENDING_ENTRY:
+            return False
+        ctx.active_entry_order_id = None
+        ctx.state = PositionState.CLOSED
+        ctx.close_reason = CloseReason.MANUAL
+        ctx.exit_rationale = DecisionRationale(
+            code="ENTRY_ORDER_REJECTED",
+            summary=f"开仓挂单提交失败，已回滚本地待成交状态: {reason}" if reason else "开仓挂单提交失败，已回滚本地待成交状态",
+        )
+        return True
+
     def _replace_sl_order(
         self,
         ctx: PositionContext,
