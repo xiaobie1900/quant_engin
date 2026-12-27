@@ -226,3 +226,125 @@ def test_advisor_atr_and_ema_trailing_and_ai_flip_split() -> None:
     assert advice.action is AdvisorActionKind.TRAIL_TO
     assert advice.reason_code == "ADVISOR_ATR_TRAIL"
     assert advice.target_price is not None and advice.target_price > pos_ctx.current_stop_loss
+
+
+def test_v3_slow_ema_warmup_trend_stack_alignment_and_tf_risk_multipliers(tmp_path) -> None:
+    """Verify V3 causal trend-stack guards, slow_ema cold-start warmup gate, tf_risk_multipliers, and warmup gap backfill."""
+    from pathlib import Path
+    import sys
+
+    from quant_engine.config import AppConfig, RiskConfig
+    from quant_engine.domain.enums import RiskDecision
+    from quant_engine.domain.models import AccountState
+    from quant_engine.risk.portfolio_gate import PortfolioRiskGate
+    from quant_engine.storage.parquet_store import ParquetBarStore
+    from quant_engine.strategy.pa_v2_1.setups.base import passes_trend_stack_filter
+
+    # 1. require_slow_ema_warmup blocks signals before slow_ema_period bars are seeded
+    cfg_warm = PaV21Config(
+        slow_ema_period=40,
+        slow_ema_filter_mode="trend_only",
+        require_slow_ema_warmup=True,
+        enable_bo_follow_through=True,
+    )
+    eng = PaV21Engine("BTCUSDT", Timeframe.H1, params=cfg_warm.to_dict())
+    for i in range(30):
+        b = _mk_bar(i, 100.0 + i, 103.0 + i, 99.5 + i, 102.8 + i, tf=Timeframe.H1)
+        assert eng.on_exec_bar(b, _inst(), f"w_{i}") == []
+    assert eng.ctx.slow_ema_value is None
+
+    # 2. slow_ema_align_ema20 & min_ema_slope_atr enforce aligned stack & directional slope
+    cfg_stack = PaV21Config(
+        slow_ema_period=25,
+        slow_ema_filter_mode="trend_only",
+        slow_ema_align_ema20=True,
+        min_ema_slope_atr=Decimal("0.05"),
+    )
+    # Falling sequence -> EMA20 < SlowEMA and negative slope, then 1 single spike above SlowEMA
+    bars_down = [_mk_bar(i, 200.0 - i * 1.2, 201.0 - i * 1.2, 198.0 - i * 1.2, 198.5 - i * 1.2, tf=Timeframe.H1) for i in range(28)]
+    bars_down.append(_mk_bar(28, 166.0, 196.0, 165.5, 195.0, tf=Timeframe.H1))
+    ctx, feat = _seed_ctx(bars_down, cfg_stack)
+    assert ctx.slow_ema_value is not None and ctx.ema_value is not None
+    assert feat.bar.close > ctx.slow_ema_value
+    assert ctx.ema_value < ctx.slow_ema_value  # Stack still bearish!
+    ev = BrooksEvalContext(
+        feat=feat,
+        ctx=ctx,
+        cycle_state=CycleState(AlwaysInDirection.AIL, BrooksCycle.BREAKOUT, "spike", 1, 0),
+        bar_count=BarCountState(0, 0, False, False, 0, 0, 0, 0),
+        cfg=cfg_stack,
+    )
+    assert passes_trend_stack_filter(ev, Side.LONG) is False
+
+    # 3. PortfolioRiskGate scales effective position size by tf_risk_multipliers (1h=0.45x vs 4h=1.10x)
+    rcfg = RiskConfig(
+        sizing_mode="fractional_kelly",
+        kelly_fraction=Decimal("0.12"),
+        kelly_min_risk_pct=Decimal("0.010"),
+        kelly_max_risk_pct=Decimal("0.010"),
+        tf_risk_multipliers={"1h": Decimal("0.45"), "4h": Decimal("1.10")},
+        max_leverage=Decimal("10"),
+    )
+    gate = PortfolioRiskGate(rcfg, {"BTCUSDT": _inst()})
+    acct = AccountState(equity=Decimal("10000"), peak_equity=Decimal("10000"))
+
+    def _plan_for_tf(tf_lbl: str) -> TradePlan:
+        return TradePlan(
+            signal_id=f"sig_{tf_lbl}",
+            symbol="BTCUSDT",
+            side=Side.LONG,
+            scenario_tag="H2_L2_EMA",
+            source=SignalSource.PYTHON_PA,
+            ts_event=1700000000000,
+            entry_spec=EntrySpec(order_type=OrderType.LIMIT, entry_price=Decimal("50000")),
+            initial_stop_loss=Decimal("49000"),
+            exit_policy=ExitPolicySpec(exit_mode=ExitMode.FIXED_LIMIT_TP, take_profit_price=Decimal("53200")),
+            regime=MarketRegime.TREND_PULLBACK,
+            timeframe_pair=tf_lbl,
+        )
+
+    ev_1h = gate.evaluate(_plan_for_tf("1h"), acct, {}, current_price=Decimal("50000"), now_ts_ms=1700000000000)
+    ev_4h = gate.evaluate(_plan_for_tf("4h"), acct, {}, current_price=Decimal("50000"), now_ts_ms=1700000000000)
+    assert ev_1h.decision is RiskDecision.APPROVED and ev_4h.decision is RiskDecision.APPROVED
+    # 1h risk = $10,000 * 1.0% * 0.45 = $45 -> qty 0.045; 4h risk = $10,000 * 1.0% * 1.10 = $110 -> qty 0.110
+    assert ev_1h.approved_quantity == Decimal("0.045")
+    assert ev_4h.approved_quantity == Decimal("0.110")
+
+    # 4. Live warmup auto-backfill fills stale Parquet tail gaps cleanly
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    import run_live_demo
+
+    pq_store = ParquetBarStore(tmp_path / "pq")
+    stale_bars = [_mk_bar(i, 100.0, 101.0, 99.0, 100.5, tf=Timeframe.M5) for i in range(10)]
+    pq_store.write_bars("BTCUSDT", Timeframe.M5, stale_bars)
+    gap_bars = [_mk_bar(i, 101.0, 102.0, 100.0, 101.5, tf=Timeframe.M5) for i in range(10, 16)]
+
+    class _StubHistoryFetcher:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, int, int]] = []
+
+        def fetch_klines(self, symbol: str, start_ts_ms: int, end_ts_ms: int, timeframe: Timeframe = Timeframe.M5):
+            self.calls.append((symbol, start_ts_ms, end_ts_ms))
+            return [b for b in gap_bars if start_ts_ms <= b.ts_open <= end_ts_ms]
+
+    stub = _StubHistoryFetcher()
+    now_ms = gap_bars[-1].ts_close + 1000
+    synced = run_live_demo.sync_warmup_bars_for_symbol(pq_store, stub, "BTCUSDT", target_warmup=16, now_ms=now_ms)
+    assert len(stub.calls) == 1
+    assert len(synced) == 16
+    assert synced[-1].ts_open == gap_bars[-1].ts_open
+    assert len(pq_store.read_bars("BTCUSDT", Timeframe.M5)) == 16
+
+    app_cfg = AppConfig.from_yaml(Path(__file__).resolve().parents[1] / "config" / "settings.example.yaml")
+    req_btc = run_live_demo.compute_required_warmup_5m_bars(
+        app_cfg,
+        strategy_id="pa_v2.1",
+        symbol="BTCUSDT",
+        inst=app_cfg.instrument_map()["BTCUSDT"],
+        explicit_tfs=None,
+        strat_level=None,
+        requested_warmup=0,
+    )
+    assert req_btc == int(100 * (240 // 5) * 1.15)  # 4h EMA100 * 1.15 = 5520 > 1h EMA200 * 1.15 = 2760

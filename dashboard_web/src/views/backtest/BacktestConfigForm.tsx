@@ -24,6 +24,7 @@ const DAY_PRESETS: Array<{ value: number | null; label: string }> = [
 
 const SINGLE_TF_PRESETS: Array<{ exec: string; label: string }> = [
   { exec: "", label: "🏆 配置默认(多周期)" },
+  { exec: "1h,4h", label: "1h+4h" },
   { exec: "4h,1d", label: "4h+1d" },
   { exec: "5m,15m", label: "5m+15m" },
   { exec: "15m,1h", label: "15m+1h" },
@@ -131,8 +132,8 @@ export function BacktestConfigForm({
     const base: SegOption<RiskLevel>[] = [
       {
         value: "",
-        label: "🏆 V2冠军快照",
-        title: "使用 YAML active_snapshots V2 无限多单并发冠军快照",
+        label: "🏆 V3冠军快照",
+        title: "使用 YAML active_snapshots + tf_params V3 分层多周期均线栈对齐冠军快照",
       },
     ];
     for (const key of order) {
@@ -223,7 +224,7 @@ export function BacktestConfigForm({
       const cp = champ?.params ?? {};
       const badge = cp.swing_target_r
         ? `${cp.entry_order_mode || "limit_pullback"} / ${cp.swing_target_r}R`
-        : "V2 冠军快照";
+        : "V3 冠军快照";
       const enabledCount =
         champ?.enabled_setup_count ?? PA_V21_SETUP_KEYS.filter((k) => Boolean(cp[k])).length;
       const totalCount = champ?.total_setup_count ?? PA_V21_SETUP_KEYS.length;
@@ -233,7 +234,7 @@ export function BacktestConfigForm({
       return {
         isChampion: true as const,
         badge,
-        label: champ?.label || "V2 冠军快照",
+        label: champ?.label || "V3 冠军快照",
         verTag,
         enabledCount,
         totalCount,
@@ -675,35 +676,34 @@ export function BacktestConfigForm({
                       <span className="rk">入场模式</span>
                       <span className="rv">
                         {String(paPreview.cp.entry_order_mode || "limit_pullback")}(
-                        {String(paPreview.cp.limit_entry_retrace || "0.35")})
+                        {String(paPreview.cp.limit_entry_retrace || "0.18")})
                       </span>
                     </div>
                     <div className="risk-kv">
                       <span className="rk">大势慢均线</span>
                       <span className="rv">
-                        EMA{String(paPreview.cp.slow_ema_period ?? 100)} (
-                        {String(paPreview.cp.slow_ema_filter_mode || "trend_only")})
+                        4h EMA{String(paPreview.cp.slow_ema_period ?? 100)} / 1h EMA200
                       </span>
                     </div>
                     <div className="risk-kv">
                       <span className="rk">止盈 / 棘轮</span>
                       <span className="rv">
-                        {String(paPreview.cp.swing_target_r || "3.80")}R /{" "}
-                        {String(paPreview.cp.profit_lock_trigger_r || "1.60")}→+
-                        {String(paPreview.cp.profit_lock_sl_r || "0.80")}R
+                        {String(paPreview.cp.swing_target_r || "3.20")}R /{" "}
+                        {String(paPreview.cp.profit_lock_trigger_r || "1.40")}→+
+                        {String(paPreview.cp.profit_lock_sl_r || "0.75")}R
                       </span>
                     </div>
                     <div className="risk-kv">
                       <span className="rk">最小SL / 缓冲</span>
                       <span className="rv">
-                        {String(paPreview.cp.min_sl_atr || "2.80")} /{" "}
+                        {String(paPreview.cp.min_sl_atr || "2.60")} /{" "}
                         {String(paPreview.cp.sl_buffer_atr || "0.24")}ATR
                       </span>
                     </div>
                     <div className="risk-kv">
                       <span className="rk">冷却 / TTL</span>
                       <span className="rv">
-                        {String(paPreview.cp.min_bars_between_signals ?? 3)}K /{" "}
+                        {String(paPreview.cp.min_bars_between_signals ?? 2)}K /{" "}
                         {String(paPreview.cp.entry_ttl_bars ?? 4)}K
                       </span>
                     </div>

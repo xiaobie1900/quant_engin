@@ -93,12 +93,42 @@ def is_valid_signal_bar(feat: BarFeatures, side: Side, cfg: PaV21Config) -> bool
     return strong_bear or pin_bear
 
 
+def passes_trend_stack_filter(
+    ev: BrooksEvalContext,
+    side: Side,
+    allow_counter_trend_mtr: bool = False,
+) -> bool:
+    """Check causal single-TF slow EMA trend filter, EMA20/SlowEMA stack alignment, and EMA20 directional slope."""
+    slow_ema = ev.ctx.slow_ema_value
+    if slow_ema is not None and ev.cfg.slow_ema_filter_mode in ("all", "trend_only"):
+        apply_filter = ev.cfg.slow_ema_filter_mode == "all" or not allow_counter_trend_mtr
+        if apply_filter:
+            if side is Side.LONG and ev.feat.bar.close < slow_ema:
+                return False
+            if side is Side.SHORT and ev.feat.bar.close > slow_ema:
+                return False
+            if ev.cfg.slow_ema_align_ema20 and ev.ctx.ema_value is not None:
+                if side is Side.LONG and ev.ctx.ema_value < slow_ema:
+                    return False
+                if side is Side.SHORT and ev.ctx.ema_value > slow_ema:
+                    return False
+
+    if ev.cfg.min_ema_slope_atr > ZERO and not allow_counter_trend_mtr:
+        slope = ev.ctx.ema_slope_atr
+        if side is Side.LONG and slope < ev.cfg.min_ema_slope_atr:
+            return False
+        if side is Side.SHORT and slope > -ev.cfg.min_ema_slope_atr:
+            return False
+
+    return True
+
+
 def passes_brooks_discipline(
     ev: BrooksEvalContext,
     side: Side,
     allow_counter_trend_mtr: bool = False,
 ) -> bool:
-    """Enforce universal Brooks trading disciplines across all 9 setup detectors."""
+    """Enforce universal Brooks trading disciplines across setup detectors."""
     # 1. Hard ban on BARBWIRE
     if ev.cycle_state.cycle is BrooksCycle.BARBWIRE:
         return False
@@ -135,15 +165,9 @@ def passes_brooks_discipline(
         if side is Side.SHORT and ev.cycle_state.always_in is AlwaysInDirection.AIL:
             return False
 
-    # 5. Optional same-TF slow EMA trend alignment filter (default off; strictly causal single-TF)
-    slow_ema = ev.ctx.slow_ema_value
-    if slow_ema is not None and ev.cfg.slow_ema_filter_mode in ("all", "trend_only"):
-        apply_filter = ev.cfg.slow_ema_filter_mode == "all" or not allow_counter_trend_mtr
-        if apply_filter:
-            if side is Side.LONG and ev.feat.bar.close < slow_ema:
-                return False
-            if side is Side.SHORT and ev.feat.bar.close > slow_ema:
-                return False
+    # 5. Optional same-TF slow EMA trend stack & directional slope alignment (default off; strictly causal)
+    if not passes_trend_stack_filter(ev, side, allow_counter_trend_mtr=allow_counter_trend_mtr):
+        return False
 
     return True
 

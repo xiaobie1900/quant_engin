@@ -151,6 +151,7 @@ class LiveTradingEngine:
         )
         self._account = AccountState(equity=Decimal("10000"))
         self._last_bar_open: dict[str, int] = {}
+        self._startup_ready: asyncio.Event = asyncio.Event()
 
         if self._store is not None:
             started_ms = int(time.time() * 1000)
@@ -240,35 +241,38 @@ class LiveTradingEngine:
 
     async def on_reconnect(self, reason: str) -> None:
         """Run startup/reconnect reconciliation and refresh account equity."""
-        if self._dry_run:
-            self._notifier.send(
-                "🔄 启动就绪 | 只读模拟",
-                f"策略：{self._strategy_id} · {self._tf_label}（跳过交易所对账：{reason}）",
-            )
-            return
-        now_ms = int(time.time() * 1000)
-        report = self._reconciler.reconcile(reason=reason, now_ts_ms=now_ms)
         try:
-            new_eq = self._executor.get_account_equity()
-            self._account.equity = new_eq
-            if new_eq > self._account.peak_equity:
-                self._account.peak_equity = new_eq
-        except Exception:
-            pass
-        title, body = format_perp_reconcile_summary(
-            mode_label=self._mode_label,
-            reason=reason,
-            strategy_id=self._strategy_id,
-            timeframe_label=self._tf_label,
-            equity=self._account.equity,
-            adopted=len(report.adopted_ghost_positions),
-            offline_closed=len(report.settled_offline_closes),
-            restored_sl=len(report.restored_sl_orders),
-            restored_tp=len(report.restored_tp_orders),
-            canceled_stale=len(report.canceled_stale_orders),
-            ts_event=now_ms,
-        )
-        self._notifier.send(title, body)
+            if self._dry_run:
+                self._notifier.send(
+                    "🔄 启动就绪 | 只读模拟",
+                    f"策略：{self._strategy_id} · {self._tf_label}（跳过交易所对账：{reason}）",
+                )
+                return
+            now_ms = int(time.time() * 1000)
+            report = self._reconciler.reconcile(reason=reason, now_ts_ms=now_ms)
+            try:
+                new_eq = self._executor.get_account_equity()
+                self._account.equity = new_eq
+                if new_eq > self._account.peak_equity:
+                    self._account.peak_equity = new_eq
+            except Exception:
+                pass
+            title, body = format_perp_reconcile_summary(
+                mode_label=self._mode_label,
+                reason=reason,
+                strategy_id=self._strategy_id,
+                timeframe_label=self._tf_label,
+                equity=self._account.equity,
+                adopted=len(report.adopted_ghost_positions),
+                offline_closed=len(report.settled_offline_closes),
+                restored_sl=len(report.restored_sl_orders),
+                restored_tp=len(report.restored_tp_orders),
+                canceled_stale=len(report.canceled_stale_orders),
+                ts_event=now_ms,
+            )
+            self._notifier.send(title, body)
+        finally:
+            self._startup_ready.set()
 
     async def on_5m_bar(self, bar: Bar, source: str = "WS") -> None:
         """Process one closed 5m bar from WS feed or REST fallback (deduplicated)."""
@@ -453,8 +457,17 @@ class LiveTradingEngine:
     async def _poll_latest_closed_bars(self, fetcher: BinanceHistoryFetcher) -> None:
         m5_ms = Timeframe.M5.interval_ms
         poll_end = int(time.time() * 1000)
-        poll_start = poll_end - 2 * m5_ms
+        default_start = poll_end - 2 * m5_ms
+        max_backfill_start = poll_end - 1500 * m5_ms
         for sym in self._instruments:
+            last_open = self._last_bar_open.get(sym)
+            poll_start = (
+                max(max_backfill_start, last_open + m5_ms)
+                if last_open is not None and last_open > 0
+                else default_start
+            )
+            if poll_start > poll_end:
+                continue
             bars = await asyncio.to_thread(
                 fetcher.fetch_klines, sym, poll_start, poll_end, Timeframe.M5
             )
@@ -466,6 +479,11 @@ class LiveTradingEngine:
         """Poll Binance REST 5m klines shortly after each 5m close in case WS stalls."""
         fetcher = BinanceHistoryFetcher(self._cfg.proxy, self._cfg.binance)
         m5_ms = Timeframe.M5.interval_ms
+        # Wait for initial STARTUP reconciliation so adopted positions & equity are ready before bar processing
+        try:
+            await asyncio.wait_for(self._startup_ready.wait(), timeout=15.0)
+        except asyncio.TimeoutError:
+            pass
         try:
             await self._poll_latest_closed_bars(fetcher)
         except Exception as exc:

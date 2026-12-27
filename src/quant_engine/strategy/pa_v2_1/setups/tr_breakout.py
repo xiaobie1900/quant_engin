@@ -11,6 +11,7 @@ from quant_engine.strategy.pa_v2_1.setups.base import (
     TradeStyle,
     is_overextended_from_ema,
     is_valid_signal_bar,
+    passes_trend_stack_filter,
 )
 
 ZERO = Decimal("0")
@@ -39,7 +40,6 @@ class TrBreakoutDetector:
 
         bar = ev.feat.bar
         min_clear = atr * ev.cfg.tr_bo_min_close_beyond_atr
-        slow_ema = ev.ctx.slow_ema_value
 
         # Upside TR breakout
         if (
@@ -49,11 +49,7 @@ class TrBreakoutDetector:
             and is_valid_signal_bar(ev.feat, Side.LONG, ev.cfg)
             and not is_overextended_from_ema(ev, Side.LONG)
         ):
-            if (
-                slow_ema is not None
-                and ev.cfg.slow_ema_filter_mode in ("all", "trend_only")
-                and bar.close < slow_ema
-            ):
+            if not passes_trend_stack_filter(ev, Side.LONG):
                 return None
             # Anchor SL structurally below the signal bar (clamped no wider than TR midpoint if bar spanned whole box)
             sl_anchor = max(prev_tr.mid, bar.low) if bar.low < prev_tr.mid < bar.close else bar.low
@@ -87,11 +83,7 @@ class TrBreakoutDetector:
             and is_valid_signal_bar(ev.feat, Side.SHORT, ev.cfg)
             and not is_overextended_from_ema(ev, Side.SHORT)
         ):
-            if (
-                slow_ema is not None
-                and ev.cfg.slow_ema_filter_mode in ("all", "trend_only")
-                and bar.close > slow_ema
-            ):
+            if not passes_trend_stack_filter(ev, Side.SHORT):
                 return None
             sl_anchor = min(prev_tr.mid, bar.high) if bar.close < prev_tr.mid < bar.high else bar.high
             target_hint = (prev_tr.low - prev_tr.height) if ev.cfg.use_measured_move_target else None

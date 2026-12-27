@@ -597,7 +597,7 @@ def create_app(
             sym: [tf.value for tf in cfg.strategy.resolve_exec_tfs("pa_v2.1", sym, None)]
             for sym in pa_symbols
         }
-        # Representative champion snapshot (first configured symbol's resolved PA_V2.1 active snapshot)
+        # Representative champion snapshot (4h core layer + 1h tactical layer overrides)
         rep_sym = pa_symbols[0] if pa_symbols else "BTCUSDT"
         rep_inst = cfg.instrument_map().get(rep_sym)
         champ_params = cfg.strategy.resolve_params(
@@ -605,7 +605,14 @@ def create_app(
             symbol=rep_sym,
             asset_class=rep_inst.asset_class if rep_inst else None,
             strategy_level=None,
-            exec_tf=None,
+            exec_tf=Timeframe.H4,
+        )
+        champ_1h_params = cfg.strategy.resolve_params(
+            strategy_id="pa_v2.1",
+            symbol=rep_sym,
+            asset_class=rep_inst.asset_class if rep_inst else None,
+            strategy_level=None,
+            exec_tf=Timeframe.H1,
         )
         setup_flags = [
             "enable_h2_l2_ema",
@@ -641,19 +648,30 @@ def create_app(
             except Exception:
                 active_pv_meta = None
 
-        # Compute minimum 5m warmup bars to fully initialize the slowest configured EMA (e.g. 1d EMA100 = 28800)
+        # Compute minimum 5m warmup bars across all configured symbol timeframes & tf_params (with 15% settle buffer)
         tf_min_map = {"5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440}
-        max_tf_min = max(
-            (tf_min_map.get(tf_s, 60) for tfs in pa_exec_tfs_by_symbol.values() for tf_s in tfs),
-            default=240,
-        )
-        slow_ema = int(champ_params.get("slow_ema_period") or 20)
-        ema_period = max(int(champ_params.get("ema_period") or 20), slow_ema, 20)
-        rec_warmup_bars = min(50000, max(3000, ema_period * max(1, max_tf_min // 5)))
+        max_needed_5m = 3000
+        inst_map_local = cfg.instrument_map()
+        for sym, tfs in pa_exec_tfs_by_symbol.items():
+            inst_obj = inst_map_local.get(sym)
+            for tf_s in tfs:
+                tf_min = tf_min_map.get(tf_s, 60)
+                tf_p = cfg.strategy.resolve_params(
+                    strategy_id="pa_v2.1",
+                    symbol=sym,
+                    asset_class=inst_obj.asset_class if inst_obj else None,
+                    strategy_level=None,
+                    exec_tf=Timeframe(tf_s),
+                )
+                ema_p = max(int(tf_p.get("ema_period") or 20), int(tf_p.get("slow_ema_period") or 20), 20)
+                needed = int(ema_p * max(1, tf_min // 5) * 1.15)
+                if needed > max_needed_5m:
+                    max_needed_5m = needed
+        rec_warmup_bars = min(50000, max_needed_5m)
 
         pa_champion = {
             "strategy_id": "pa_v2.1",
-            "label": "V2 无限多单并发通用冠军 (20261225_2305)",
+            "label": "V3 分层多周期均线栈对齐冠军 (20261227_V3)",
             "symbols": pa_symbols,
             "exec_tfs_by_symbol": pa_exec_tfs_by_symbol,
             "risk": strategy_risks.get("pa_v2.1", cfg.risk.to_summary_dict()),
@@ -661,6 +679,7 @@ def create_app(
             "enabled_setup_count": len(enabled_setups),
             "total_setup_count": len(setup_flags),
             "params": champ_params,
+            "tf_1h_params": champ_1h_params,
             "recommended_warmup_bars": rec_warmup_bars,
             "active_version": active_pv_meta,
             "archived_version_count": archived_count,

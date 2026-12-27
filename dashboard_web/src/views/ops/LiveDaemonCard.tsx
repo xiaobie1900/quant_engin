@@ -47,8 +47,8 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
     [meta?.ctx_timeframes],
   );
   const defaultStrategy: string = meta?.default_strategy || "pa_v2.1";
-  const recommendedWarmup: number = meta?.pa_champion?.recommended_warmup_bars ?? 28800;
-  const championLabel: string = meta?.pa_champion?.label || "V2 无限多单并发通用冠军 (20261225_2305)";
+  const recommendedWarmup: number = meta?.pa_champion?.recommended_warmup_bars ?? 33120;
+  const championLabel: string = meta?.pa_champion?.label || "V3 分层多周期均线栈对齐冠军 (20261227_V3)";
 
   const [mode, setMode] = useState<"dry" | "demo">("dry");
   const [warmupInput, setWarmupInput] = useState<string>(String(recommendedWarmup));
@@ -74,7 +74,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
     const defStrat = meta.default_strategy || "pa_v2.1";
     const isSingleInit = (meta.single_tf_strategies || ["pa_v2.1"]).includes(defStrat);
     setStrategy(defStrat);
-    setWarmupInput(String(meta.pa_champion?.recommended_warmup_bars ?? 28800));
+    setWarmupInput(String(meta.pa_champion?.recommended_warmup_bars ?? 33120));
     if (!isSingleInit) {
       const sMeta = meta.pa_strategy_meta?.[defStrat];
       setExecTf(sMeta?.default_exec_tf || (defStrat === "pa_v1_mvp" ? "5m" : "15m"));
@@ -161,9 +161,9 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
     setExecTf("");
     setRiskLevel("");
     setStrategyLevel("");
-    setWarmupInput(String(meta?.pa_champion?.recommended_warmup_bars ?? 28800));
+    setWarmupInput(String(meta?.pa_champion?.recommended_warmup_bars ?? 33120));
     showToast(
-      `已一键恢复 PA_V2.1 ${championLabel} 启动参数（分品种多周期 + 分数凯利 + V2冠军快照）`,
+      `已一键恢复 PA_V2.1 ${championLabel} 启动参数（分层多周期 + 跨周期凯利 + V3冠军快照）`,
       "success",
     );
   };
@@ -251,7 +251,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
       const cp = meta?.pa_champion?.params || {};
       paramSummary = strategyLevel
         ? `底层档位: ${strategyLevel}`
-        : `🏆 V2冠军: ${cp.entry_order_mode || "limit_pullback"}(${cp.limit_entry_retrace || "0.35"}) · EMA${cp.slow_ema_period ?? 100} · ${cp.swing_target_r || "3.80"}R · 棘轮${cp.profit_lock_trigger_r || "1.60"}→+${cp.profit_lock_sl_r || "0.80"}R`;
+        : `🏆 V3冠军: ${cp.entry_order_mode || "limit_pullback"}(${cp.limit_entry_retrace || "0.18"}) · 4h EMA${cp.slow_ema_period ?? 100}+1h EMA200 · ${cp.swing_target_r || "3.20"}R · 棘轮${cp.profit_lock_trigger_r || "1.40"}→+${cp.profit_lock_sl_r || "0.75"}R`;
       if (effRisk) {
         riskSummary =
           effRisk.sizing_mode && effRisk.sizing_mode !== "fixed"
@@ -275,7 +275,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
     const riskLabel = liveStatus.risk_level || "冠军默认";
     const stratLvlPart =
       liveStatus.strategy === "pa_v2.1"
-        ? ` · 参数: ${liveStatus.strategy_level || "V2冠军快照"}`
+        ? ` · 参数: ${liveStatus.strategy_level || "V3冠军快照"}`
         : "";
     return `模式: ${liveStatus.dry_run ? "DRY-RUN" : "DEMO"} · 策略: ${liveStatus.strategy} (${tfLabel}) · 风控: ${riskLabel}${stratLvlPart} · run_id: ${liveStatus.run_id || "初始化中..."}`;
   }, [isRunning, liveStatus]);
@@ -350,6 +350,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
             onChange={(e) => setExecTf(e.target.value)}
           >
             <option value="">🏆 执行: 配置默认 (分品种多周期)</option>
+            <option value="1h,4h">多周期并发: 1h,4h</option>
             <option value="4h,1d">多周期并发: 4h,1d</option>
             <option value="5m,15m">多周期并发: 5m,15m</option>
             <option value="15m,1h">多周期并发: 15m,1h</option>
@@ -399,7 +400,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
             value={riskLevel}
             onChange={(e) => setRiskLevel(e.target.value)}
           >
-            <option value="">🏆 风控: YAML 冠军策略默认 (分数凯利+无限多单)</option>
+            <option value="">🏆 风控: YAML 冠军策略默认 (跨周期凯利+多单并发)</option>
             <option value="conservative">风控: 保守 (0.5% / 3x / 多单不限)</option>
             <option value="moderate">风控: 稳健 (1.0% / 5x / 多单不限)</option>
             <option value="aggressive">风控: 激进 (2.0% / 8x / 多单不限)</option>
@@ -412,7 +413,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
               value={strategyLevel}
               onChange={(e) => setStrategyLevel(e.target.value)}
             >
-              <option value="">🏆 底层参数: V2 无限多单冠军快照 (20261225_2305)</option>
+              <option value="">🏆 底层参数: {championLabel}</option>
               <option value="conservative">底层参数: 保守 (严选信号)</option>
               <option value="moderate">底层参数: 稳健 (均衡)</option>
               <option value="aggressive">底层参数: 激进 (高频)</option>

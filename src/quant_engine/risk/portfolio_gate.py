@@ -94,6 +94,10 @@ class PortfolioRiskGate:
                 dd_scale = Decimal("0.65")
 
         eff_risk = base_risk * dd_scale
+        if self._cfg.tf_risk_multipliers:
+            tf_mult = self._cfg.tf_risk_multipliers.get(plan.timeframe_pair)
+            if tf_mult is not None and tf_mult > ZERO:
+                eff_risk = eff_risk * tf_mult
         return eff_risk, raw_kelly, dd_scale
 
     def evaluate(

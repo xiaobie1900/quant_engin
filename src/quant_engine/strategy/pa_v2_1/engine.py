@@ -183,10 +183,17 @@ class PaV21Engine:
         """Process one closed execution-TF bar through L0~L5 and emit 0..1 TradePlan."""
         feat, cycle_state, bar_count = self._ensure_bar_analyzed(bar)
 
-        # Warmup & Barbwire hard gate
+        # Warmup & Barbwire hard gate (including optional slow_ema warmup guard to prevent unfiltered cold-start trades)
+        slow_ema_warmup_pending = (
+            self.cfg.require_slow_ema_warmup
+            and self.cfg.slow_ema_period > 0
+            and self.cfg.slow_ema_filter_mode in ("all", "trend_only")
+            and self.ctx.slow_ema_value is None
+        )
         if (
             self.ctx.atr_value is None
             or self.ctx.ema_value is None
+            or slow_ema_warmup_pending
             or cycle_state.cycle is BrooksCycle.BARBWIRE
         ):
             return []

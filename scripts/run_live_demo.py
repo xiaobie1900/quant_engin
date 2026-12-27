@@ -3,12 +3,15 @@
 import argparse
 import asyncio
 import sys
+import time
 
 from quant_engine.adapters.binance_demo import BinanceDemoExecutor
+from quant_engine.adapters.binance_history import BinanceHistoryFetcher
 from quant_engine.adapters.connectivity import format_preflight_failure_text, run_preflight_check
 from quant_engine.adapters.notifier import build_notifier
 from quant_engine.config import AppConfig
 from quant_engine.domain.enums import EnvMode, Timeframe
+from quant_engine.domain.models import Bar, InstrumentSpec
 from quant_engine.live.engine import LiveTradingEngine
 from quant_engine.storage.file_logger import install_process_file_logger
 from quant_engine.storage.parquet_store import ParquetBarStore
@@ -61,6 +64,97 @@ def _parse_exec_tfs_arg(raw: str | None) -> list[Timeframe] | None:
         return None
     items = [Timeframe(tok.strip()) for tok in raw.split(",") if tok.strip()]
     return list(dict.fromkeys(items)) if items else None
+
+
+def compute_required_warmup_5m_bars(
+    cfg: AppConfig,
+    *,
+    strategy_id: str,
+    symbol: str,
+    inst: InstrumentSpec,
+    explicit_tfs: list[Timeframe] | None,
+    strat_level: str | None,
+    requested_warmup: int,
+) -> int:
+    """Compute required 5m warmup bars across all configured symbol timeframes and tf_params."""
+    sym_tfs = cfg.strategy.resolve_exec_tfs(strategy_id=strategy_id, symbol=symbol, explicit_tfs=explicit_tfs)
+    min_needed = 3000
+    for tf in sym_tfs:
+        tf_min = max(5, tf.interval_ms // 60_000)
+        tf_p = cfg.strategy.resolve_params(
+            strategy_id=strategy_id,
+            symbol=symbol,
+            asset_class=inst.asset_class,
+            strategy_level=strat_level,
+            exec_tf=tf,
+        )
+        ema_p = max(int(tf_p.get("ema_period") or 20), int(tf_p.get("slow_ema_period") or 0), 20)
+        # Include 15% safety buffer above exact EMA seed period so recursive EMA/swings settle cleanly
+        tf_bars_5m = int(ema_p * max(1, tf_min // 5) * 1.15)
+        if tf_bars_5m > min_needed:
+            min_needed = tf_bars_5m
+    auto_target = min(50000, min_needed)
+    if requested_warmup <= 0:
+        return auto_target
+    return min(50000, max(requested_warmup, auto_target))
+
+
+def sync_warmup_bars_for_symbol(
+    pq_store: ParquetBarStore,
+    fetcher: BinanceHistoryFetcher | None,
+    symbol: str,
+    target_warmup: int,
+    now_ms: int | None = None,
+) -> list[Bar]:
+    """Load cached 5m bars and incrementally backfill any stale gap up to `now_ms` before indicator warmup."""
+    m5_ms = Timeframe.M5.interval_ms
+    cur_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    last_closed_open_ms = ((cur_ms // m5_ms) - 1) * m5_ms
+    cached = [b for b in pq_store.read_bars(symbol, Timeframe.M5) if b.ts_close <= cur_ms]
+
+    if fetcher is None:
+        return cached[-target_warmup:] if target_warmup > 0 else cached
+
+    need_cold_start = len(cached) < target_warmup
+    has_tail_gap = bool(cached) and cached[-1].ts_open < last_closed_open_ms
+    if not need_cold_start and not has_tail_gap:
+        return cached[-target_warmup:]
+
+    fetch_start = (
+        cur_ms - (target_warmup + 12) * m5_ms
+        if need_cold_start
+        else cached[-1].ts_open + m5_ms
+    )
+    if cached and need_cold_start and cached[-1].ts_open < last_closed_open_ms:
+        # Ensure both sufficient history depth AND zero tail gap
+        fetch_start = min(fetch_start, cached[-1].ts_open + m5_ms)
+
+    try:
+        fetched = [
+            b
+            for b in fetcher.fetch_klines(symbol, fetch_start, cur_ms, Timeframe.M5)
+            if b.ts_close <= cur_ms
+        ]
+        if fetched:
+            by_open: dict[int, Bar] = {b.ts_open: b for b in cached}
+            before_cnt = len(by_open)
+            for b in fetched:
+                by_open[b.ts_open] = b
+            merged = [by_open[k] for k in sorted(by_open)]
+            pq_store.write_bars(symbol, Timeframe.M5, merged)
+            added = len(merged) - before_cnt
+            print(
+                f"[WARMUP-SYNC] {symbol} 预热前自动补齐 5m K 线: +{added} 根 (本地总计 {len(merged)} 根)",
+                flush=True,
+            )
+            cached = merged
+    except Exception as exc:
+        print(
+            f"[WARN] {symbol} 预热增量补齐失败，降级使用本地缓存 ({type(exc).__name__}: {exc})",
+            flush=True,
+        )
+
+    return cached[-target_warmup:]
 
 
 async def _run() -> None:
@@ -135,25 +229,27 @@ async def _run() -> None:
     )
 
     pq_store = ParquetBarStore(cfg.storage.parquet_dir)
+    history_fetcher = BinanceHistoryFetcher(cfg.proxy, cfg.binance)
     for sym, inst in cfg.instrument_map().items():
-        cached = pq_store.read_bars(sym, Timeframe.M5)
-        if cached:
-            target_warmup = args.warmup_bars
-            if target_warmup <= 0:
-                sym_tfs = cfg.strategy.resolve_exec_tfs(strategy_id=strategy_id, symbol=sym, explicit_tfs=exec_tfs)
-                max_tf_min = max((tf.interval_ms // 60_000 for tf in sym_tfs), default=240)
-                sym_params = cfg.strategy.resolve_params(
-                    strategy_id=strategy_id,
-                    symbol=sym,
-                    asset_class=inst.asset_class,
-                    strategy_level=strat_level,
-                    exec_tf=None,
-                )
-                ema_p = max(int(sym_params.get("ema_period") or 20), int(sym_params.get("slow_ema_period") or 0), 20)
-                target_warmup = min(50000, max(3000, ema_p * max(1, max_tf_min // 5)))
-            engine.warmup(sym, cached[-target_warmup:])
+        target_warmup = compute_required_warmup_5m_bars(
+            cfg,
+            strategy_id=strategy_id,
+            symbol=sym,
+            inst=inst,
+            explicit_tfs=exec_tfs,
+            strat_level=strat_level,
+            requested_warmup=args.warmup_bars,
+        )
+        warmup_slice = sync_warmup_bars_for_symbol(
+            pq_store=pq_store,
+            fetcher=history_fetcher,
+            symbol=sym,
+            target_warmup=target_warmup,
+        )
+        if warmup_slice:
+            engine.warmup(sym, warmup_slice)
             print(
-                f"Warmed up {sym} with {min(len(cached), target_warmup)} cached 5m bars (target={target_warmup}).",
+                f"Warmed up {sym} with {len(warmup_slice)} closed 5m bars (target={target_warmup}).",
                 flush=True,
             )
 

@@ -435,11 +435,12 @@ def test_pa_v2_1_single_tf_backtest_and_evolution_normalization(tmp_path: Path) 
         meta = client.get("/api/workbench/meta").json()
         assert meta["default_strategy"] == cfg.strategy.default_strategy_id
         assert "pa_v2.1" in meta["single_tf_strategies"]
-        assert meta["strategy_exec_tfs"]["pa_v2.1:BTCUSDT"] == "4h"
-        assert meta["strategy_exec_tfs"]["pa_v2.1:ETHUSDT"] == "4h"
-        assert meta["strategy_exec_tfs_multi"]["pa_v2.1:ETHUSDT"] == ["4h", "1d"]
+        assert meta["strategy_exec_tfs"]["pa_v2.1:BTCUSDT"] == "1h"
+        assert meta["strategy_exec_tfs"]["pa_v2.1:ETHUSDT"] == "1h"
+        assert meta["strategy_exec_tfs_multi"]["pa_v2.1:BTCUSDT"] == ["1h", "4h"]
+        assert meta["strategy_exec_tfs_multi"]["pa_v2.1:ETHUSDT"] == ["1h", "4h"]
         assert meta["strategy_exec_tfs_multi"]["pa_v2.1:XAUUSDT"] == ["4h", "1d"]
-        assert meta["strategy_exec_tfs_multi"]["pa_v2.1:XAGUSDT"] == ["4h", "1d"]
+        assert meta["strategy_exec_tfs_multi"]["pa_v2.1:XAGUSDT"] == ["1h", "4h"]
 
         resp = client.post(
             "/api/jobs/backtest",
@@ -463,7 +464,7 @@ def test_pa_v2_1_single_tf_backtest_and_evolution_normalization(tmp_path: Path) 
             item["symbol"]: item["strategies"][0]["timeframe_pair"]
             for item in done["result"]["symbols"]
         }
-        assert tf_by_sym == {"BTCUSDT": "4h", "ETHUSDT": "4h,1d"}
+        assert tf_by_sym == {"BTCUSDT": "1h,4h", "ETHUSDT": "1h,4h"}
 
 
 def test_backtest_local_cache_recent_days_slicing(tmp_path: Path) -> None:
@@ -655,9 +656,14 @@ def test_pa_v2_1_strategy_profiles_and_backtest_job_levels(tmp_path: Path) -> No
     assert agg_p["signal_bar_clv_min"] == "0.52"
     assert agg_p["enable_tr_fade"] is True
 
-    # Default (None) still resolves per-symbol active_snapshots cleanly
-    snap_p = example_cfg.strategy.resolve_params("pa_v2.1", "BTCUSDT", strategy_level=None)
-    assert snap_p["enable_breakout_pullback"] is True
+    # Default (None) still resolves per-symbol V3 active_snapshots + per-TF tf_params cleanly
+    snap_p = example_cfg.strategy.resolve_params("pa_v2.1", "BTCUSDT", strategy_level=None, exec_tf=Timeframe.H4)
+    snap_1h = example_cfg.strategy.resolve_params("pa_v2.1", "BTCUSDT", strategy_level=None, exec_tf=Timeframe.H1)
+    assert snap_p["enable_h1_l1_tight"] is True
+    assert snap_p["slow_ema_align_ema20"] is True
+    assert snap_p["limit_entry_retrace"] == "0.18"
+    assert snap_1h["slow_ema_period"] == 200
+    assert snap_1h["min_ema_slope_atr"] == "0.05"
 
     with pytest.raises(ValueError, match="Unsupported strategy_level"):
         example_cfg.strategy.resolve_params("pa_v2.1", "BTCUSDT", strategy_level="yolo")
@@ -808,17 +814,22 @@ def test_workbench_v2_champion_meta_and_multi_tf_jobs(tmp_path: Path) -> None:
         v21_risk = meta["strategy_risks"]["pa_v2.1"]
         assert v21_risk["sizing_mode"] == "fractional_kelly"
         assert v21_risk["max_positions_per_symbol"] == 0
-        assert v21_risk["max_positions_per_tf"] == 0
+        assert v21_risk["max_positions_per_tf"] == 2
+        assert v21_risk["tf_risk_multipliers"] == {"1h": "0.45", "4h": "1.10", "1d": "0.90"}
         assert v21_risk["allow_hedge"] is True
 
         champ = meta["pa_champion"]
         assert champ["strategy_id"] == "pa_v2.1"
         assert set(champ["symbols"]) == {"BTCUSDT", "ETHUSDT", "XAUUSDT", "XAGUSDT"}
-        assert champ["exec_tfs_by_symbol"]["BTCUSDT"] == ["4h"]
-        assert champ["exec_tfs_by_symbol"]["ETHUSDT"] == ["4h", "1d"]
+        assert champ["exec_tfs_by_symbol"]["BTCUSDT"] == ["1h", "4h"]
+        assert champ["exec_tfs_by_symbol"]["ETHUSDT"] == ["1h", "4h"]
+        assert champ["exec_tfs_by_symbol"]["XAUUSDT"] == ["4h", "1d"]
+        assert champ["exec_tfs_by_symbol"]["XAGUSDT"] == ["1h", "4h"]
         assert champ["total_setup_count"] == 12
-        assert champ["enabled_setup_count"] == 3
+        assert champ["enabled_setup_count"] == 6
         assert champ["params"]["entry_order_mode"] == "limit_pullback"
+        assert champ["params"]["limit_entry_retrace"] == "0.18"
+        assert champ["tf_1h_params"]["slow_ema_period"] == 200
         assert champ["active_version"]["version_id"] == "pa_v2_1_BTCUSDT_v2"
         assert champ["archived_version_count"] == 1
 

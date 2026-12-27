@@ -21,7 +21,7 @@ export default function OpsView() {
   const refreshLiveStatus = useRefreshLiveStatus();
 
   const latestCliRef = useRef<string>(
-    ".\\.venv\\Scripts\\python.exe scripts/run_live_demo.py --strategy pa_v2.1 --warmup-bars 28800 --dry-run",
+    ".\\.venv\\Scripts\\python.exe scripts/run_live_demo.py --strategy pa_v2.1 --warmup-bars 33120 --dry-run",
   );
 
   const handleCliChange = useCallback((cli: string) => {

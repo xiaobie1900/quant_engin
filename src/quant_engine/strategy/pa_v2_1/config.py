@@ -35,6 +35,9 @@ class PaV21Config:
     ema_period: int = 20
     slow_ema_period: int = 0  # 0 = disabled; >0 enables same-TF slow EMA trend filter
     slow_ema_filter_mode: str = "off"  # off | all | trend_only
+    require_slow_ema_warmup: bool = False  # True: block signals while slow_ema is still warming up (None)
+    slow_ema_align_ema20: bool = False  # True: require EMA20 >= SlowEMA (LONG) and EMA20 <= SlowEMA (SHORT)
+    min_ema_slope_atr: Decimal = Decimal("0")  # >0: require directional EMA20 slope >= X*ATR/bar for trend entries
     atr_period: int = 14
     ema_slope_lookback: int = 10
     minor_swing_lr: int = 2
@@ -138,6 +141,9 @@ class PaV21Config:
             ema_period=int(p.get("ema_period", 20)),
             slow_ema_period=int(p.get("slow_ema_period", 0)),
             slow_ema_filter_mode=str(p.get("slow_ema_filter_mode", "off")).strip().lower(),
+            require_slow_ema_warmup=_bool(p.get("require_slow_ema_warmup"), False),
+            slow_ema_align_ema20=_bool(p.get("slow_ema_align_ema20"), False),
+            min_ema_slope_atr=_dec(p.get("min_ema_slope_atr"), "0"),
             atr_period=int(p.get("atr_period", 14)),
             ema_slope_lookback=int(p.get("ema_slope_lookback", 10)),
             minor_swing_lr=int(p.get("minor_swing_lr", 2)),
@@ -231,6 +237,9 @@ class PaV21Config:
             "ema_period": self.ema_period,
             "slow_ema_period": self.slow_ema_period,
             "slow_ema_filter_mode": self.slow_ema_filter_mode,
+            "require_slow_ema_warmup": self.require_slow_ema_warmup,
+            "slow_ema_align_ema20": self.slow_ema_align_ema20,
+            "min_ema_slope_atr": str(self.min_ema_slope_atr),
             "atr_period": self.atr_period,
             "ema_slope_lookback": self.ema_slope_lookback,
             "minor_swing_lr": self.minor_swing_lr,

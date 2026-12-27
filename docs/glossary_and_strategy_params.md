@@ -247,7 +247,8 @@
 | `max_portfolio_risk_pct` | Decimal | `0.025` (2.5%) | `0.012` / `0.060` | 账户所有在途持仓/挂单的潜在止损风险总上限。 |
 | `max_correlated_risk_pct` | Decimal | `0.018` (1.8%) | `0.008` / `0.040` | 同相关性组（如 `CRYPTO_MAJOR` 下的 BTC+ETH、`PRECIOUS_METAL` 下的 XAU+XAG）同方向的风险上限。 |
 | `max_positions_per_symbol` | int | `0`（不限） | `0` / `0` | 单一交易对最多同时存在的持仓/挂单总数；`0` 表示**不限制单品种并发单数**（支持如 `5m+15m` 跨周期与同周期多单并发，由 `max_portfolio_risk_pct` 与 `max_correlated_risk_pct` 统一风控兜底）；设为正整数（如 `1` 或 `2`）则启用硬上限。 |
-| `max_positions_per_tf` | int | `0`（不限） | `0` / `0` | 单一 `(symbol, timeframe_pair)` 周期轨道允许的最大同时持仓/挂单数；`0` 表示**不限制同周期并发单数**（支持金字塔顺势加仓/多单并发），设为 `1` 则每条周期轨道仅允许 1 笔在途仓位。 |
+| `max_positions_per_tf` | int | `0`（不限） | `0` / `0` | 单一 `(symbol, timeframe_pair)` 周期轨道允许的最大同时持仓/挂单数；`0` 表示**不限制同周期并发单数**，V3 冠军默认设为 `2`（允许同周期最多 2 笔顺势加仓并保留跨周期独立额度）。 |
+| `tf_risk_multipliers` | `dict[str, Decimal]` | `{}` | `{}` / `{}` | 按周期标签缩放单笔有效风险比例的跨周期凯利权重表（如 V3 冠军 `{"1h": "0.45", "4h": "1.10", "1d": "0.90"}`，防止短周期高频信号抢占长周期同向相关性风控预算）。 |
 | `allow_hedge` | bool | `true` | `true` / `true` | 是否允许同一交易对多周期/多单并发时同时持有多空双向仓位（默认开启，避免大周期多单阻塞小周期反转空单）。 |
 | `min_stop_loss_pct` | Decimal | `0.0025` (0.25%) | `0.0035` / `0.0025` | 最小止损距离百分比（`stop_dist / entry_price`）。低于此值直接触发 `SL_TOO_TIGHT` 拒绝。 |
 | `max_fee_to_risk_ratio` | Decimal | `0.15` (15%) | `0.14` / `0.15` | 预估往返摩擦成本占 1R 的最大比例；设为 `0` 或 `>=1` 可关闭。超过则触发 `FEE_TO_RISK_TOO_HIGH`。 |
@@ -283,6 +284,9 @@
 | `ema_period` | int | `20` | 核心均线周期，Al Brooks 体系标准为 EMA20。 |
 | `slow_ema_period` | int | `0` | 可选同周期慢均线周期（`0` = 关闭；`>0` 时在单周期上构建慢 EMA 用于趋势过滤，零前视）。 |
 | `slow_ema_filter_mode` | str | `"off"` | 慢均线过滤模式：`off`（关闭）、`all`（全部 Setup 需顺慢均线）、`trend_only`（仅顺势 Setup 过滤）。 |
+| `require_slow_ema_warmup` | bool | `false` | 开启后，当 `slow_ema_period > 0` 且慢均线过滤生效时，慢均线尚未完成种子初始化前（`None`）不产生未过滤冷启动信号。 |
+| `slow_ema_align_ema20` | bool | `false` | 开启后，顺慢均线过滤同时要求快慢均线栈同向排列（多头要求 `EMA20 >= SlowEMA`，空头要求 `EMA20 <= SlowEMA`），消除均线缠绕期双向拉锯。 |
+| `min_ema_slope_atr` | Decimal | `0` | 顺势信号最小 `EMA20` 斜率门槛（以每根 K 线 ATR 归一化计，`0` = 关闭；如 `1h` 战术层设 `0.05` 过滤走平震荡）。 |
 | `atr_period` | int | `14` | 波动率 ATR 计算周期，用于止损缓冲、追踪缓冲及 K 线大小归一化。 |
 | `ema_slope_lookback` | int | `10` | 计算 EMA 斜率所回看的 K 线根数。 |
 | `minor_swing_lr` | int | `2` | 小波段极值（Minor Swing）的左右确认 K 线数（各 2 根），用于结构追踪止损和微结构识别。 |

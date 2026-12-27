@@ -189,7 +189,7 @@
 | :--- | :--- | :--- | :--- |
 | `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 | `--dry-run` | `flag` | `false` | 仅监听行情并输出信号/风控日志，不向交易所下单或撤单 |
-| `--warmup-bars` | `int` | `300` | 启动时从本地 Parquet 读取用于预热指标的 5m K 线根数（若含 `4h` 周期建议 ≥ `2400`） |
+| `--warmup-bars` | `int` | `3000` | 启动时用于预热指标的 5m K 线根数（自动按所配周期与 `tf_params` 最大慢均线向上取安全下限，并在预热前自动通过 REST 增量补齐本地 Parquet 尾部断档；传 `0` 完全由系统自动计算） |
 | `--strategy` | `str` | 空（默认读取 YAML `default_strategy_id`，即 `pa_v2.1`） | 实时引擎策略 ID（`pa_v2.1` / `pa_v2` / `pa_v1_mvp`） |
 | `--exec-tf` | `str` | 空（按币种读取 YAML `exec_tfs` 多周期列表） | 执行周期（支持单周期如 `1h`/`4h`，或逗号分隔多周期如 `1h,4h`） |
 | `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；`pa_v2.1` 无需传参） |

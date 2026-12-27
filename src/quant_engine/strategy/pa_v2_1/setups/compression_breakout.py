@@ -11,6 +11,7 @@ from quant_engine.strategy.pa_v2_1.setups.base import (
     TradeStyle,
     is_overextended_from_ema,
     is_valid_signal_bar,
+    passes_trend_stack_filter,
 )
 
 ZERO = Decimal("0")
@@ -55,7 +56,6 @@ class CompressionBreakoutDetector:
         bar = ev.feat.bar
         min_clear = atr * ev.cfg.comp_min_break_atr
         ema = ev.ctx.ema_value
-        slow_ema = ev.ctx.slow_ema_value
 
         # Upside compression breakout
         if (
@@ -67,11 +67,7 @@ class CompressionBreakoutDetector:
         ):
             if ema is not None and bar.close < ema:
                 return None
-            if (
-                slow_ema is not None
-                and ev.cfg.slow_ema_filter_mode in ("all", "trend_only")
-                and bar.close < slow_ema
-            ):
+            if not passes_trend_stack_filter(ev, Side.LONG):
                 return None
             sl_anchor = min(bar.low, box_low)
             target_hint = (box_high + max(box_height * Decimal("1.5"), atr * Decimal("2.5"))) if ev.cfg.use_measured_move_target else None
@@ -107,11 +103,7 @@ class CompressionBreakoutDetector:
         ):
             if ema is not None and bar.close > ema:
                 return None
-            if (
-                slow_ema is not None
-                and ev.cfg.slow_ema_filter_mode in ("all", "trend_only")
-                and bar.close > slow_ema
-            ):
+            if not passes_trend_stack_filter(ev, Side.SHORT):
                 return None
             sl_anchor = max(bar.high, box_high)
             target_hint = (box_low - max(box_height * Decimal("1.5"), atr * Decimal("2.5"))) if ev.cfg.use_measured_move_target else None

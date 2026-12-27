@@ -17,7 +17,7 @@
 | 层级 | 模块文件 | 核心机制与关键防线（`PaV21Config` 强类型驱动） |
 |---|---|---|
 | **L0 K 线解剖** | `anatomy.py` (`BarAnatomy`) | 单次提取不可变 `BarFeatures`：CLV、实体/影线比、ATR 比、前 K 重叠度；识别趋势 K（`trend_bar_body_ratio=0.50`, `trend_bar_clv_min=0.66`）、十字星（`doji_body_ratio=0.20`）、高潮 K（`climax_bar_atr=2.40`）、极小 K（`min_bar_atr=0.25`）、内包 `ii`/`ioi` 与 EMA 缺口 K。 |
-| **L1 单周期上下文** | `context.py` (`ChartContext`), `levels.py` (`SingleTfOpposingLevelProvider`) | 维护单周期 EMA20（斜率与连续缺口计数 `ema_gap_streak_min=20`）、可选同周期慢均线（`slow_ema_period` + `slow_ema_filter_mode`: `off`/`all`/`trend_only`）、ATR14、无前视 Minor(`lr=2`)/Major(`lr=5`) 摆动、`TradingRangeState`（严格保留前 K 快照 `prev_tr` 防突破前视）、趋势线破坏与通道过冲；`levels.py` 为风控 Stage 4 提供单周期对向摆动/区间边界，支持 `opposing_cap_mode`（`nearest`/`skip_with_trend`/`tr_only`/`off`）与 `opposing_min_touches`。 |
+| **L1 单周期上下文** | `context.py` (`ChartContext`), `levels.py` (`SingleTfOpposingLevelProvider`) | 维护单周期 EMA20（斜率与连续缺口计数 `ema_gap_streak_min=20`）、可选同周期慢均线（`slow_ema_period` + `slow_ema_filter_mode` + `require_slow_ema_warmup` 预热完整性门控 + `slow_ema_align_ema20` 快慢均线栈共振 + `min_ema_slope_atr` 均线斜率过滤）、ATR14、无前视 Minor(`lr=2`)/Major(`lr=5`) 摆动、`TradingRangeState`（严格保留前 K 快照 `prev_tr` 防突破前视）、趋势线破坏与通道过冲；`levels.py` 为风控 Stage 4 提供单周期对向摆动/区间边界，支持 `opposing_cap_mode`（`nearest`/`skip_with_trend`/`tr_only`/`off`）与 `opposing_min_touches`。 |
 | **L2 市场周期** | `cycle.py` (`MarketCycleEngine`) | 输出 `AlwaysInDirection`（`AIL`/`AIS`/`NEUTRAL`）与 5 态 `BrooksCycle`（`BREAKOUT`/`TIGHT_CHANNEL`/`BROAD_CHANNEL`/`TRADING_RANGE`/`BARBWIRE`）。`BARBWIRE`（近 5 根 ≥3 十字星且重叠度 ≥0.62）为**硬禁交易状态**；支持单根爆发翻转（`single_bar_bo_atr`）与慢均线浅旗形护旗（`preserve_ai_with_slow_ema`），解决趋势启动滞后与回调误清方向问题。 |
 | **L3 回调与楔形计数** | `bar_count.py` (`BarCounter`) | 严格追踪 H1–H3 / L1–L3 回调计数（含 `h2_setup_armed` / `l2_setup_armed` 预挂单状态）与三推楔形计数（`bull_push_count` / `bear_push_count`）。 |
 | **L4 形态竞争** | `setups/*.py` (12 Detectors) | 12 个独立可开关 Setup 按优先级竞争选优；统一过 `passes_brooks_discipline()`（`tr_discipline_mode`: `strict`/`relaxed`）、`min_bars_between_signals` 冷却与 `is_overextended_from_ema()`（`max_ema_dist_atr` 过热防追高）。 |
@@ -26,33 +26,35 @@
 
 ### 1.2 12 个 Brooks Setup 明细（`src/quant_engine/strategy/pa_v2_1/setups/`）
 
-> 标 **★** 为当前 V2 实盘冠军启用的 3 大核心高盈亏比 Setup，其余默认可按消融/实验开关独立启停。
+> 标 **★** 为当前 V3 实盘冠军启用的 6 大核心 Setup（其中 `1h` 战术机动层仅启用 `#1 H2_L2_EMA`、`#3 COMPRESSION_BREAKOUT`、`#4 H1_L1_TIGHT` 三项顺势/蓄势形态，`4h/1d` 战略核心层启用全部 6 项★形态），其余默认可按消融/实验开关独立启停。
 
 | # | Setup 枚举 (`BrooksSetupType`) | 源码默认 | 适用周期 | 风格·默认入场 | 核心触发与防线逻辑 |
 |---|---|---|---|---|---|
 | 1 | ★ **`H2_L2_EMA`** | 开 | `BROAD/TIGHT_CHANNEL` | SWING·STOP | 顺 Always-In 回踩 EMA20（`h2_near_ema_atr` 内）形成 H2/L2；开启 `enable_h3_l3_flag` 后兼容三推旗形 H3/L3。 |
-| 2 | ★ **`BREAKOUT_PULLBACK`** | 开 | `BREAKOUT/CHANNEL` | SWING·STOP | 强趋势 K 实体突破 Major Swing（`>=bo_pb_min_break_atr`）后的**首次**回踩企稳（按摆动去重，强 CLV）。 |
+| 2 | `BREAKOUT_PULLBACK` | 开 | `BREAKOUT/CHANNEL` | SWING·STOP | 强趋势 K 实体突破 Major Swing（`>=bo_pb_min_break_atr`）后的**首次**回踩企稳（按摆动去重，强 CLV）。 |
 | 3 | ★ **`COMPRESSION_BREAKOUT`** | 关 | 非 `BARBWIRE` | SWING·STOP | 基于前 `comp_lookback` 根蓄势窄箱（高度 `<=comp_max_height_atr`，含 `ii`/`ioi`，零前视），强趋势 K 非高潮/未过热收破边界 `>=comp_min_break_atr`。 |
-| 4 | `H1_L1_TIGHT` | 开 | `TIGHT_CHANNEL/BREAKOUT` | SCALP·STOP | 突破早期（`<=h1_max_bars_since_bo`）不碰 EMA20 且连续缺口 ≥2 的首次浅回调。 |
+| 4 | ★ **`H1_L1_TIGHT`** | 开 | `TIGHT_CHANNEL/BREAKOUT` | SCALP·STOP | 突破早期（`<=h1_max_bars_since_bo`）不碰 EMA20 且连续缺口 ≥2 的首次浅回调。 |
 | 5 | `FIRST_EMA_GAP` | 开 | 顺势缺口回踩 | SWING·STOP | 连续 ≥20 根位于 EMA20 同侧后，3 根内首次回踩触及 EMA20 并企稳。 |
 | 6 | `FAILED_BREAKOUT` | 开 | `TRADING_RANGE` | SCALP·STOP | 刺破参考区间边界（剔除近 2 根）后 1~2 根内收回并现强反向信号 K（振幅 `>=fbo_min_range_atr`）。 |
 | 7 | `TR_FADE` | 关 | `TRADING_RANGE` | SCALP·LIMIT | 成熟区间（≥4 根）上下 1/3 边缘刺破收回且 `sl_pct>=0.55%`，挂中点 Maker 限价单。 |
 | 8 | `WEDGE_REVERSAL` | 开 | `BROAD_CHANNEL/TR` | SWING·STOP | 三推楔形（`push_count>=3`）+ 通道过冲 + 强反向 K（严禁逆强趋势/突破）。 |
-| 9 | `DOUBLE_TOP_BOTTOM` | 开 | `TR/BROAD_CHANNEL` | SWING·STOP | 间隔 ≥3 根二次测试 Minor 极值（含 HL 双底/LH 双顶变体）现强反转 K。 |
+| 9 | ★ **`DOUBLE_TOP_BOTTOM`** | 开 | `TR/BROAD_CHANNEL` | SWING·STOP | 间隔 ≥3 根二次测试 Minor 极值（含 HL 双底/LH 双顶变体）现强反转 K。 |
 | 10 | `MTR` | 开 | 非 `BARBWIRE` | SWING·STOP | 先破趋势线，回测 Major 极值失败（`<=0.20 ATR`）且仅允许 H2/L2 二次入场。 |
-| 11 | `BO_FOLLOW_THROUGH` | 关 | `BREAKOUT` | SWING·STOP | 突破启动期（`bars_since_breakout<=1`）非高潮强同向 K 收破确认小波段极值。 |
-| 12 | `TR_BREAKOUT` | 关 | 非 `BARBWIRE` | SWING·STOP | 严格读前 K `prev_tr`（零前视）：成熟区间（`>=tr_bo_min_bars_in_range`）被强趋势 K 收破 `>=tr_bo_min_close_beyond_atr`。 |
+| 11 | ★ **`BO_FOLLOW_THROUGH`** | 关 | `BREAKOUT` | SWING·STOP | 突破启动期（`bars_since_breakout<=1`）非高潮强同向 K 收破确认小波段极值。 |
+| 12 | ★ **`TR_BREAKOUT`** | 关 | 非 `BARBWIRE` | SWING·STOP | 严格读前 K `prev_tr`（零前视）：成熟区间（`>=tr_bo_min_bars_in_range`）被强趋势 K 收破 `>=tr_bo_min_close_beyond_atr`。 |
 
-### 1.3 风控协同与当前 V2 实盘冠军快照（2026-12-25）
+### 1.3 风控协同与当前 V3 实盘冠军快照（2026-12-27）
 
-- **并发与凯利风控**（`PortfolioRiskGate`）：`max_positions_per_symbol=0`、`max_positions_per_tf=0`、`allow_hedge=true`（允许跨周期与同周期多单并发）；采用 **Fractional Kelly**（`kelly_fraction=0.12`，单笔夹紧 `[0.8%, 1.8%]`，`12%` 回撤触发阶梯降仓），由组合总风险上限 `6.0%`、相关性同向风险 `4.5%` 兜底。
-- **四标的共享零过拟合参数**（见 `config/settings.example.yaml` 与 `config/champion_history.json`）：
-  - 启用 `H2_L2_EMA`（`enable_h3_l3_flag=true`）+ `BREAKOUT_PULLBACK` + `COMPRESSION_BREAKOUT`；
-  - `entry_order_mode=limit_pullback`（回撤 `0.35` Maker 限价入场，TTL `4` 根）、`slow_ema_period=100`（`trend_only`）、`min_bars_between_signals=3`、`swing_target_r=3.80`、利润棘轮 `1.60R -> +0.80R`、`single_bar_bo_atr=1.40`、`min_sl_atr=2.80`、`comp_max_height_atr=2.00`。
-- **分品种周期与验证实绩**（`BTCUSDT: ["4h"]`，`ETH/XAU/XAG: ["4h", "1d"]`）：
-  - **开发集（前 75%）**：`325` 笔、`WR 40.9%`、盈亏比 `1.96`、**PF `1.36`**、`+70.6R`、**`+109.8%`**、`MaxDD 19.3%`（`Ret/DD 5.69x`，4/4 标的盈利）；
-  - **封存盲测（后 25%）**：`90` 笔、`WR 48.9%`、盈亏比 `1.92`、**PF `1.83`**、`+38.8R`、**`+60.3%`**、`MaxDD 10.4%`（`Ret/DD 5.78x`，4/4 标的盈利：`BTC +2.9%/PF 1.11`、`ETH +27.6%/PF 2.26`、`XAU +4.1%/PF 2.15`、`XAG +13.7%/PF 2.93`）；
-  - **全历史（100%）**：`422` 笔、`WR 42.7%`、**PF `1.42`**、`+99.6R`、**`+179.3%`**、`MaxDD 19.3%`（`Ret/DD 9.29x`）；初代 V1 冠军已归档至 `param_versions` 与 `config/champion_history.json`。
+- **跨周期凯利风控**（`PortfolioRiskGate`）：`max_positions_per_symbol=0`、`max_positions_per_tf=2`、`allow_hedge=true`；采用 **Fractional Kelly**（`kelly_fraction=0.12`，单笔基础 `[0.8%, 1.4%]`，`16%` 平滑回撤降仓）叠加 **`tf_risk_multipliers`（`1h: 0.45x, 4h: 1.10x, 1d: 0.90x`）** 防止 `1h` 抢占 `4h` 相关性预算，由组合总风险上限 `5.0%`、相关性同向风险 `3.6%` 兜底。
+- **分层多周期零过拟合参数**（见 `config/settings.example.yaml` 与 `config/champion_history.json`）：
+  - **品种周期**：`BTCUSDT / ETHUSDT / XAGUSDT: ["1h", "4h"]`，`XAUUSDT: ["4h", "1d"]`；
+  - **`4h/1d` 战略核心层**：启用 6 大 Setup（`H2_L2_EMA`+`H3/L3`、`H1_L1_TIGHT`、`COMPRESSION_BREAKOUT`、`TR_BREAKOUT`、`BO_FOLLOW_THROUGH`、`DOUBLE_TOP_BOTTOM`），`slow_ema_period=100`（`trend_only`）+ `require_slow_ema_warmup=true` + `slow_ema_align_ema20=true`，浅回撤 `limit_pullback`（`limit_entry_retrace=0.18`，成交率提升至 `90%` 消除逆向选择，TTL `4`）、`min_sl_atr=2.60`、`swing_target_r=3.20`、利润棘轮 `1.40R -> +0.75R`、`max_ema_dist_atr=2.40`；
+  - **`1h` 战术机动层（`tf_params["1h"]`）**：`slow_ema_period=200`（10 日宏观趋势对齐）+ `slow_ema_align_ema20=true` + `min_ema_slope_atr=0.05` + `min_bars_between_signals=5` + `max_ema_dist_atr=2.00`，仅保留 `H2_L2_EMA`、`H1_L1_TIGHT`、`COMPRESSION_BREAKOUT` 三项顺势/蓄势形态。
+- **848,895 根 5m K 线（3.03 年）全历史与盲测验证实绩**（含双边 Maker `0.02%` / Taker `0.05%` / `2bps` 滑点 / `0.01%/8h` 资金费率）：
+  - **开发集 `DEV`（`2023-12-17 ~ 2026-06-30`，2.54 年）**：`697` 笔（`22.6/月`，成交率 `89.1%`）、`WR 47.1%`、**PF `1.35`**、`+122.6R`、**`+166.32%`**、`MaxDD 21.88%`（`Ret/DD 7.60x`，`5/5` 半年全盈利，4/4 标的盈利；对比同全量数据 V2 基准仅 `+0.79% / DD 36.96%`）；
+  - **封存盲测 `BLIND_6M`（`2026-07-01 ~ 2026-12-27`，180 天）**：`185` 笔（`30.9/月`，成交率 `90.2%`）、`WR 44.3%`、盈亏比 `1.51`、**PF `1.11`**、`+22.4R`、**`+10.06%`**、`MaxDD 24.82%`；
+  - **近一年 `LAST_1Y`（365 天）**：`359` 笔（`29.5/月`）、**`WR 49.6%`**、**PF `1.44`**、`+94.8R`、**`+142.03%`**（4/4 标的盈利）；
+  - **全量 3 年 `FULL_3Y`（`2023-12-17 ~ 2026-12-27`）**：`892` 笔（`24.2/月`，成交率 `90.0%`）、**`WR 46.5%`**、**PF `1.26`**、`+136.2R`、**`+189.44%`**、`MaxDD 26.51%`（`Ret/DD 7.15x`，4/4 标的组合与独立回测双盈利；旧版 V1、V2 冠军已归档至 `param_versions` 与 `config/champion_history.json`）。
 
 ---
 

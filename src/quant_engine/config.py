@@ -159,10 +159,12 @@ class RiskConfig(BaseModel):
     kelly_lookback_trades: int = 40
     # Drawdown-adaptive risk throttling: >= threshold -> 0.65x; >= 2*threshold -> 0.40x (0 = disabled)
     drawdown_reduce_threshold_pct: Decimal = Decimal("0.08")
+    # Multi-horizon Kelly allocation multipliers per timeframe label (e.g. {"1h": "0.45", "4h": "1.10"})
+    tf_risk_multipliers: dict[str, Decimal] = Field(default_factory=dict)
 
     def to_summary_dict(self) -> dict[str, Any]:
         """Serialize risk settings as JSON-safe primitives for APIs and run metadata."""
-        return {
+        summary: dict[str, Any] = {
             "risk_per_trade_pct": str(self.risk_per_trade_pct),
             "max_portfolio_risk_pct": str(self.max_portfolio_risk_pct),
             "max_correlated_risk_pct": str(self.max_correlated_risk_pct),
@@ -182,6 +184,9 @@ class RiskConfig(BaseModel):
             "kelly_max_risk_pct": str(self.kelly_max_risk_pct),
             "drawdown_reduce_threshold_pct": str(self.drawdown_reduce_threshold_pct),
         }
+        if self.tf_risk_multipliers:
+            summary["tf_risk_multipliers"] = {k: str(v) for k, v in self.tf_risk_multipliers.items()}
+        return summary
 
 
 RISK_LEVEL_ORDER: tuple[str, ...] = ("conservative", "moderate", "aggressive")
@@ -357,6 +362,9 @@ class StrategyProfileConfig(BaseModel):
                 # L1: 单周期上下文与结构
                 "slow_ema_period": 0,
                 "slow_ema_filter_mode": "off",
+                "require_slow_ema_warmup": False,
+                "slow_ema_align_ema20": False,
+                "min_ema_slope_atr": "0",
                 "ema_slope_lookback": 10,
                 "minor_swing_lr": 2,
                 "major_swing_lr": 5,
@@ -499,10 +507,10 @@ class StrategyProfileConfig(BaseModel):
     symbol_overrides: dict[str, SymbolOverride] = Field(default_factory=dict)
     strategy_exec_tfs: dict[str, Timeframe] = Field(
         default_factory=lambda: {
-            "pa_v2.1:BTCUSDT": Timeframe.H4,
-            "pa_v2.1:ETHUSDT": Timeframe.H4,
+            "pa_v2.1:BTCUSDT": Timeframe.H1,
+            "pa_v2.1:ETHUSDT": Timeframe.H1,
             "pa_v2.1:XAUUSDT": Timeframe.H4,
-            "pa_v2.1:XAGUSDT": Timeframe.H4,
+            "pa_v2.1:XAGUSDT": Timeframe.H1,
         }
     )
     strategy_profiles: dict[str, dict[str, dict[str, Any]]] = Field(
@@ -513,16 +521,16 @@ class StrategyProfileConfig(BaseModel):
             sym_key: {
                 "enable_h2_l2_ema": True,
                 "enable_h3_l3_flag": True,
-                "enable_h1_l1_tight": False,
+                "enable_h1_l1_tight": True,
                 "enable_first_ema_gap": False,
-                "enable_breakout_pullback": True,
+                "enable_breakout_pullback": False,
                 "enable_failed_breakout": False,
                 "enable_tr_fade": False,
                 "enable_wedge_reversal": False,
-                "enable_double_top_bottom": False,
+                "enable_double_top_bottom": True,
                 "enable_mtr": False,
-                "enable_bo_follow_through": False,
-                "enable_tr_breakout": False,
+                "enable_bo_follow_through": True,
+                "enable_tr_breakout": True,
                 "enable_compression_breakout": True,
                 "trend_bar_body_ratio": "0.55",
                 "trend_bar_clv_min": "0.62",
@@ -531,33 +539,37 @@ class StrategyProfileConfig(BaseModel):
                 "min_bar_atr": "0.25",
                 "slow_ema_period": 100,
                 "slow_ema_filter_mode": "trend_only",
+                "require_slow_ema_warmup": True,
+                "slow_ema_align_ema20": True,
+                "min_ema_slope_atr": "0.00",
                 "ai_consec_trend_bars": 2,
                 "single_bar_bo_atr": "1.40",
                 "preserve_ai_with_slow_ema": False,
                 "tr_discipline_mode": "relaxed",
+                "tr_bo_min_bars_in_range": 8,
                 "h2_near_ema_atr": "0.90",
                 "bo_pb_min_break_atr": "0.20",
                 "comp_lookback": 6,
                 "comp_max_height_atr": "2.00",
                 "comp_min_break_atr": "0.12",
-                "max_ema_dist_atr": "0.00",
+                "max_ema_dist_atr": "2.40",
                 "sl_buffer_atr": "0.24",
-                "min_sl_atr": "2.80",
+                "min_sl_atr": "2.60",
                 "max_sl_atr": "0.00",
                 "opposing_cap_mode": "off",
                 "opposing_min_touches": 2,
                 "use_measured_move_target": False,
                 "entry_order_mode": "limit_pullback",
-                "limit_entry_retrace": "0.35",
+                "limit_entry_retrace": "0.18",
                 "entry_ttl_bars": 4,
-                "min_bars_between_signals": 3,
+                "min_bars_between_signals": 2,
                 "swing_exit_mode": "fixed_tp",
-                "scalp_target_r": "2.40",
-                "swing_target_r": "3.80",
+                "scalp_target_r": "2.20",
+                "swing_target_r": "3.20",
                 "min_ev_r": "0.00",
                 "be_trigger_r": "9.90",
-                "profit_lock_trigger_r": "1.60",
-                "profit_lock_sl_r": "0.80",
+                "profit_lock_trigger_r": "1.40",
+                "profit_lock_sl_r": "0.75",
                 "trail_mode": "atr",
                 "trail_buffer_atr": "0.18",
                 "trail_atr_mult": "2.60",
@@ -576,17 +588,40 @@ class StrategyProfileConfig(BaseModel):
         }
     )
 
-    # Multi-timeframe per-symbol execution map (e.g. "pa_v2.1:ETHUSDT" -> [H4, D1])
+    # Multi-timeframe per-symbol execution map (V3 hierarchical 1h tactical + 4h/1d core)
     strategy_exec_tfs_multi: dict[str, list[Timeframe]] = Field(
         default_factory=lambda: {
-            "pa_v2.1:BTCUSDT": [Timeframe.H4],
-            "pa_v2.1:ETHUSDT": [Timeframe.H4, Timeframe.D1],
+            "pa_v2.1:BTCUSDT": [Timeframe.H1, Timeframe.H4],
+            "pa_v2.1:ETHUSDT": [Timeframe.H1, Timeframe.H4],
             "pa_v2.1:XAUUSDT": [Timeframe.H4, Timeframe.D1],
-            "pa_v2.1:XAGUSDT": [Timeframe.H4, Timeframe.D1],
+            "pa_v2.1:XAGUSDT": [Timeframe.H1, Timeframe.H4],
         }
     )
     # Optional per-timeframe parameter overrides (key: "<strategy_id>:<symbol>:<tf>")
-    active_tf_snapshots: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    active_tf_snapshots: dict[str, dict[str, Any]] = Field(
+        default_factory=lambda: {
+            tf_key: {
+                "slow_ema_period": 200,
+                "slow_ema_align_ema20": True,
+                "min_ema_slope_atr": "0.05",
+                "min_bars_between_signals": 5,
+                "max_ema_dist_atr": "2.00",
+                "signal_bar_clv_min": "0.58",
+                "trend_bar_body_ratio": "0.56",
+                "enable_bo_follow_through": False,
+                "enable_tr_breakout": False,
+                "enable_double_top_bottom": False,
+                "enable_h1_l1_tight": True,
+                "enable_h2_l2_ema": True,
+                "enable_compression_breakout": True,
+            }
+            for tf_key in (
+                "pa_v2.1:BTCUSDT:1h",
+                "pa_v2.1:ETHUSDT:1h",
+                "pa_v2.1:XAGUSDT:1h",
+            )
+        }
+    )
 
     # Unified strategy-centric configuration blocks (Risk : Strategy : Symbol = 1 : 1 : N)
     strategies: dict[str, StrategyEntryConfig] = Field(default_factory=dict)
