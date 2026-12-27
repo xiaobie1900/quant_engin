@@ -1,0 +1,5 @@
+/* Tailwind 仅启用 utilities(不引入 preflight，避免破坏沿用的 workbench.css 基础样式) */
+@import "tailwindcss/utilities";
+@import "./tokens.css";
+@import "./workbench.css";
+@import "./mobile.css";
