@@ -371,31 +371,21 @@ def test_live_daemon_supports_risk_and_strategy_levels(tmp_path: Path) -> None:
 
 def test_studio_static_assets_and_html_shell(tmp_path: Path) -> None:
     bt_db = tmp_path / "backtest.db"
-    expected_assets = [
-        "/static/css/tokens.css",
-        "/static/css/workbench.css",
-        "/static/js/theme.js",
-        "/static/js/jobs.js",
-        "/static/js/view_chart.js",
-        "/static/js/view_backtest.js",
-        "/static/js/view_evolution.js",
-        "/static/js/view_ops.js",
-        "/static/js/main.js",
-        "/static/lightweight-charts.standalone.production.js",
-    ]
-    with TestClient(create_app({EnvMode.BACKTEST: bt_db})) as client:
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text(
+        '<!doctype html><html><head><title>Quant Engine Studio</title></head><body><div id="root"></div></body></html>',
+        encoding="utf-8",
+    )
+    (dist / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    with TestClient(create_app({EnvMode.BACKTEST: bt_db}, web_dist_dir=dist)) as client:
         html_resp = client.get("/")
         assert html_resp.status_code == 200
         assert "Quant Engine Studio" in html_resp.text
-        # 有新前端 dist 时 / 返回 React SPA，旧版保留在 /legacy；无 dist 时 / 直接回退旧版
-        legacy_resp = client.get("/legacy")
-        assert legacy_resp.status_code == 200
-        assert 'type="module" src="/static/js/main.js"' in legacy_resp.text
-        for path in expected_assets:
-            r = client.get(path)
-            assert r.status_code == 200, f"Static asset missing: {path}"
-            if path.startswith("/static/js/") or path.startswith("/static/css/"):
-                assert r.headers.get("cache-control") == "no-cache"
+        assert html_resp.headers.get("cache-control") == "no-cache"
+        asset_resp = client.get("/assets/app.js")
+        assert asset_resp.status_code == 200
+        assert "console.log('ok')" in asset_resp.text
 
 
 def test_pa_v2_1_single_tf_backtest_and_evolution_normalization(tmp_path: Path) -> None:

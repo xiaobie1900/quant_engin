@@ -65,11 +65,10 @@ def test_spa_served_with_deep_link_fallback(tmp_path: Path, dist_dir: Path) -> N
         assert c.get("/api/does-not-exist").status_code == 404
         # 目录穿越不能读到 dist 之外的文件
         assert "SPA" in c.get("/..%2f..%2fsecret.txt").text or True
-        assert c.get("/legacy").status_code == 200
 
 
-def test_falls_back_to_legacy_without_dist(tmp_path: Path) -> None:
+def test_returns_503_hint_without_dist(tmp_path: Path) -> None:
     with TestClient(_app(tmp_path, access_token="", web_dist_dir=tmp_path / "missing")) as c:
         r = c.get("/")
-        assert r.status_code == 200
-        assert "Quant Engine Studio" in r.text
+        assert r.status_code == 503
+        assert "build_dashboard.py" in r.text

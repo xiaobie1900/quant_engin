@@ -16,7 +16,7 @@ export default defineConfig({
       registerType: "autoUpdate",
       // 仅缓存应用壳；API / SSE 一律走网络，避免陈旧行情与实盘状态
       workbox: {
-        navigateFallbackDenylist: [/^\/api\//, /^\/legacy/, /^\/static\//],
+        navigateFallbackDenylist: [/^\/api\//],
         globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
       },
       manifest: {

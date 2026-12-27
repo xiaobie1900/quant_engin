@@ -335,7 +335,7 @@
 
 ## 四、本地量化工作台 Quant Engine Studio（`scripts/run_dashboard.py`）
 
-启动本地 Web 工作台（`FastAPI + React/TypeScript/Tailwind/PWA + TradingView lightweight-charts`，支持桌面/平板/手机多端自适应与深色/浅色/跟随系统换肤），并在顶栏提供 **`📊 永续合约 (PA)` | `🎯 事件合约 (EC)`** 双产品线独立切换（共享底部异步任务/SSE 日志终端，两套实时引擎守护进程可并行运行；旧版原生前端保留在 `/legacy`）：
+启动本地 Web 工作台（`FastAPI + React/TypeScript/Tailwind/PWA + TradingView lightweight-charts`，支持桌面/平板/手机多端自适应与深色/浅色/跟随系统换肤），并在顶栏提供 **`📊 永续合约 (PA)` | `🎯 事件合约 (EC)`** 双产品线独立切换（共享底部异步任务/SSE 日志终端，两套实时引擎守护进程可并行运行）：
 
 - **永续合约 (PA) 工作区**（自动过滤 `ec_v1`，切策略动态联动推荐周期与参数面板）：
   - **📈 图表复盘**：回测按 `run_id` 隔离 / 模拟盘与实盘连续实录、K 线与关键区/Brooks 周期叠加、中文决策检查器与审计表。
@@ -370,7 +370,7 @@
 .\.venv\Scripts\python.exe scripts/run_dashboard.py --host 0.0.0.0 --token <自定义访问令牌>
 ```
 
-> 提示：若未构建 `dashboard_web/dist/`，`run_dashboard.py` 会自动回退旧版原生前端并打印构建提示。局域网 HTTP 访问下网页可正常使用；如需手机 PWA「添加到主屏幕」安装能力，可配合 Tailscale HTTPS（`tailscale serve`）。前端开发热更新可在 `dashboard_web/` 下运行 `npm run dev`（自动代理 `/api` 至本地 `8000`）。
+> 提示：若未构建 `dashboard_web/dist/`，访问工作台会返回 503 并提示运行 `python scripts/build_dashboard.py`。访问令牌是你自定义的任意密码字符串（通过 `--token` 或 `.env` 中 `QE_DASHBOARD_TOKEN` 配置，浏览器输入一次后免登录 30 天）。局域网 HTTP 访问下网页可正常使用；如需手机 PWA「添加到主屏幕」安装能力，可配合 Tailscale HTTPS（`tailscale serve`）。前端开发热更新可在 `dashboard_web/` 下运行 `npm run dev`（自动代理 `/api` 至本地 `8000`）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |

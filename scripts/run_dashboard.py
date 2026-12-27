@@ -75,7 +75,7 @@ def main() -> None:
     )
     if not (Path(WEB_DIST_DIR) / "index.html").exists():
         print(
-            "[STUDIO] 未找到新前端构建产物，当前回退旧版界面。"
+            "[STUDIO] 未找到前端构建产物 (dashboard_web/dist/index.html)。"
             "请先运行: python scripts/build_dashboard.py",
             flush=True,
         )

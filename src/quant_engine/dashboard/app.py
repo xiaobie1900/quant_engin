@@ -8,8 +8,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 
 from quant_engine.adapters.connectivity import (
     format_preflight_failure_text,
@@ -50,10 +49,8 @@ from quant_engine.storage.event_sqlite_store import EventSQLiteStore
 from quant_engine.storage.sqlite_store import SQLiteStore
 from quant_engine.strategy.registry import default_strategy_registry
 
-STATIC_DIR = Path(__file__).parent / "static"
-PROJECT_ROOT_FOR_WEB = Path(__file__).resolve().parents[3]
-WEB_DIST_DIR = PROJECT_ROOT_FOR_WEB / "dashboard_web" / "dist"
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+WEB_DIST_DIR = PROJECT_ROOT / "dashboard_web" / "dist"
 ZERO = Decimal("0")
 EVENT_STRATEGY_IDS = frozenset({"ec_v1"})
 
@@ -218,33 +215,22 @@ def create_app(
     app.state.live_controller = daemon
     app.state.event_live_controller = event_daemon
 
-    if STATIC_DIR.exists():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-
-    @app.middleware("http")
-    async def disable_static_dev_cache(request: Request, call_next: Any) -> Any:
-        response = await call_next(request)
-        path = request.url.path
-        if path == "/" or path.startswith("/static/js/") or path.startswith("/static/css/"):
-            response.headers["Cache-Control"] = "no-cache"
-        return response
-
     # 访问令牌守卫(绑定非回环地址时由 run_dashboard.py 强制要求)
     install_token_guard(app, access_token if access_token is not None else os.environ.get("QE_DASHBOARD_TOKEN"))
 
-    # 新前端(React SPA)构建产物；缺失时回退旧版原生前端
+    # React SPA 构建产物(dashboard_web/dist)；未构建时返回清晰提示
     dist_dir = Path(web_dist_dir) if web_dist_dir is not None else WEB_DIST_DIR
     has_spa = (dist_dir / "index.html").exists()
 
     @app.get("/")
-    def index() -> FileResponse:
+    def index() -> Any:
         if has_spa:
             return FileResponse(dist_dir / "index.html", headers={"Cache-Control": "no-cache"})
-        return FileResponse(STATIC_DIR / "index.html")
-
-    @app.get("/legacy")
-    def legacy_index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+        return HTMLResponse(
+            "<h2>Quant Engine Studio 前端尚未构建</h2>"
+            "<p>请在项目根目录运行：<code>python scripts/build_dashboard.py</code>，然后刷新页面。</p>",
+            status_code=503,
+        )
 
     # ------------------------------------------------------------------
     # Read-only review & audit APIs (100% backward compatible)
@@ -1333,7 +1319,7 @@ def create_app(
 
         @app.get("/{spa_path:path}", include_in_schema=False)
         def spa_fallback(spa_path: str) -> Any:
-            if spa_path.startswith(("api/", "static/")):
+            if spa_path.startswith("api/"):
                 raise HTTPException(status_code=404, detail="Not Found")
             candidate = (dist_root / spa_path).resolve()
             # 防目录穿越：仅允许 dist 内的真实文件(manifest/sw/图标/hash 资源)
