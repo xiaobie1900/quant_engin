@@ -62,7 +62,9 @@ from quant_engine.domain.event_models import (
 )
 from quant_engine.risk.event_gate import EventRiskAccountState, EventRiskApproval, EventRiskGate
 from quant_engine.storage.event_parquet_store import (
+    EventParquetStore,
     RollingEvent1mCache,
+    merge_1m_numpy,
     merge_live_cache_into_archive,
     read_event_1m_with_live_cache,
     rows_to_1m_numpy,
@@ -947,12 +949,46 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                                     f"{arch_sync['updated_series']} 条序列 (+{arch_sync['added_bars']:,} 根 1m)",
                                     flush=True,
                                 )
-                            for g_sym, g_mkt, g_min in arch_sync["gaps"]:
-                                print(
-                                    f"  [WARN] 主库与 .live_cache 存在 {g_min} 分钟断层 ({g_sym}:{g_mkt})，"
-                                    "请运行 scripts/sync_event_data.py 补齐历史区间。",
-                                    flush=True,
-                                )
+                            gap_ranges = arch_sync.get("gap_ranges") or []
+                            if gap_ranges and not ip_banned:
+                                max_heal_span_ms = 45 * 86_400_000
+                                bounded_gaps = [
+                                    (gs, gm, max(ge - max_heal_span_ms, gst), ge)
+                                    for gs, gm, gst, ge in gap_ranges
+                                    if gst <= ge
+                                ]
+                                if bounded_gaps:
+                                    g_rows, g_errs, g_ban = await fetcher.fetch_1m_ranges_batch_async(
+                                        bounded_gaps,
+                                        reuse_connections=True,
+                                        max_retries=2,
+                                        timeout_s=8.0,
+                                    )
+                                    main_arch_store = EventParquetStore(event_1m_dir)
+                                    healed_bars = 0
+                                    for (gs, gm), fetched_g in g_rows.items():
+                                        if fetched_g:
+                                            existing_np = main_arch_store.read_numpy(gs, gm)
+                                            merged_np = merge_1m_numpy(existing_np, fetched_g, min_ts_ms=None)
+                                            main_arch_store.write_numpy(gs, gm, merged_np)
+                                            healed_bars += len(fetched_g)
+                                    if healed_bars > 0:
+                                        print(
+                                            f"  [ARCHIVE-HEAL] 自动回补主库与 .live_cache 之间断层: "
+                                            f"{len(g_rows)} 条序列 (+{healed_bars:,} 根 1m)",
+                                            flush=True,
+                                        )
+                                    if g_ban:
+                                        ip_banned = True
+                                    for (gs, gm), g_err in g_errs.items():
+                                        print(f"  [WARN] 主库断层回补失败 ({gs}:{gm}): {g_err}", flush=True)
+                            elif gap_ranges:
+                                for g_sym, g_mkt, g_min in arch_sync["gaps"]:
+                                    print(
+                                        f"  [WARN] 主库与 .live_cache 存在 {g_min} 分钟断层 ({g_sym}:{g_mkt})，"
+                                        "因 HTTP 418 熔断暂跳过自动回补。",
+                                        flush=True,
+                                    )
                         t_fit = time.perf_counter()
                         pooled_model, fit_meta = _fit_live_pooled_model(
                             event_1m_dir,

@@ -188,3 +188,29 @@ def test_merge_live_cache_into_archive_appends_without_truncating_and_detects_ga
     assert list(btc_merged["ts_open"]) == [t0 + i * step for i in range(15)]
     assert float(btc_merged["close"][0]) == 100.0  # Old archive rows strictly preserved
     assert float(btc_merged["close"][14]) == 214.0
+    assert summary["gap_ranges"] == [("ETHUSDT", "spot", t0 + 5 * step, t0 + 9 * step)]
+
+
+def test_rolling_cache_detects_and_heals_internal_ws_reconnect_hole(tmp_path: Path) -> None:
+    """If WS drops for 2 minutes and reconnects before the 5m boundary, internal 1m hole is detected and filled."""
+    t0 = 1_700_000_000_000
+    step = 60_000
+    cache = RollingEvent1mCache(tmp_path / "event_1m")
+    # WS streams bar 0, drops bars 1 & 2, then reconnects and streams bars 3 & 4
+    for idx in (0, 3, 4):
+        cache.ingest_closed_bar("BTCUSDT", "spot", _make_row(t0 + idx * step, 100.0 + idx))
+
+    reqs, counts = cache.plan_missing_ranges(("BTCUSDT",), t0, t0 + 4 * step, markets=("spot",))
+    assert counts[("BTCUSDT", "spot")] == 3
+    # Must detect the internal [bar 1, bar 2] hole even though first_ts==t0 and last_ts==t0+4*step!
+    assert reqs == [("BTCUSDT", "spot", t0 + 1 * step, t0 + 2 * step)]
+
+    cache.apply_fetched_rows(
+        "BTCUSDT",
+        "spot",
+        [_make_row(t0 + 1 * step, 101.0), _make_row(t0 + 2 * step, 102.0)],
+        start_ms=t0,
+    )
+    reqs_after, _ = cache.plan_missing_ranges(("BTCUSDT",), t0, t0 + 4 * step, markets=("spot",))
+    assert reqs_after == []
+    assert list(cache.get_cached("BTCUSDT", "spot")["ts_open"]) == [t0 + i * step for i in range(5)]

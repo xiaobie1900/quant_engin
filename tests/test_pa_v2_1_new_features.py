@@ -348,3 +348,42 @@ def test_v3_slow_ema_warmup_trend_stack_alignment_and_tf_risk_multipliers(tmp_pa
         requested_warmup=0,
     )
     assert req_btc == int(100 * (240 // 5) * 1.15)  # 4h EMA100 * 1.15 = 5520 > 1h EMA200 * 1.15 = 2760
+
+    # 5. LiveTradingEngine.on_5m_bar heals mid-session WS gap in chronological order before processing newer bar
+    import asyncio
+    from quant_engine.live.engine import LiveTradingEngine
+
+    class _DummyExec:
+        def get_account_equity(self):
+            return Decimal("10000")
+
+        def get_positions(self):
+            return []
+
+        def get_open_orders(self, symbol=None):
+            return []
+
+    live_eng = LiveTradingEngine(config=app_cfg, executor=_DummyExec(), dry_run=True, strategy_id="pa_v2.1")  # type: ignore[arg-type]
+    b0 = _mk_bar(0, 100.0, 101.0, 99.0, 100.5, tf=Timeframe.M5)
+    b1 = _mk_bar(1, 100.5, 101.5, 100.0, 101.0, tf=Timeframe.M5)
+    b2 = _mk_bar(2, 101.0, 102.0, 100.5, 101.5, tf=Timeframe.M5)
+    b3 = _mk_bar(3, 101.5, 102.5, 101.0, 102.0, tf=Timeframe.M5)
+    live_eng.warmup("BTCUSDT", [b0])
+
+    seen_opens: list[int] = []
+    orig_on_bar = live_eng._resamplers["BTCUSDT"].on_bar
+
+    def _spy_on_bar(bar_in: Bar):
+        seen_opens.append(bar_in.ts_open)
+        return orig_on_bar(bar_in)
+
+    live_eng._resamplers["BTCUSDT"].on_bar = _spy_on_bar  # type: ignore[method-assign]
+
+    class _InlineGapFetcher:
+        def fetch_klines(self, symbol: str, start_ts_ms: int, end_ts_ms: int, timeframe: Timeframe = Timeframe.M5):
+            return [b for b in (b1, b2) if start_ts_ms <= b.ts_open <= end_ts_ms]
+
+    live_eng._gap_fetcher = _InlineGapFetcher()  # type: ignore[assignment]
+    # Push b3 (skipping b1, b2) as if WS reconnected ahead of REST fallback
+    asyncio.run(live_eng.on_5m_bar(b3, source="WS"))
+    assert seen_opens == [b1.ts_open, b2.ts_open, b3.ts_open]

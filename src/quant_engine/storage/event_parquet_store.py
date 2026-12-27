@@ -301,6 +301,9 @@ def merge_live_cache_into_archive(
                 if live_first > main_last + 60_000:
                     gap_min = (live_first - main_last) // 60_000 - 1
                     summary["gaps"].append((su, ml, gap_min))
+                    summary.setdefault("gap_ranges", []).append(
+                        (su, ml, main_last + 60_000, live_first - 60_000)
+                    )
                 if live_last <= main_last:
                     continue
                 main_data = main_store.read_numpy(su, ml)
@@ -436,6 +439,14 @@ class RollingEvent1mCache:
         ranges: list[tuple[int, int]] = []
         if first_ts > start_ms + step_ms:
             ranges.append((start_ms, first_ts - step_ms))
+        # Detect any internal 1m holes inside [start_ms, end_ms] (e.g. WS drop + mid-window reconnect)
+        ts_arr = cur["ts_open"]
+        in_win = ts_arr[(ts_arr >= start_ms) & (ts_arr <= end_ms)]
+        if len(in_win) >= 2:
+            diffs = np.diff(in_win)
+            gap_idxs = np.nonzero(diffs > step_ms)[0]
+            for gi in gap_idxs:
+                ranges.append((int(in_win[gi]) + step_ms, int(in_win[gi + 1]) - step_ms))
         if last_ts < end_ms:
             ranges.append((last_ts + step_ms, end_ms))
         return cur, [(rs, re_ts) for rs, re_ts in ranges if rs <= re_ts]

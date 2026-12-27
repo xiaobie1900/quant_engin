@@ -152,6 +152,8 @@ class LiveTradingEngine:
         self._account = AccountState(equity=Decimal("10000"))
         self._last_bar_open: dict[str, int] = {}
         self._startup_ready: asyncio.Event = asyncio.Event()
+        self._gap_healing_symbols: set[str] = set()
+        self._gap_fetcher: BinanceHistoryFetcher | None = None
 
         if self._store is not None:
             started_ms = int(time.time() * 1000)
@@ -275,9 +277,53 @@ class LiveTradingEngine:
             self._startup_ready.set()
 
     async def on_5m_bar(self, bar: Bar, source: str = "WS") -> None:
-        """Process one closed 5m bar from WS feed or REST fallback (deduplicated)."""
+        """Process one closed 5m bar from WS feed or REST fallback (deduplicated & gap-healed)."""
         if bar.symbol not in self._instruments:
             return
+        prev_open = self._last_bar_open.get(bar.symbol, 0)
+        if bar.ts_open <= prev_open:
+            return
+
+        # Inline gap guard: if WS pushes a newer 5m bar ahead of REST after a network drop,
+        # backfill missing intermediate closed 5m bars in chronological order first.
+        m5_ms = Timeframe.M5.interval_ms
+        if (
+            prev_open > 0
+            and bar.ts_open > prev_open + m5_ms
+            and bar.symbol not in self._gap_healing_symbols
+        ):
+            self._gap_healing_symbols.add(bar.symbol)
+            try:
+                if self._gap_fetcher is None:
+                    self._gap_fetcher = BinanceHistoryFetcher(self._cfg.proxy, self._cfg.binance)
+                gap_start = max(bar.ts_open - 1500 * m5_ms, prev_open + m5_ms)
+                gap_end = bar.ts_open - 1
+                missed_bars = await asyncio.to_thread(
+                    self._gap_fetcher.fetch_klines,
+                    bar.symbol,
+                    gap_start,
+                    gap_end,
+                    Timeframe.M5,
+                )
+                ordered_missed = sorted(
+                    (b for b in missed_bars if prev_open < b.ts_open < bar.ts_open),
+                    key=lambda b: b.ts_open,
+                )
+                if ordered_missed:
+                    print(
+                        f"[GAP-HEAL] {bar.symbol} 检测到盘中 5m 断层，已按序自动回补 {len(ordered_missed)} 根缺失 K 线",
+                        flush=True,
+                    )
+                    for mb in ordered_missed:
+                        await self.on_5m_bar(mb, source="GAP-REST")
+            except Exception as exc:
+                print(
+                    f"[WARN] {bar.symbol} 盘中断层自动回补失败 ({type(exc).__name__}: {exc})",
+                    flush=True,
+                )
+            finally:
+                self._gap_healing_symbols.discard(bar.symbol)
+
         if bar.ts_open <= self._last_bar_open.get(bar.symbol, 0):
             return
         self._last_bar_open[bar.symbol] = bar.ts_open
