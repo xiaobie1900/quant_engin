@@ -8,7 +8,16 @@ html, body, #root { height: 100%; }
 body { overscroll-behavior: none; }
 .app-shell { height: 100dvh; }
 
-/* 桌面默认隐藏手机专属元素 */
+/* 顶栏元素全局防折行挤压（杜绝中等窗口下品牌/胶囊竖排撑爆顶栏） */
+.topbar-left,
+.topbar-right,
+.brand,
+.status-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 桌面默认隐藏手机/窄窗专属元素 */
 .bottom-tabs,
 .status-compact,
 .dt-cards,
@@ -19,9 +28,21 @@ body { overscroll-behavior: none; }
   .btn, .segmented button, .toggle-chip, .nav-item { min-height: 36px; }
 }
 
-/* ---------------- 平板 ≤1024px：窄侧栏 ---------------- */
-@media (max-width: 1024px) {
+/* ---------------- 中等桌面 ≤1380px：精简副标题 ---------------- */
+@media (max-width: 1380px) {
   .brand-sub { display: none; }
+  .topbar { padding: 0 12px; gap: 8px; }
+  .topbar-left, .topbar-right { gap: 8px; }
+}
+
+/* ---------------- 半屏 / IDE 内嵌浏览器 ≤1200px：状态胶囊收口到「状态」按钮 ---------------- */
+@media (max-width: 1200px) {
+  .topbar-pills { display: none !important; }
+  .status-compact { display: inline-flex; }
+}
+
+/* ---------------- 平板 / 窄窗口 ≤1024px：窄侧栏 ---------------- */
+@media (max-width: 1024px) {
   .sidebar { width: 60px; min-width: 60px; padding: 12px 8px; }
   .sidebar .nav-label, .sidebar .sidebar-footer-text { display: none; }
   .sidebar-toggle { display: none; }
@@ -29,6 +50,12 @@ body { overscroll-behavior: none; }
   .topbar-right { gap: 6px; flex-wrap: nowrap; }
   .status-pill { padding: 4px 8px; font-size: 11.5px; }
   .inspector-pane { width: 300px; }
+}
+
+/* ---------------- 窄平板 / IDE 侧边窗 ≤920px：精简品牌与右侧工具至状态面板 ---------------- */
+@media (max-width: 920px) {
+  .brand > span:not(.brand-mark) { display: none; }
+  .topbar-actions { display: none !important; }
 }
 
 /* ---------------- 手机 ≤768px ---------------- */

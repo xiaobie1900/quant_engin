@@ -35,6 +35,10 @@ test.describe("Quant Engine Studio 双视口冒烟", () => {
       expect(failedApi, "后端 5xx 接口").toEqual([]);
       expect(consoleErrors, "控制台 error").toEqual([]);
 
+      // 校验顶栏单行不撑爆（高度不超过 64px）
+      const topbarHeight = await page.locator("header.topbar").evaluate((el) => el.getBoundingClientRect().height);
+      expect(topbarHeight, `${r.path} 顶栏高度异常 (${topbarHeight}px)`).toBeLessThanOrEqual(64);
+
       // 手机视口检查顶层容器无横向溢出
       if (testInfo.project.name === "mobile") {
         const overflow = await page.evaluate(
