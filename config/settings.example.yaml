@@ -651,13 +651,12 @@ strategy:
 
     # ==========================================================================
     # 策略四：ec_v1（Gate.io 5m+15m 双周期多因子加密货币事件合约策略）
-    # 说明：2026-12-26 21:58 CST · V3 终极冠军 DUAL_V3_CHR_C1_BAL_20261226_2158（415天/717万根1m数据全年验证）
-    #       修复池化校准时序切分 Bug + 5m 同窗单仓去共振 + 去掉误伤强牛月的 VOL16 硬阈值 + 仓位向压舱石 15m 倾斜
-    #       全额 Taker 含 1-tick 滑点 $0.5275/张实绩：
-    #       - 纯未触碰盲测 (255d, 2025-12-23~2026-09-03): n=6,818 / WR 59.0% / EV +12.99% / DD 17.8% / MC95 31.8%
-    #       - 全年 370d (13个月): n=8,715 / WR 58.7% / EV +12.27% / DD 17.8% / MC95 31.3% / 13/13 月全盈利 (最差月 +29.4%)
-    #       - 分体制 (基准1.1%/2.0%): 牛 58.3% / 震 59.7% / 熊 58.7%（均 p < 1e-5）
-    #       旧冠军 ec_v1_dual_fix_11_20_20261220_120833 与 ec_v1_dual_v2_chr_vol16_c1_20261226 已归档至 data/event_backtest.db。
+    # 说明：2026-12-27 12:50 CST · V4 终极冠军 DUAL_V4_CHR_CTR_W7_20261227_1250（415天/717万根1m数据全年验证）
+    #       在 V3 基础上启用 center_prior_bias=true（锚定 50/50 中性先验消除落后 45 天单边截距偏置）+ 周频固定 UTC 滚动重训（7d）与磁盘持久化缓存
+    #       全额 Taker 含 1-tick 滑点 $0.5275/张实绩（同实盘 knn=480 口径）：
+    #       - 纯未触碰盲测 (255d, 2025-12-22~2026-09-03): WR 59.04% / EV +13.00% / DD 17.7%（6 组候选综合第一）
+    #       - 全年 370d (13个月): n=8,733 / WR 58.89% / EV +12.71% / DD 17.7% / MC95 29.5% / UP占比 47.3% / 13/13 月全盈利（最差月 +9.6%，中位月 +106.2%）
+    #       旧冠军 DUAL_FIX_11_20_c3b、DUAL_V2_CHR_VOL16_C1 与 DUAL_V3_CHR_C1_BAL 均已归档至 data/event_backtest.db。
     # ==========================================================================
     "ec_v1":
       risk:
@@ -692,10 +691,10 @@ strategy:
         drawdown_halve_threshold_pct: "0.09"
         pool_symbols_for_training: true
         train_lookback_windows: 12960        # 45 天 * 288 窗/天
-        retrain_interval_windows: 576        # 每 2 天滚动重训
+        retrain_interval_windows: 2016       # V4: 每 7 天固定 UTC 周期滚动重训（实盘带磁盘缓存防重启漂移）
         chronological_cal_split: true        # 按时间戳排序后切分 80/20 样本外 Platt 校准
         train_half_life_days: 0.0
-        center_prior_bias: false
+        center_prior_bias: true              # V4: 强正则约束逻辑回归/GBDT/Platt 截距归零（50/50 中性先验，杜绝单边方向偏置）
         min_window_sigma_bps: 0.0            # 全年 13/13 月验证移除 VOL16（避免辛普森悖论与强牛慢涨月误杀）
         l2_reg: 100.0
         weight_logistic: 1.0
@@ -706,13 +705,14 @@ strategy:
           window_minutes: 15
           min_prob_win: "0.605"
           min_model_agreement: "0.45"
-          base_stake_pct: "0.022"            # V3 均衡配比：15m 升至 2.2%
+          base_stake_pct: "0.022"            # V3/V4 均衡配比：15m 升至 2.2%
           max_stake_pct: "0.025"
           max_concurrent_correlated: 2
           min_window_sigma_bps: 0.0
           chronological_cal_split: true
+          center_prior_bias: true
           train_lookback_windows: 4320       # 45 天 * 96 窗/天
-          retrain_interval_windows: 192
+          retrain_interval_windows: 672      # V4: 每 7 天固定 UTC 周期滚动重训
           l2_reg: 80.0
           weight_logistic: 0.65
           weight_gated: 0.25

@@ -84,16 +84,15 @@
    - `EventRiskGate` 支持 `fixed_pct` / `fractional_kelly` / `controlled_ladder`（**硬封顶 ≤2 阶，严禁无限马丁**，恢复阶抬高胜率门槛，达上限连亏触发冷却窗）、日内硬熔断、回撤半仓、同窗相关性并发锁与全局在途风险上限；
    - `MultiHorizonEventRunner` 同步驱动 `5m + 15m`（严格 Phase 1 全量入场审批 -> Phase 2 到期时间戳结算，零泄露）。
 
-### 2.2 当前双周期实盘冠军快照（`DUAL_V3_CHR_C1_BAL_20261226_2158`）
+### 2.2 当前双周期实盘冠军快照（`DUAL_V4_CHR_CTR_W7_20261227_1250`）
 
-- **`5m` 引擎**：`f17_btc_log_100`（17 正交因子含 `F17` 与 `F20`，纯 L2 Logistic `l2_reg=100` + Platt），`anchor_5050_hold`，`min_prob_win=0.585`，固定仓位 **`0.8%`**，同窗上限 **`1`**，`chronological_cal_split=true`，`min_window_sigma_bps=0.0`（全年验证证明移除 `VOL16` 可消除辛普森悖论并令 `2026-08` 强牛月翻正）。
-- **`15m` 引擎**：`f16_ens_65_25_10`（16 正交因子，0.65 Logistic + 0.25 Gated + 0.10 GBDT + Platt），`anchor_5050_hold`，`min_prob_win=0.605`，固定仓位 **`2.2%`**，同窗上限 `2`，`chronological_cal_split=true`，`min_window_sigma_bps=0.0`。
+- **`5m` 引擎**：`f17_btc_log_100`（17 正交因子含 `F17` 与 `F20`，纯 L2 Logistic `l2_reg=100` + Platt），`anchor_5050_hold`，`min_prob_win=0.585`，固定仓位 **`0.8%`**，同窗上限 **`1`**，`chronological_cal_split=true`，**`center_prior_bias=true`**（50/50 中性先验），**`retrain_interval_windows=2016`**（7 天固定 UTC 周期重训 + 磁盘持久化缓存），`min_window_sigma_bps=0.0`。
+- **`15m` 引擎**：`f16_ens_65_25_10`（16 正交因子，0.65 Logistic + 0.25 Gated + 0.10 GBDT + Platt），`anchor_5050_hold`，`min_prob_win=0.605`，固定仓位 **`2.2%`**，同窗上限 `2`，`chronological_cal_split=true`，**`center_prior_bias=true`**（含 GBDT `base_logit=0`），**`retrain_interval_windows=672`**（7 天固定 UTC 周期重训 + 磁盘持久化缓存），`min_window_sigma_bps=0.0`。
 - **共享护栏**：日内硬熔断 `-5.0%`、回撤 `≥9.0%` 半仓、全局在途风险 `4.8%`（零马丁、零倍投）。
-- **415 天 / 717 万根 1m 数据全年验证（全额 Taker +1 tick 滑点 `0.5275/张`）**：
-  - `BLIND`（`2025-12-23 ~ 2026-09-03`，255d 纯未触碰盲测）：`6,818` 笔、`WR 59.0%`、裸 EV `+12.99%`、**`MaxDD 17.8%`**、`MC95 31.8%`；
-  - `FULL_YEAR`（`2025-12-23 ~ 2026-12-26`，370d）：`8,715` 笔、`WR 58.7%`、裸 EV `+12.27%`、**`MaxDD 17.8%`**、`MC95 31.3%`、**`13/13` 个自然月全盈利**（中位月收益 `+97.8%`，最差月 `+29.4%`）；
-  - **分体制表现**（基准 `1.1%/2.0%` 口径，均 `p < 1e-5`）：牛市月 `58.3%` / 震荡月 `59.7%` / 熊市月 `58.7%`。
-- **历史归档**：旧冠军 `DUAL_FIX_11_20_c3b`（`ec_v1_dual_fix_11_20_20261220_120833`）与 `DUAL_V2_CHR_VOL16_C1`（`ec_v1_dual_v2_chr_vol16_c1_20261226`）均已归档至 `data/event_backtest.db` 的 `event_param_versions`（状态 `ARCHIVED`）。
+- **415 天 / 717 万根 1m 数据全年验证（全额 Taker +1 tick 滑点 `0.5275/张`，同实盘 `knn=480` 口径）**：
+  - `BLIND`（`2025-12-22 ~ 2026-09-03`，255d 纯未触碰盲测）：WR **`59.04%`**、裸 EV **`+13.00%`**、**`MaxDD 17.7%`**（较 V3 同口径 `21.0%` 下降 3.3pct）；
+  - `FULL_YEAR`（`2025-12-22 ~ 2026-12-26`，370d）：`8,733` 笔、`WR 58.89%`、裸 EV `+12.71%`、**`MaxDD 17.7%`**、**`MC95 29.5%`**、多空占比 `47.3%`、**`13/13` 个自然月全盈利**（中位月收益 **`+106.2%`**，最差月 **`+9.6%`**）。
+- **历史归档**：旧冠军 `DUAL_FIX_11_20_c3b`、`DUAL_V2_CHR_VOL16_C1` 与 `DUAL_V3_CHR_C1_BAL_20261226_2158` 均已归档至 `data/event_backtest.db` 的 `event_param_versions`（状态 `ARCHIVED`）。
 
 ---
 

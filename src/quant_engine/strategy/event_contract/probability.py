@@ -177,9 +177,12 @@ class _ShallowGBDTClassifier:
             out[~mask] = _ShallowGBDTClassifier._predict_tree(node.right, X[~mask])
         return out
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "_ShallowGBDTClassifier":
-        y_mean = float(np.clip(np.mean(y), 0.05, 0.95))
-        self.base_logit = math.log(y_mean / (1.0 - y_mean))
+    def fit(self, X: np.ndarray, y: np.ndarray, *, center_bias: bool = False) -> "_ShallowGBDTClassifier":
+        if center_bias:
+            self.base_logit = 0.0
+        else:
+            y_mean = float(np.clip(np.mean(y), 0.05, 0.95))
+            self.base_logit = math.log(y_mean / (1.0 - y_mean))
         logits = np.full(len(y), self.base_logit, dtype=np.float64)
         # Precompute 7 quantile candidate split thresholds per feature
         qs = [np.unique(np.quantile(X[:, f], [0.15, 0.30, 0.45, 0.55, 0.70, 0.85])) for f in range(X.shape[1])]
@@ -388,7 +391,7 @@ class EventProbabilityEnsemble:
                 learning_rate=self.gbdt_learning_rate,
                 max_depth=self.gbdt_max_depth,
                 min_leaf=min(self.gbdt_min_leaf, max(10, len(y_tr) // 12)),
-            ).fit(Z_tr, y_tr)
+            ).fit(Z_tr, y_tr, center_bias=center_prior_bias)
             if self.w_gbdt > 0
             else None
         )

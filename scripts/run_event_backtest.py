@@ -68,9 +68,15 @@ def main() -> None:
         "--chronological-cal-split",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Sort pooled samples chronologically before 80/20 Platt calibration split (V3 default: True)",
+        help="Sort pooled samples chronologically before 80/20 Platt calibration split (V4 default: True)",
     )
-    parser.add_argument("--champion-preset", action=argparse.BooleanOptionalAction, default=False, help="Use validated V3 DUAL_V3_CHR_C1_BAL_20261226_2158 factor subsets and weights")
+    parser.add_argument(
+        "--center-prior-bias",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Shrink logistic/GBDT/Platt intercepts toward 0 (50/50 neutral prior; V4 default: True)",
+    )
+    parser.add_argument("--champion-preset", action=argparse.BooleanOptionalAction, default=False, help="Use validated V4 DUAL_V4_CHR_CTR_W7_20261227_1250 factor subsets and weights")
     parser.add_argument("--no-save-db", action="store_true", default=False, help="Skip writing to event_backtest.db")
     parser.add_argument("--params-json", type=str, default=None, help="Optional JSON file with EventStrategyConfig")
     parser.add_argument("--config", type=str, default=None)
@@ -131,8 +137,9 @@ def main() -> None:
             weight_gated=0.0 if args.champion_preset else 0.25,
             weight_gbdt=0.0 if args.champion_preset else 0.10,
             train_lookback_windows=12960,
-            retrain_interval_windows=576,
+            retrain_interval_windows=2016,
             chronological_cal_split=args.chronological_cal_split,
+            center_prior_bias=args.center_prior_bias,
         )
         cfg_15m = EventStrategyConfig(
             symbols=tuple(ds_15m.keys()),
@@ -155,8 +162,9 @@ def main() -> None:
             weight_gated=0.25,
             weight_gbdt=0.10,
             train_lookback_windows=4320,
-            retrain_interval_windows=192,
+            retrain_interval_windows=672,
             chronological_cal_split=args.chronological_cal_split,
+            center_prior_bias=args.center_prior_bias,
         )
         max_ts = min(int(ds_5m[s].window_start_ts[-1]) for s in ds_5m)
         start_ts = max_ts - args.days * 86_400_000
@@ -208,8 +216,9 @@ def main() -> None:
                 weight_gated=0.0 if (args.champion_preset and win_min == 5) else 0.25,
                 weight_gbdt=0.0 if (args.champion_preset and win_min == 5) else 0.10,
                 train_lookback_windows=12960 if win_min == 5 else 4320,
-                retrain_interval_windows=576 if win_min == 5 else 192,
+                retrain_interval_windows=2016 if win_min == 5 else 672,
                 chronological_cal_split=args.chronological_cal_split,
+                center_prior_bias=args.center_prior_bias,
             )
 
         datasets = _load_horizon(ev_cfg.window_minutes, ev_cfg.knn_lookback_windows, ev_cfg.symbols)

@@ -917,3 +917,70 @@ def test_live_rank_and_approve_top_ev_global_cap_and_stale_guard() -> None:
     stale_bad, d2 = is_stale_entry_window(cur_ts, cur_ts + 95_000, 5, max_delay_s=45.0)
     assert stale_ok is False and d1 == 15.0
     assert stale_bad is True and d2 == 95.0
+
+
+def test_live_utc_schedule_and_disk_model_cache_roundtrip(tmp_path: Path) -> None:
+    """Pooled model disk cache must hot-load within same UTC slot and invalidate on next slot or config drift."""
+    import sys
+    import numpy as np
+
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+
+    from run_event_live import (
+        load_pooled_model_cache,
+        retrain_schedule_slot,
+        save_pooled_model_cache,
+        should_retrain_on_utc_schedule,
+    )
+    from quant_engine.strategy.event_contract.config import EventStrategyConfig
+    from quant_engine.strategy.event_contract.probability import EventProbabilityEnsemble
+
+    cfg = EventStrategyConfig(
+        window_minutes=5,
+        retrain_interval_windows=2016,  # 7 days
+        chronological_cal_split=True,
+        center_prior_bias=True,
+        weight_logistic=1.0,
+        weight_gated=0.0,
+        weight_gbdt=0.0,
+    )
+    rng = np.random.default_rng(99)
+    X = rng.normal(0.0, 1.0, size=(200, len(cfg.enabled_factors)))
+    y = (X[:, 1] > 0).astype(np.float64)
+    model = EventProbabilityEnsemble(weight_logistic=1.0, weight_gated=0.0, weight_gbdt=0.0)
+    model.fit(X, y, center_prior_bias=True)
+
+    interval_ms = 2016 * 5 * 60_000
+    t_slot_start = 2800 * interval_ms
+    slot = retrain_schedule_slot(t_slot_start + 3_600_000, cfg)
+    assert should_retrain_on_utc_schedule(slot, t_slot_start + 6 * 86_400_000, cfg) is False
+    assert should_retrain_on_utc_schedule(slot, t_slot_start + interval_ms, cfg) is True
+
+    cache_dir = tmp_path / ".model_cache"
+    saved_path = save_pooled_model_cache(
+        cache_dir,
+        "5m",
+        cfg,
+        slot=slot,
+        trained_at_ms=t_slot_start + 3_600_000,
+        model=model,
+        fit_meta={"samples": 200, "calibration": model.calibration_summary()},
+    )
+    assert saved_path.exists()
+
+    # 1. Restart within same fixed UTC 7d slot -> cache HIT with identical predictions
+    hit = load_pooled_model_cache(cache_dir, "5m", cfg, cur_boundary_ms=t_slot_start + 3 * 86_400_000)
+    assert hit is not None
+    hit_slot, loaded_model, hit_meta = hit
+    assert hit_slot == slot
+    assert hit_meta["samples"] == 200
+    assert abs(loaded_model.predict_one(X[0]).prob_up - model.predict_one(X[0]).prob_up) < 1e-12
+
+    # 2. Next UTC 7d slot -> cache MISS (triggers scheduled weekly retrain)
+    assert load_pooled_model_cache(cache_dir, "5m", cfg, cur_boundary_ms=t_slot_start + interval_ms) is None
+
+    # 3. Config drift (e.g. toggling center_prior_bias) -> cache MISS
+    cfg_drift = cfg.model_copy(update={"center_prior_bias": False})
+    assert load_pooled_model_cache(cache_dir, "5m", cfg_drift, cur_boundary_ms=t_slot_start + 3 * 86_400_000) is None

@@ -251,8 +251,9 @@
 | `--daily-loss-limit` | `str` | `0.05` | UTC 日内亏损硬熔断比例 |
 | `--dd-half-size` | `str` | `0.09` | 触发自动半仓保护的回撤阈值 |
 | `--min-ev` | `str` | `0.01` | 最小每股净数学期望门槛 |
-| `--chronological-cal-split` / `--no-chronological-cal-split` | `flag` | `true` | 是否按时间戳全局排序后再切分 80/20 样本外 Platt 校准（V3 默认开启） |
-| `--champion-preset` / `--no-champion-preset` | `flag` | `false` | 是否启用已验证 V3 `DUAL_V3_CHR_C1_BAL_20261226_2158` 冠军因子子集与模型权重 |
+| `--chronological-cal-split` / `--no-chronological-cal-split` | `flag` | `true` | 是否按时间戳全局排序后再切分 80/20 样本外 Platt 校准（V4 默认开启） |
+| `--center-prior-bias` / `--no-center-prior-bias` | `flag` | `true` | 是否将逻辑回归/GBDT/Platt 截距锚定至 `50/50` 中性先验（V4 默认开启，消除单边方向偏置） |
+| `--champion-preset` / `--no-champion-preset` | `flag` | `false` | 是否启用已验证 V4 `DUAL_V4_CHR_CTR_W7_20261227_1250` 冠军因子子集与模型权重（含 7 天周频重训） |
 | `--no-save-db` | `flag` | `false` | 跳过写入 `data/event_backtest.db` |
 | `--params-json` | `str` | 空 | 可选 `EventStrategyConfig` JSON 快照路径（仅单周期模式，传入时覆盖命令行策略参数） |
 | `--config` | `str` | 空 | 可选 YAML 配置文件路径 |
@@ -291,7 +292,7 @@
 
 ### 3.4 模拟盘（Shadow / Testnet）与 Gate 实盘（`scripts/run_event_live.py`）
 
-默认加载 `config/settings.example.yaml` 中的冠军 `DUAL_FIX_11_20_c3b` 参数同步运行 `5m + 15m` 双周期（支持单周期 `5m`/`15m`）。**行情采用双源 `kline_1m` WebSocket 流式优先**（现货 `stream.binance.com:9443/stream` + 永续 `fstream.binance.com/market/stream`），断线/缺口自动降级至 Keep-Alive 并发 REST 批拉取补齐（5s 短超时、2 次重试、HTTP 418 立即全局熔断）；同时内置 `RollingEvent1mCache`（`.live_cache/` 持久化 10 天滚动窗口）与**模型权重缓存**（按 `retrain_interval_windows` 定期重训而非每 5m 全量重训）。Shadow 模拟盘自动执行到期结算、连续权益恢复并写入 `data/event_demo.db`；运行日志独立轮转落盘至 `logs/event_contract/`：
+默认加载 `config/settings.example.yaml` 中的冠军 `DUAL_V4_CHR_CTR_W7_20261227_1250` 参数同步运行 `5m + 15m` 双周期（支持单周期 `5m`/`15m`）。**行情采用双源 `kline_1m` WebSocket 流式优先**（现货 `stream.binance.com:9443/stream` + 永续 `fstream.binance.com/market/stream`），断线/缺口自动降级至 Keep-Alive 并发 REST 批拉取补齐（5s 短超时、2 次重试、HTTP 418 立即全局熔断）；同时内置 `RollingEvent1mCache`（`.live_cache/` 持久化 10 天滚动窗口并在重训前只追加归档回主库防断层）与**固定 UTC 日历槽位模型磁盘缓存**（`.model_cache/` 持久化 7 天周频重训权重，重启秒级热加载无漂移）。Shadow 模拟盘自动执行到期结算、连续权益恢复并写入 `data/event_demo.db`；运行日志独立轮转落盘至 `logs/event_contract/`：
 
 ```powershell
 # 1. Shadow 模拟盘（默认冠军 5m+15m 双周期，零资金 + 到期自动结算 + 写入 event_demo.db）

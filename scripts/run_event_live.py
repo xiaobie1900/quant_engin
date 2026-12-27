@@ -22,8 +22,11 @@ import argparse
 import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import hashlib
 import json
+import os
 from pathlib import Path
+import pickle
 import sys
 import time
 from typing import Any
@@ -352,6 +355,114 @@ def should_retrain_model(
     return (cur_boundary_ms - last_trained_ts_ms) >= interval_ms
 
 
+def retrain_schedule_slot(ts_ms: int, h_cfg: EventStrategyConfig) -> int:
+    """Map a UTC ms timestamp to its fixed UTC retraining calendar slot (eliminates restart drift)."""
+    interval_ms = max(1, h_cfg.retrain_interval_windows) * h_cfg.window_minutes * 60_000
+    return int(ts_ms // interval_ms)
+
+
+def should_retrain_on_utc_schedule(
+    last_trained_slot: int | None,
+    cur_boundary_ms: int,
+    h_cfg: EventStrategyConfig,
+) -> bool:
+    """Return True when no model is loaded or the fixed UTC retraining slot has advanced."""
+    if last_trained_slot is None:
+        return True
+    return retrain_schedule_slot(cur_boundary_ms, h_cfg) != last_trained_slot
+
+
+def _model_config_fingerprint(h_cfg: EventStrategyConfig) -> str:
+    """Stable short hash over all training-affecting config fields so parameter changes invalidate cache."""
+    payload = {
+        "window_minutes": h_cfg.window_minutes,
+        "symbols": list(h_cfg.symbols),
+        "enabled_factors": list(h_cfg.enabled_factors),
+        "pool_symbols_for_training": h_cfg.pool_symbols_for_training,
+        "train_lookback_windows": h_cfg.train_lookback_windows,
+        "retrain_interval_windows": h_cfg.retrain_interval_windows,
+        "purge_windows": h_cfg.purge_windows,
+        "chronological_cal_split": h_cfg.chronological_cal_split,
+        "train_half_life_days": h_cfg.train_half_life_days,
+        "center_prior_bias": h_cfg.center_prior_bias,
+        "l2_reg": h_cfg.l2_reg,
+        "gbdt_n_estimators": h_cfg.gbdt_n_estimators,
+        "gbdt_learning_rate": h_cfg.gbdt_learning_rate,
+        "gbdt_max_depth": h_cfg.gbdt_max_depth,
+        "gbdt_min_leaf": h_cfg.gbdt_min_leaf,
+        "weight_logistic": h_cfg.weight_logistic,
+        "weight_gated": h_cfg.weight_gated,
+        "weight_gbdt": h_cfg.weight_gbdt,
+        "calibration_method": h_cfg.calibration_method,
+        "knn_lookback_windows": h_cfg.knn_lookback_windows,
+        "knn_k": h_cfg.knn_k,
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
+def save_pooled_model_cache(
+    cache_dir: Path,
+    horizon_tag: str,
+    h_cfg: EventStrategyConfig,
+    *,
+    slot: int,
+    trained_at_ms: int,
+    model: EventProbabilityEnsemble,
+    fit_meta: dict[str, Any],
+) -> Path:
+    """Atomically persist a trained pooled ensemble for the current fixed UTC schedule slot."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    fp = _model_config_fingerprint(h_cfg)
+    target = cache_dir / f"ec_v1_{horizon_tag}_{fp}.pkl"
+    tmp_target = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    blob = {
+        "schema_version": 1,
+        "horizon_tag": horizon_tag,
+        "fingerprint": fp,
+        "slot": int(slot),
+        "trained_at_ms": int(trained_at_ms),
+        "fit_meta": dict(fit_meta),
+        "model": model,
+    }
+    with tmp_target.open("wb") as fh:
+        pickle.dump(blob, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(tmp_target, target)
+    return target
+
+
+def load_pooled_model_cache(
+    cache_dir: Path,
+    horizon_tag: str,
+    h_cfg: EventStrategyConfig,
+    *,
+    cur_boundary_ms: int,
+) -> tuple[int, EventProbabilityEnsemble, dict[str, Any]] | None:
+    """Load persisted pooled model if config fingerprint and fixed UTC schedule slot both match."""
+    fp = _model_config_fingerprint(h_cfg)
+    target = cache_dir / f"ec_v1_{horizon_tag}_{fp}.pkl"
+    if not target.exists():
+        return None
+    try:
+        with target.open("rb") as fh:
+            blob = pickle.load(fh)
+        if not isinstance(blob, dict):
+            return None
+        if blob.get("fingerprint") != fp:
+            return None
+        expected_slot = retrain_schedule_slot(cur_boundary_ms, h_cfg)
+        if int(blob.get("slot", -1)) != expected_slot:
+            return None
+        model = blob.get("model")
+        if not isinstance(model, EventProbabilityEnsemble):
+            return None
+        meta = dict(blob.get("fit_meta") or {})
+        meta["trained_at_ms"] = int(blob.get("trained_at_ms", cur_boundary_ms))
+        return expected_slot, model, meta
+    except Exception:
+        return None
+
+
 def is_stale_entry_window(
     cur_boundary_ms: int,
     now_ms: int,
@@ -521,6 +632,7 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
     executor = GateEventExecutor(credentials=creds, proxy_config=app_cfg.proxy)
     fetcher = RichKlineFetcher(proxy_config=app_cfg.proxy, concurrency=6, default_max_retries=2)
     event_1m_dir = Path(app_cfg.storage.parquet_dir) / "event_1m"
+    model_cache_dir = event_1m_dir / ".model_cache"
     rolling_cache = RollingEvent1mCache(event_1m_dir)
     extractor = EventFactorExtractor()
     risk_gates = {h: EventRiskGate(c) for h, c in horizon_list}
@@ -596,7 +708,8 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
             f"  [PARAM {h_tag}] sizing={h_cfg.sizing_mode.value} | stake={h_cfg.base_stake_pct} | min_prob={h_cfg.min_prob_win} "
             f"| max_conc={h_cfg.max_concurrent_correlated} | factors={len(h_cfg.enabled_factors)} "
             f"| weights=({h_cfg.weight_logistic},{h_cfg.weight_gated},{h_cfg.weight_gbdt}) | l2={h_cfg.l2_reg} "
-            f"| retrain={h_cfg.retrain_interval_windows}w({retrain_days:.1f}d) "
+            f"| retrain={h_cfg.retrain_interval_windows}w({retrain_days:.1f}d,UTC) "
+            f"| chron_cal={h_cfg.chronological_cal_split} | center_bias={h_cfg.center_prior_bias} "
             f"| daily_stop=-{h_cfg.daily_loss_limit_pct} | dd_halve={h_cfg.drawdown_halve_threshold_pct}",
             flush=True,
         )
@@ -800,52 +913,83 @@ async def _run_event_loop(args: argparse.Namespace) -> None:
                     continue
                 extractor.enrich_cross_asset_factors(datasets)
 
-                # Train/reuse shared cross-symbol pooled ensemble (isomorphic with backtest WFO)
+                # Train/reuse shared cross-symbol pooled ensemble anchored to fixed UTC schedule + disk cache
                 cached_pooled = pooled_model_cache.get(h_tag)
                 retrained = False
-                if cached_pooled is None or should_retrain_model(cached_pooled[0], cur_boundary, h_cfg):
-                    # Append-only fold `.live_cache/` into main archive before retrain so the 10d
-                    # rolling cache never slides past the main archive and creates a training hole.
-                    if not archive_synced_this_round:
-                        arch_sync = merge_live_cache_into_archive(event_1m_dir, all_symbols)
-                        archive_synced_this_round = True
-                        if arch_sync["updated_series"] > 0:
-                            print(
-                                f"  [ARCHIVE] 已将 .live_cache 增量归档至主库: "
-                                f"{arch_sync['updated_series']} 条序列 (+{arch_sync['added_bars']:,} 根 1m)",
-                                flush=True,
-                            )
-                        for g_sym, g_mkt, g_min in arch_sync["gaps"]:
-                            print(
-                                f"  [WARN] 主库与 .live_cache 存在 {g_min} 分钟断层 ({g_sym}:{g_mkt})，"
-                                "请运行 scripts/sync_event_data.py 补齐历史区间。",
-                                flush=True,
-                            )
-                    t_fit = time.perf_counter()
-                    pooled_model, fit_meta = _fit_live_pooled_model(
-                        event_1m_dir,
-                        extractor,
+                cur_slot = retrain_schedule_slot(cur_boundary, h_cfg)
+                if cached_pooled is None or should_retrain_on_utc_schedule(cached_pooled[0], cur_boundary, h_cfg):
+                    disk_hit = load_pooled_model_cache(
+                        model_cache_dir,
+                        h_tag,
                         h_cfg,
-                        cur_boundary,
-                        datasets,
+                        cur_boundary_ms=cur_boundary,
                     )
-                    if pooled_model is None:
-                        print(f"  [ERR] [{h_tag}] Pooled model fit returned None, skipping round.", flush=True)
-                        continue
-                    pooled_model_cache[h_tag] = (cur_boundary, pooled_model)
-                    retrained = True
-                    print(
-                        f"  [RETRAIN:{h_tag}] src={fit_meta['source']} | samples={fit_meta['samples']:,} "
-                        f"| syms={fit_meta['symbols']}/{len(h_cfg.symbols)} | span={fit_meta['span_days']:.1f}d "
-                        f"| {fit_meta['calibration']} | fit={time.perf_counter() - t_fit:.2f}s",
-                        flush=True,
-                    )
-                    if fit_meta["source"] == "rolling_fallback":
+                    if disk_hit is not None:
+                        hit_slot, pooled_model, hit_meta = disk_hit
+                        pooled_model_cache[h_tag] = (hit_slot, pooled_model)
+                        trained_dt = datetime.fromtimestamp(
+                            hit_meta.get("trained_at_ms", cur_boundary) / 1000.0, tz=cst_tz
+                        ).strftime("%Y-%m-%d %H:%M CST")
                         print(
-                            f"  [WARN] [{h_tag}] Main archive missing/short; fell back to 10d rolling pool "
-                            "(run sync_event_data or incremental sync to restore 45d WFO parity).",
+                            f"  [MODEL_CACHE:HIT:{h_tag}] slot={hit_slot} | trained={trained_dt} "
+                            f"| samples={hit_meta.get('samples', 0):,} | {hit_meta.get('calibration', 'n/a')}",
                             flush=True,
                         )
+                    else:
+                        # Append-only fold `.live_cache/` into main archive before retrain so the 10d
+                        # rolling cache never slides past the main archive and creates a training hole.
+                        if not archive_synced_this_round:
+                            arch_sync = merge_live_cache_into_archive(event_1m_dir, all_symbols)
+                            archive_synced_this_round = True
+                            if arch_sync["updated_series"] > 0:
+                                print(
+                                    f"  [ARCHIVE] 已将 .live_cache 增量归档至主库: "
+                                    f"{arch_sync['updated_series']} 条序列 (+{arch_sync['added_bars']:,} 根 1m)",
+                                    flush=True,
+                                )
+                            for g_sym, g_mkt, g_min in arch_sync["gaps"]:
+                                print(
+                                    f"  [WARN] 主库与 .live_cache 存在 {g_min} 分钟断层 ({g_sym}:{g_mkt})，"
+                                    "请运行 scripts/sync_event_data.py 补齐历史区间。",
+                                    flush=True,
+                                )
+                        t_fit = time.perf_counter()
+                        pooled_model, fit_meta = _fit_live_pooled_model(
+                            event_1m_dir,
+                            extractor,
+                            h_cfg,
+                            cur_boundary,
+                            datasets,
+                        )
+                        if pooled_model is None:
+                            print(f"  [ERR] [{h_tag}] Pooled model fit returned None, skipping round.", flush=True)
+                            continue
+                        pooled_model_cache[h_tag] = (cur_slot, pooled_model)
+                        retrained = True
+                        try:
+                            save_pooled_model_cache(
+                                model_cache_dir,
+                                h_tag,
+                                h_cfg,
+                                slot=cur_slot,
+                                trained_at_ms=cur_boundary,
+                                model=pooled_model,
+                                fit_meta=fit_meta,
+                            )
+                        except Exception as cache_exc:
+                            print(f"  [WARN] [{h_tag}] Failed to persist model cache: {cache_exc}", flush=True)
+                        print(
+                            f"  [RETRAIN:{h_tag}] slot={cur_slot} | src={fit_meta['source']} | samples={fit_meta['samples']:,} "
+                            f"| syms={fit_meta['symbols']}/{len(h_cfg.symbols)} | span={fit_meta['span_days']:.1f}d "
+                            f"| {fit_meta['calibration']} | fit={time.perf_counter() - t_fit:.2f}s",
+                            flush=True,
+                        )
+                        if fit_meta["source"] == "rolling_fallback":
+                            print(
+                                f"  [WARN] [{h_tag}] Main archive missing/short; fell back to 10d rolling pool "
+                                "(run sync_event_data or incremental sync to restore 45d WFO parity).",
+                                flush=True,
+                            )
                 else:
                     pooled_model = cached_pooled[1]
 

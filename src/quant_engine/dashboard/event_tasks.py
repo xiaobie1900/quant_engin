@@ -62,7 +62,7 @@ EVENT_DEFAULT_SYMBOLS: tuple[str, ...] = (
     "DOGEUSDT",
 )
 
-# Validated 5m + 15m Dual-Horizon Champion factor subsets & weights (DUAL_V3_CHR_C1_BAL_20261226_2158)
+# Validated 5m + 15m Dual-Horizon Champion factor subsets & weights (DUAL_V4_CHR_CTR_W7_20261227_1250)
 # Note: 5m strictly uses F16_lorentzian_knn_prob and excludes F12/F18/F19 per dual_horizon_champion_report.json
 CHAMPION_5M_FACTORS: tuple[str, ...] = (
     "F01_twap_spot_lead_basis",
@@ -104,9 +104,9 @@ CHAMPION_15M_FACTORS: tuple[str, ...] = (
 )
 
 EVENT_CHAMPION_META: dict[str, Any] = {
-    "preset_id": "DUAL_V3_CHR_C1_BAL_20261226_2158",
-    "label": "双周期冠军 DUAL_V3_CHR_C1_BAL_20261226_2158 (5m+15m)",
-    "description": "5m f17_btc_log_100 (0.8% 固定 / P≥0.585 / 并发≤1 / 时序校准) + 15m f16_ens_65_25_10 (2.2% 固定 / P≥0.605 / 并发≤2 / 时序校准)",
+    "preset_id": "DUAL_V4_CHR_CTR_W7_20261227_1250",
+    "label": "双周期冠军 DUAL_V4_CHR_CTR_W7_20261227_1250 (5m+15m)",
+    "description": "5m f17_btc_log_100 (0.8% 固定 / P≥0.585 / 并发≤1 / 时序校准+中性先验 / 7d重训) + 15m f16_ens_65_25_10 (2.2% 固定 / P≥0.605 / 并发≤2 / 时序校准+中性先验 / 7d重训)",
     "shared_risk": {
         "daily_loss_limit_pct": 0.05,
         "dd_half_size_pct": 0.09,
@@ -595,8 +595,9 @@ def submit_event_backtest_job(
                 weight_gated=0.0 if req.use_champion_preset else 0.25,
                 weight_gbdt=0.0 if req.use_champion_preset else 0.10,
                 train_lookback_windows=12960,
-                retrain_interval_windows=576,
+                retrain_interval_windows=2016,
                 chronological_cal_split=req.chronological_cal_split,
+                center_prior_bias=req.center_prior_bias,
                 min_window_sigma_bps=req.min_window_sigma_bps,
             )
             cfg_15m = EventStrategyConfig(
@@ -614,12 +615,14 @@ def submit_event_backtest_job(
                 daily_loss_limit_pct=Decimal(str(req.daily_loss_limit_pct)),
                 drawdown_halve_threshold_pct=Decimal(str(req.dd_half_size_pct)),
                 enabled_factors=CHAMPION_15M_FACTORS if req.use_champion_preset else EventStrategyConfig().enabled_factors,
+                l2_reg=80.0 if req.use_champion_preset else 60.0,
                 weight_logistic=0.65,
                 weight_gated=0.25,
                 weight_gbdt=0.10,
                 train_lookback_windows=4320,
-                retrain_interval_windows=192,
+                retrain_interval_windows=672,
                 chronological_cal_split=req.chronological_cal_split,
+                center_prior_bias=req.center_prior_bias,
                 min_window_sigma_bps=0.0,
             )
             max_ts = min(int(ds_5m[s].window_start_ts[-1]) for s in ds_5m)
@@ -659,13 +662,14 @@ def submit_event_backtest_job(
                     if req.use_champion_preset
                     else EventStrategyConfig().enabled_factors
                 ),
-                l2_reg=100.0 if (req.use_champion_preset and win_min == 5) else 60.0,
+                l2_reg=100.0 if (req.use_champion_preset and win_min == 5) else (80.0 if req.use_champion_preset else 60.0),
                 weight_logistic=1.0 if (req.use_champion_preset and win_min == 5) else 0.65,
                 weight_gated=0.0 if (req.use_champion_preset and win_min == 5) else 0.25,
                 weight_gbdt=0.0 if (req.use_champion_preset and win_min == 5) else 0.10,
                 train_lookback_windows=12960 if win_min == 5 else 4320,
-                retrain_interval_windows=576 if win_min == 5 else 192,
+                retrain_interval_windows=2016 if win_min == 5 else 672,
                 chronological_cal_split=req.chronological_cal_split,
+                center_prior_bias=req.center_prior_bias,
                 min_window_sigma_bps=(req.min_window_sigma_bps if win_min == 5 else 0.0),
             )
             max_ts = min(int(ds[s].window_start_ts[-1]) for s in ds)

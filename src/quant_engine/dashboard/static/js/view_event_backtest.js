@@ -20,12 +20,13 @@ const state = {
   initial_equity: 1000,
   min_prob_5m: 0.585,
   min_prob_15m: 0.605,
-  min_ev: 0.02,
+  min_ev: 0.01,
   stake_pct_5m: 0.008,
   stake_pct_15m: 0.022,
   max_concurrent_5m: 1,
   max_concurrent_15m: 2,
   chronological_cal_split: true,
+  center_prior_bias: true,
   min_window_sigma_bps: 0.0,
   daily_loss_limit_pct: 0.05,
   dd_half_size_pct: 0.09,
@@ -66,6 +67,8 @@ function computeCli() {
     parts.push("--taker", "--taker-half-spread", String(state.taker_half_spread));
   }
   parts.push(state.use_champion_preset ? "--champion-preset" : "--no-champion-preset");
+  parts.push(state.chronological_cal_split ? "--chronological-cal-split" : "--no-chronological-cal-split");
+  parts.push(state.center_prior_bias ? "--center-prior-bias" : "--no-center-prior-bias");
   if (!state.save_db) parts.push("--no-save-db");
   return parts.join(" ");
 }
@@ -184,7 +187,7 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
       <div class="card">
         <div class="card-header">
           <div class="card-title">🧪 事件合约因果回测配置</div>
-          <button class="btn btn-sm" id="ec-bt-load-champ" title="一键恢复 DUAL_V3_CHR_C1_BAL_20261226_2158 冠军参数">🏆 冠军预设</button>
+          <button class="btn btn-sm" id="ec-bt-load-champ" title="一键恢复 DUAL_V4_CHR_CTR_W7_20261227_1250 冠军参数">🏆 冠军预设</button>
         </div>
         <div class="card-body">
           <div class="risk-preview-card" style="margin-bottom:10px;">
@@ -377,9 +380,11 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
     state.min_prob_15m = 0.605;
     state.stake_pct_5m = 0.008;
     state.stake_pct_15m = 0.022;
+    state.min_ev = 0.01;
     state.max_concurrent_5m = 1;
     state.max_concurrent_15m = 2;
     state.chronological_cal_split = true;
+    state.center_prior_bias = true;
     state.min_window_sigma_bps = 0.0;
     state.use_champion_preset = true;
     container.querySelectorAll("#ec-bt-horizon-seg button").forEach((b) => b.classList.toggle("active", b.dataset.hm === "dual_5m_15m"));
@@ -394,7 +399,7 @@ export function initEventBacktestView(eventMeta, { onJumpToReview } = {}) {
     document.getElementById("ec-bt-champ-factors").checked = true;
     syncHorizonRows();
     updateCli();
-    showToast("已加载双周期冠军预设 DUAL_V3_CHR_C1_BAL_20261226_2158", "success");
+    showToast("已加载双周期冠军预设 DUAL_V4_CHR_CTR_W7_20261227_1250", "success");
   });
 
   const submitBtn = document.getElementById("ec-bt-submit");

@@ -424,11 +424,13 @@ def test_probability_ensemble_center_prior_bias_and_sample_weight() -> None:
 
     ens_free = EventProbabilityEnsemble(l2_reg=20.0, weight_logistic=1.0, weight_gated=0.0, weight_gbdt=0.0)
     ens_free.fit(X, y, center_prior_bias=False)
-    ens_centered = EventProbabilityEnsemble(l2_reg=20.0, weight_logistic=1.0, weight_gated=0.0, weight_gbdt=0.0)
+    ens_centered = EventProbabilityEnsemble(l2_reg=20.0, weight_logistic=0.65, weight_gated=0.25, weight_gbdt=0.10)
     ens_centered.fit(X, y, center_prior_bias=True)
 
     assert abs(ens_free._m_log.bias) > 0.20
     assert abs(ens_centered._m_log.bias) < 0.01
+    assert abs(ens_centered._m_gated.bias) < 0.01
+    assert ens_centered._m_gbdt is not None and ens_centered._m_gbdt.base_logit == 0.0
     assert ens_centered._calibrator.b == 0.0
 
     # Time-decay sample weights must shift mean prediction toward recent half (all UP in second half)

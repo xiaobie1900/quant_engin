@@ -24,9 +24,11 @@ description: 事件合约线（EC）唯一实盘主力策略 ec_v1 的核心红�
 - `probability.py`：`EventProbabilityEnsemble`（纯 NumPy L2 Logistic + 以 `F15` 门控的交互模型 + 浅层 GBDT + Platt/Isotonic 校准）。
 - `policies.py`：4 套热切换执行模式（冠军 `anchor_5050_hold`、`dynamic_edge_hold`、`intra_window_swing`、`hybrid_ensemble`），盘中/TWAP 结合 BSM 数字期权公允价 $\Phi(d_2)$。
 
-## 三、当前双周期实盘冠军要点（`DUAL_V3_CHR_C1_BAL_20261226_2158`）
+## 三、当前双周期实盘冠军要点（`DUAL_V4_CHR_CTR_W7_20261227_1250`）
 
-- **`5m`**：`f17_btc_log_100`（17 因子纯 L2 Logistic `l2_reg=100` + Platt），`anchor_5050_hold`，`min_prob_win=0.585`，固定仓位 **`0.8%`**，同窗上限 **`1`**，`chronological_cal_split=true`，`min_window_sigma_bps=0.0`（移除误伤强牛慢涨月的 `VOL16`）。
-- **`15m`**：`f16_ens_65_25_10`（16 因子 0.65/0.25/0.10 集成 + Platt），`anchor_5050_hold`，`min_prob_win=0.605`，固定仓位 **`2.2%`**，同窗上限 `2`，`chronological_cal_split=true`，`min_window_sigma_bps=0.0`。
-- **关键修复**：`fit_pooled_event_ensemble()` 启用 `chronological_cal_split=true`，先按时间戳排序再切分 80/20 样本外 Platt 校准（修复此前按币种拼接导致仅用 `20% XRP + 100% DOGE` 校准的缺陷）。
-- **共享护栏**：日熔断 `-5.0%`、回撤 `≥9.0%` 半仓、全局在途风险 `4.8%`（415 天/717 万根 1m 数据全额 Taker +1 tick 滑点验证：`BLIND 255d` `n=6,818` WR `59.0%` / EV `+12.99%` / DD `17.8%`；`FULL_YEAR 370d` `n=8,715` WR `58.7%` / EV `+12.27%` / DD `17.8%` / MC95 `31.3%` / **`13/13` 月全盈利**，最差月 `+29.4%`）。旧冠军 `DUAL_FIX_11_20_c3b` 与 `DUAL_V2_CHR_VOL16_C1` 均已归档至 `data/event_backtest.db` `event_param_versions`。
+- **`5m`**：`f17_btc_log_100`（17 因子纯 L2 Logistic `l2_reg=100` + Platt），`anchor_5050_hold`，`min_prob_win=0.585`，固定仓位 **`0.8%`**，同窗上限 **`1`**，`chronological_cal_split=true`，**`center_prior_bias=true`**（锚定 `50/50` 中性先验），**`retrain_interval_windows=2016`**（7 天固定 UTC 周期重训 + 磁盘缓存），`min_window_sigma_bps=0.0`。
+- **`15m`**：`f16_ens_65_25_10`（16 因子 0.65/0.25/0.10 集成 + Platt），`anchor_5050_hold`，`min_prob_win=0.605`，固定仓位 **`2.2%`**，同窗上限 `2`，`chronological_cal_split=true`，**`center_prior_bias=true`**（含 GBDT `base_logit=0`），**`retrain_interval_windows=672`**（7 天固定 UTC 周期重训 + 磁盘缓存），`min_window_sigma_bps=0.0`。
+- **关键升级（V4）**：
+  - `center_prior_bias=true` 将 Logistic / Gated / GBDT / Platt 的截距统一锚定至 `50/50` 中性先验，杜绝落后 45 天涨跌惯性引发的单边方向偏置（全年做多占比由 `42.1%` 均衡至 `47.3%`）；
+  - 实盘 `run_event_live.py` 新增固定 UTC 重训日历槽位与 `.model_cache/` 原子磁盘持久化，重启秒级热加载同一模型，消除重启漂移。
+- **共享护栏**：日熔断 `-5.0%`、回撤 `≥9.0%` 半仓、全局在途风险 `4.8%`（415 天/717 万根 1m 数据全额 Taker +1 tick 滑点、同实盘 `knn=480` 口径验证：`BLIND 255d` WR **`59.04%`** / EV **`+13.00%`** / DD **`17.7%`**；`FULL_YEAR 370d` `n=8,733` WR `58.89%` / EV `+12.71%` / **DD `17.7%`** / **MC95 `29.5%`** / **`13/13` 月全盈利**，最差月 **`+9.6%`**、中位月 **`+106.2%`**）。旧冠军 `DUAL_FIX_11_20_c3b`、`DUAL_V2_CHR_VOL16_C1` 与 `DUAL_V3_CHR_C1_BAL` 均已归档至 `data/event_backtest.db` `event_param_versions`。

@@ -487,11 +487,11 @@
 | `min_model_agreement` | Decimal | `0.50` | `0.35` / `0.45` | 多模型子预测方向共识度最低门槛。 |
 | `pool_symbols_for_training` | bool | `true` | `true` | 是否开启跨 6 币种池化因果训练（样本量扩大 6 倍，大幅降低尾部概率估计方差）。 |
 | `train_lookback_windows` | int | `4320` | `12960` / `4320` | 每次滚动训练向前回看的单币种历史窗口数（45 天）。 |
-| `retrain_interval_windows` | int | `96` | `576` / `192` | 滚动重训间隔窗口数（每 2 天重训一次）。 |
+| `retrain_interval_windows` | int | `96` | `2016` / `672` | 滚动重训间隔窗口数（V4 每 7 天按固定 UTC 槽位重训一次，实盘附磁盘模型缓存）。 |
 | `purge_windows` | int | `2` | `2` | 训练集与评估/实盘间的隔离带窗口数，防序列泄露。 |
 | `chronological_cal_split` | bool | `false` | `true` | 池化训练时先按时间戳排序再切分 80/20 样本外校准尾集（避免跨币种拼接导致仅用末位币种校准）。 |
 | `train_half_life_days` | float | `0.0` | `0.0` | 训练样本指数时间衰减半衰期（天；`0` 为等权重）。 |
-| `center_prior_bias` | bool | `false` | `false` | 强正则约束逻辑回归与 Platt 截距趋近 `0`（强制 `50/50` 中性先验，可选）。 |
+| `center_prior_bias` | bool | `false` | `true` | 强正则约束逻辑回归、GBDT（`base_logit=0`）与 Platt 截距趋近 `0`（强制 `50/50` 中性先验，V4 冠军默认开启）。 |
 | `min_window_sigma_bps` | float | `0.0` | `0.0` (`5m`) / `0.0` (`15m`) | 窗口预期 1σ 波动率下限（bp）；低于阈值跳过开仓以抑制低波平局与手续费磨损（V3 全年验证后默认关闭）。 |
 | `l2_reg` | float | `60.0` | `100.0` / `80.0` | L2 逻辑回归正则化强度。 |
 | `weight_logistic` / `weight_gated` / `weight_gbdt` | float | `0.65` / `0.25` / `0.10` | `1.0/0/0` (`5m`) · `0.65/0.25/0.10` (`15m`) | 三类概率子模型在 log-odds 空间的融合权重。 |
