@@ -1,0 +1,77 @@
+/* EC WFO Evolution 视图局部增强样式（不修改共享样式表） */
+
+.ec-evo-mode-seg {
+  width: 100%;
+}
+.ec-evo-mode-seg button {
+  flex: 1;
+}
+
+.ec-evo-champion-hint {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  margin-bottom: 12px;
+}
+.ec-evo-champion-hint strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.ec-evo-redline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--border-subtle);
+  font-size: 12px;
+}
+.ec-evo-redline-row:last-child {
+  border-bottom: none;
+}
+
+.ec-evo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 后端 experiment status="CANDIDATE" 在旧版样式表中未定义配色 */
+.badge.CANDIDATE {
+  background: var(--warn-soft);
+  color: var(--warn-amber);
+}
+
+.ec-evo-submit-bar {
+  margin-top: 4px;
+}
+
+@media (max-width: 768px) {
+  .ec-evo-card-header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .ec-evo-redline-row {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  /* 手机端表单主操作按钮底部吸顶，减少长表单回滚 */
+  .ec-evo-submit-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 15;
+    margin: 12px -14px -14px;
+    padding: 10px 14px;
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border-subtle);
+    box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.12);
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
+  }
+}

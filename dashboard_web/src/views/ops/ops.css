@@ -1,0 +1,187 @@
+/* PA 模拟盘与运维视图专属补充样式（不修改全局共享样式文件） */
+
+.ops-pq-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.ops-pq-days {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ops-pq-days input[type="number"] {
+  width: 74px;
+}
+
+.ops-pq-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ops-row-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ops-table-box {
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+
+.ops-header-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.ops-tf-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ops-tf-grid.single-tf {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ops-tf-grid > select {
+  width: 100%;
+  min-width: 0;
+}
+
+.ops-level-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ops-level-grid.single-col {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ops-level-grid > select {
+  width: 100%;
+  min-width: 0;
+}
+
+.ops-live-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.ops-live-meta {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.ops-env-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ops-env-grid > .metric-box {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.ops-risk-mobile {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .ops-view .btn,
+  .ops-view .btn-sm {
+    min-height: 40px;
+  }
+
+  .ops-view .card-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ops-view .form-row-2,
+  .ops-tf-grid,
+  .ops-tf-grid.single-tf,
+  .ops-level-grid,
+  .ops-env-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ops-pq-toolbar {
+    align-items: stretch;
+  }
+
+  .ops-pq-actions {
+    width: 100%;
+  }
+
+  .ops-pq-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .ops-live-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .ops-live-meta {
+    flex-basis: 100%;
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  .ops-view .live-log-box {
+    height: 220px;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .ops-risk-desktop {
+    display: none;
+  }
+
+  .ops-risk-mobile {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .ops-risk-kv {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    padding: 7px 10px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
+  }
+
+  .ops-risk-kv .k {
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+
+  .ops-risk-kv .v {
+    text-align: right;
+    word-break: break-word;
+  }
+}

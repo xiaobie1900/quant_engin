@@ -49,7 +49,7 @@ description: Quant Engine 核心架构红线、双产品线（永续 PA / 事件
 | **公共基础** | `domain/` (`enums`, `models`, `event_models`), `config.py` (`AppConfig`) | 不可变领域契约；策略中心化配置（风控:策略:个股 = 1:1:N，支持 `exec_tfs` 与 `tf_params`）；内置 `BTC/ETH` 与 `XAU/XAG` 规格。 |
 | **PA 永续线** | `strategy/pa_v2_1/`, `risk/PortfolioRiskGate`, `oms/PositionManager`, `oms/ReconciliationEngine`, `backtest/runner.py`, `live/engine.py`, `evolution/*` | 纯单周期轨道多周期并发（`ctx_tf=None`）；6 阶段硬风控 + 凯利/回撤降仓；OMS 按 `timeframe_filter` 隔离多单与 4 类对账；消融 + Optuna WFO + 4 关门禁 + 漂移监控。 |
 | **EC 事件线** | `strategy/event_contract/`, `risk/EventRiskGate`, `backtest/event_runner.py`, `adapters/event_ws.py`, `rich_kline_fetcher.py`, `gate_event.py` | 1m 双源富数据 -> 20 因果因子 -> 6 币种池化 Purged WFO 校准概率 -> BSM 与 Gate 费率校验 -> Phase 1 入场 / Phase 2 结算隔离；支持 Shadow 与 Gate API v4。 |
-| **存储与工作台** | `storage/` (`SQLiteStore`, `EventSQLiteStore`, `ParquetStore`, `EventParquetStore`, `RollingEvent1mCache`), `dashboard/` | 双线分库：`data/{backtest,demo,mainnet}.db` 与 `data/event_{backtest,demo,mainnet}.db`；FastAPI + Lightweight Charts 双线工作台（PA 模拟盘与 EC Gate 守护进程可并行运行）。 |
+| **存储与工作台** | `storage/` (`SQLiteStore`, `EventSQLiteStore`, `ParquetStore`, `EventParquetStore`, `RollingEvent1mCache`), `dashboard/`, `dashboard_web/` | 双线分库：`data/{backtest,demo,mainnet}.db` 与 `data/event_{backtest,demo,mainnet}.db`；FastAPI + React/TypeScript/Tailwind/PWA + Lightweight Charts 响应式多端工作台（桌面/平板/手机自适应，支持内网访问令牌 `QE_DASHBOARD_TOKEN`；PA 模拟盘与 EC Gate 守护进程可并行运行；旧版原生前端保留于 `/legacy` 兜底）。 |
 
 ---
 

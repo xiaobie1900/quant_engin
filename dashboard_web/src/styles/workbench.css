@@ -435,6 +435,7 @@ input[type="number"]:focus {
 }
 .badge.DEMO,
 .badge.WARN,
+.badge.CANDIDATE,
 .badge.RUNNING,
 .badge.PENDING {
   background: var(--warn-soft);

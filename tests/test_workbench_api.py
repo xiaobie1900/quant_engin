@@ -387,7 +387,10 @@ def test_studio_static_assets_and_html_shell(tmp_path: Path) -> None:
         html_resp = client.get("/")
         assert html_resp.status_code == 200
         assert "Quant Engine Studio" in html_resp.text
-        assert 'type="module" src="/static/js/main.js"' in html_resp.text
+        # 有新前端 dist 时 / 返回 React SPA，旧版保留在 /legacy；无 dist 时 / 直接回退旧版
+        legacy_resp = client.get("/legacy")
+        assert legacy_resp.status_code == 200
+        assert 'type="module" src="/static/js/main.js"' in legacy_resp.text
         for path in expected_assets:
             r = client.get(path)
             assert r.status_code == 200, f"Static asset missing: {path}"

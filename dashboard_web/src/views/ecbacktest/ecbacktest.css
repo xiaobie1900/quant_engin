@@ -1,0 +1,105 @@
+/* EC 双周期回测实验台 (EventBacktestView) 增量样式 */
+
+.ec-bt-seg-full {
+  width: 100%;
+}
+.ec-bt-seg-full button {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.ec-bt-check-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ec-bt-cli-copy {
+  padding: 1px 6px;
+}
+
+.ec-bt-submit-wrap {
+  margin-top: 4px;
+}
+.ec-bt-submit-btn {
+  width: 100%;
+  padding: 9px 14px;
+}
+
+.ec-bt-redline-section {
+  margin-top: 12px;
+}
+.ec-bt-redline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--border-subtle);
+  font-size: 12px;
+}
+.ec-bt-redline-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ec-bt-redline-detail {
+  font-weight: 600;
+  text-align: right;
+  word-break: break-word;
+}
+
+.ec-bt-tables-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 12px;
+}
+.ec-bt-table-section {
+  min-width: 0;
+}
+.ec-bt-table-box {
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+@media (max-width: 768px) {
+  .ec-bt-view .card-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  /* 手机端表单单列化 */
+  .ec-bt-view .form-row-2 {
+    grid-template-columns: 1fr;
+  }
+
+  /* 报告双表在手机端纵向堆叠，配合 DataTable 卡片模式展示 */
+  .ec-bt-tables-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ec-bt-redline-row {
+    flex-wrap: wrap;
+  }
+
+  /* 主操作按钮在手机端吸底于表单卡片底部 */
+  .ec-bt-submit-wrap {
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
+    background: var(--bg-surface);
+    padding: 8px 0 2px;
+    margin: 6px -2px 0;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .ec-bt-submit-btn {
+    min-height: 44px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+}

@@ -63,7 +63,7 @@ find_running_pid() {
 }
 
 http_alive() {
-  command -v curl >/dev/null 2>&1 && curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/api/event/live/status" >/dev/null 2>&1
+  command -v curl >/dev/null 2>&1 && curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/api/auth/status" >/dev/null 2>&1
 }
 
 print_lan_ip() {

@@ -1,0 +1,178 @@
+/* EC 事件复盘视图增量样式(沿用 workbench.css / mobile.css，仅补充双栏网格与手机响应式布局) */
+
+.ec-review-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ec-review-charts-grid {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ec-review-charts-grid > .card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ec-equity-host {
+  position: relative;
+  width: 100%;
+  height: 230px;
+  touch-action: manipulation;
+}
+
+.ec-window-host {
+  position: relative;
+  width: 100%;
+  height: 195px;
+  touch-action: manipulation;
+}
+
+.ec-chart-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.ec-chart-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.ec-inspector-metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-bottom: 8px;
+}
+
+.ec-inspector-meta {
+  font-size: 11px;
+  margin-bottom: 6px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.ec-review-bottom-grid {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 260px;
+  min-width: 0;
+}
+
+.ec-review-bottom-grid > .card {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ec-breakdown-body {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.ec-breakdown-table-box {
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.ec-audit-card-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ec-audit-card-body .dt-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ec-audit-card-body .dt-table-wrap {
+  flex: 1;
+  min-height: 0;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.ec-audit-header {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 平板 ≤1024px */
+@media (max-width: 1024px) {
+  .ec-review-charts-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ec-review-bottom-grid {
+    grid-template-columns: 1fr;
+    flex: none;
+  }
+}
+
+/* 手机 ≤768px：整页自然纵向滚动，图表占约 48vh，检查器与表格上下堆叠 */
+@media (max-width: 768px) {
+  .ec-review-root {
+    height: auto;
+    overflow: visible;
+    gap: 8px;
+  }
+
+  .ec-review-charts-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .ec-equity-host {
+    height: 46vh;
+    min-height: 240px;
+  }
+
+  .ec-window-host {
+    height: 46vh;
+    min-height: 240px;
+  }
+
+  .ec-inspector-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ec-review-bottom-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    flex: none;
+    min-height: 0;
+  }
+
+  .ec-audit-card-body {
+    overflow: visible;
+  }
+
+  .ec-audit-card-body .dt-wrap {
+    overflow: visible;
+  }
+}

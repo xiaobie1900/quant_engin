@@ -1,6 +1,6 @@
 # 工作台多端适配方案(定稿 · 待执行)
 
-> 状态:方案已确认,**尚未执行**。由后续会话按本文档分阶段实施。
+> 状态:**已实施完成**（前端源码 `dashboard_web/`，功能对齐总清单见 [dashboard_parity_checklist.md](dashboard_parity_checklist.md)）。
 > 已确认决策:① 技术栈采用 Vite + React + TypeScript + Tailwind + PWA;② 手机经**内网(局域网/私网)**访问;③ 构建产物**不提交仓库**(见 §6,体积评估后的结论)。
 
 ## 1. 背景与现状

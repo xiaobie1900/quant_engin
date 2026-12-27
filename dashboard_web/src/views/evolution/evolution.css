@@ -1,0 +1,93 @@
+/* PA 自动演进视图（EvolutionView）局部补充样式，不修改公共样式文件 */
+
+.evo-cand-header {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.evo-cand-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.evo-gate-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--border-subtle);
+  font-size: 12px;
+}
+
+.evo-gate-row:last-child {
+  border-bottom: none;
+}
+
+.evo-gate-name {
+  min-width: 130px;
+  flex-shrink: 0;
+}
+
+.evo-gate-detail {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.evo-cell-notes {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11.5px;
+}
+
+.evo-cell-params {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.evo-pv-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.evo-submit-bar {
+  margin-top: 4px;
+}
+
+.evo-submit-bar .btn {
+  width: 100%;
+  padding: 9px;
+}
+
+@media (max-width: 768px) {
+  .evo-gate-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 4px 8px;
+  }
+
+  .evo-gate-name {
+    min-width: 0;
+  }
+
+  .evo-cell-notes,
+  .evo-cell-params {
+    max-width: none;
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  /* 手机端固定主提交按钮于底部 Tab 上方，避免滚动表单后反复回拉 */
+  .evo-submit-bar {
+    position: sticky;
+    bottom: calc(58px + env(safe-area-inset-bottom));
+    z-index: 20;
+    background: var(--bg-surface);
+    padding: 8px 0 4px;
+    border-top: 1px solid var(--border-subtle);
+  }
+}
