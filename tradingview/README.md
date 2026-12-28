@@ -9,7 +9,6 @@
 | 文件 | 说明 |
 |---|---|
 | [`pa_v2_1_strategy.pine`](pa_v2_1_strategy.pine) | 完整 `pa_v2.1` L0–L6 + `PortfolioRiskGate` + `PositionManager` Pine Script v6 策略源码 |
-| `../tests/test_tradingview_pa_v2_1_parity.py` | 静态 Pine v6 规范校验、全量预设参数对照及 3 年真实行情逐笔信号 1:1 一致性验证测试 |
 
 ---
 
