@@ -3093,7 +3093,7 @@ if isNewClosedBar
                                 f_cancel_all_exits(opPos.id)
                                 opPos.state := POS_CLOSED
 
-                int tvDir = bestPlan.side == SIDE_LONG ? strategy.long : strategy.short
+                tvDir = bestPlan.side == SIDE_LONG ? strategy.long : strategy.short
                 string entryComment = bestPlan.setupTag + " EV=" + str.tostring(bestPlan.evR, "#.##") + "R"
                 if bestPlan.orderType == ORD_LIMIT
                     strategy.entry(id = posId, direction = tvDir, qty = qty, limit = bestPlan.entryPrice, comment = entryComment)
@@ -3142,7 +3142,7 @@ if inShowCycleBg
 bgcolor(bgCol, title = "Brooks Cycle Highlight")
 
 if inShowHud and barstate.islast
-    string tPos = switch inHudPos
+    tPos = switch inHudPos
         "Top Right"    => position.top_right
         "Bottom Right" => position.bottom_right
         "Top Left"     => position.top_left
