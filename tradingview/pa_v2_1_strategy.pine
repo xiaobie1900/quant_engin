@@ -1,0 +1,3138 @@
+//@version=6
+// ==============================================================================
+// Quant Engine — PA v2.1 Pure Single-Timeframe Al Brooks Price Action Strategy
+// ==============================================================================
+// 1:1 faithful Pine Script v6 port of `quant_engine.strategy.pa_v2_1` (L0~L6),
+// `PortfolioRiskGate` (6-stage pre-trade checks + Fractional/Adaptive Kelly + DD throttle),
+// and `PositionManager` (TTL, cancel-if-price-breaks, partial TP + BE, profit lock, trailing).
+//
+// Key Design Guarantees:
+// 1. Timeframe Agnostic (No Hardcoded TF): Runs natively on ANY TradingView chart timeframe
+//    (1m, 5m, 15m, 30m, 1h, 2h, 4h, 1d, etc.). In "Auto by Chart TF (V3 Champion)" preset
+//    mode, it dynamically selects V3 Tactical (1h) params on 1h charts and V3 Core (4h/1d)
+//    params on other charts, while keeping every parameter overridable in Inputs.
+// 2. Zero Lookahead: Minor/Major swings require `lr` closed bars to the right; TR_BREAKOUT
+//    reads `prevTr` snapshotted prior to the current bar; COMPRESSION_BREAKOUT computes its
+//    box strictly from `[1 .. compLookback]` prior closed bars; slow EMA warmup guard supported.
+// 3. TradingView Broker Emulator Notes:
+//    - Uses `pyramiding = 20` and `close_entries_rule = "ANY"` so multiple concurrent same-side
+//      positions can carry independent entry, SL, TP, partial TP, and trailing logic.
+//    - TradingView's native Strategy Tester maintains one net position per symbol and cannot
+//      simultaneously hold opposing LONG and SHORT trades (`allow_hedge=true` in Python). Choose
+//      between "Block Opposing (Preserve Active)" (default, safe) or "TV Native Auto-Reverse".
+//    - Default `commission_value = 0.02%` aligns with Maker Limit entries/TPs (`limit_pullback`
+//      + `fixed_tp` in V3). Adjust Commission / Slippage in Strategy Properties as desired.
+// ==============================================================================
+strategy(
+     title                   = "Quant Engine PA v2.1 [Al Brooks Single-TF]",
+     shorttitle              = "PA v2.1",
+     overlay                 = true,
+     initial_capital         = 10000,
+     currency                = currency.NONE,
+     default_qty_type        = strategy.cash,
+     default_qty_value       = 1000,
+     pyramiding              = 20,
+     close_entries_rule      = "ANY",
+     margin_long             = 5.0,
+     margin_short            = 5.0,
+     commission_type         = strategy.commission.percent,
+     commission_value        = 0.02,
+     slippage                = 0,
+     process_orders_on_close = false,
+     calc_on_order_fills     = false,
+     calc_on_every_tick      = false,
+     max_bars_back           = 500,
+     max_lines_count         = 500,
+     max_labels_count        = 500,
+     max_boxes_count         = 200
+ )
+
+// ==============================================================================
+// Constants & Enumerations
+// ==============================================================================
+int SIDE_LONG  = 1
+int SIDE_SHORT = -1
+
+int AI_NEUTRAL = 0
+int AI_AIL     = 1
+int AI_AIS     = -1
+
+int CYC_BREAKOUT      = 1
+int CYC_TIGHT_CHANNEL = 2
+int CYC_BROAD_CHANNEL = 3
+int CYC_TRADING_RANGE = 4
+int CYC_BARBWIRE      = 5
+
+int SETUP_H2_L2_EMA            = 1
+int SETUP_H1_L1_TIGHT          = 2
+int SETUP_FIRST_EMA_GAP        = 3
+int SETUP_BREAKOUT_PULLBACK    = 4
+int SETUP_FAILED_BREAKOUT      = 5
+int SETUP_TR_FADE              = 6
+int SETUP_WEDGE_REVERSAL       = 7
+int SETUP_DOUBLE_TOP_BOTTOM    = 8
+int SETUP_MTR                  = 9
+int SETUP_BO_FOLLOW_THROUGH    = 10
+int SETUP_TR_BREAKOUT          = 11
+int SETUP_COMPRESSION_BREAKOUT = 12
+
+int STYLE_SCALP = 1
+int STYLE_SWING = 2
+
+int ORD_MARKET      = 1
+int ORD_STOP_MARKET = 2
+int ORD_LIMIT       = 3
+
+int POS_PENDING_ENTRY = 1
+int POS_OPEN_INITIAL  = 2
+int POS_OPEN_TRAILING = 3
+int POS_CLOSING       = 4
+int POS_CLOSED        = 5
+
+int ADV_NONE         = 0
+int ADV_TIGHTEN_STOP = 1
+int ADV_EXIT_NOW     = 2
+int ADV_MOVE_TO_BE   = 3
+int ADV_TRAIL_TO     = 4
+
+// ==============================================================================
+// User Inputs (Preset Mode, Instrument, Risk Gate, L0~L6, Visuals)
+// ==============================================================================
+string GRP_PRESET = "0. Preset & Timeframe"
+string inPresetMode = input.string(
+     "Auto by Chart TF (V3 Champion)",
+     "Strategy Preset",
+     options = [
+         "Auto by Chart TF (V3 Champion)",
+         "V3 Core (4h/1d)",
+         "V3 Tactical (1h)",
+         "Profile: Conservative",
+         "Profile: Moderate",
+         "Profile: Aggressive",
+         "PaV21 Base Defaults",
+         "Custom (Manual Inputs)"
+     ],
+     group = GRP_PRESET,
+     tooltip = "Auto dynamically applies V3 1h Tactical params on 1h charts and V3 4h/1d Core params on any other timeframe. Choose Custom to use every manual input below."
+ )
+string inRiskPreset = input.string(
+     "Auto (Match V3 Champion)",
+     "Risk Preset",
+     options = [
+         "Auto (Match V3 Champion)",
+         "Risk: Conservative",
+         "Risk: Moderate",
+         "Risk: Aggressive",
+         "Custom (Manual Risk)"
+     ],
+     group = GRP_PRESET
+ )
+bool   inApplyTfRiskMult = input.bool(true, "Apply V3 TF Risk Multiplier (1h=0.45x, 4h=1.10x, 1d=0.90x)", group = GRP_PRESET)
+float  inCustomTfMult    = input.float(1.0, "Custom TF Risk Multiplier (when non-1h/4h/1d or Custom)", minval = 0.05, maxval = 5.0, step = 0.05, group = GRP_PRESET)
+string inTvHedgeMode     = input.string("Block Opposing (Preserve Active)", "TV Opposing Position Mode", options = ["Block Opposing (Preserve Active)", "TV Native Auto-Reverse"], group = GRP_PRESET, tooltip = "TradingView Strategy Tester nets Long/Short. 'Block Opposing' preserves the active trade instead of reversing it.")
+bool   inUseDateFilter   = input.bool(false, "Filter Backtest Entry Date Range", group = GRP_PRESET)
+int    inStartTime       = input.time(timestamp("2023-12-17 00:00 +0000"), "Backtest Start (UTC)", group = GRP_PRESET)
+int    inEndTime         = input.time(timestamp("2030-01-01 00:00 +0000"), "Backtest End (UTC)", group = GRP_PRESET)
+
+string GRP_INST = "1. Instrument, Fees & Precision"
+string inTickMode       = input.string("Chart Native (syminfo.mintick)", "Tick Size Mode", options = ["Chart Native (syminfo.mintick)", "Auto (Binance BTC/ETH/Metals)", "Custom Tick"], group = GRP_INST)
+float  inCustomTick     = input.float(0.1, "Custom Tick Size", minval = 0.0000001, step = 0.01, group = GRP_INST)
+string inQtyStepMode    = input.string("Auto (Binance BTC/ETH/Metals)", "Qty Step & MinNotional Mode", options = ["Auto (Binance BTC/ETH/Metals)", "Chart Native (syminfo.mincontract)", "Custom Step & MinNotional"], group = GRP_INST)
+float  inCustomStep     = input.float(0.001, "Custom Qty Step Size", minval = 0.000001, step = 0.001, group = GRP_INST)
+float  inCustomMinNot   = input.float(100.0, "Custom Min Notional", minval = 0.0, step = 5.0, group = GRP_INST)
+float  inMakerFeeRate   = input.float(0.0002, "Maker Fee Rate (EV & Gate)", minval = 0.0, step = 0.0001, group = GRP_INST)
+float  inTakerFeeRate   = input.float(0.0005, "Taker Fee Rate (EV & Gate)", minval = 0.0, step = 0.0001, group = GRP_INST)
+float  inSlippageBps    = input.float(2.0, "Slippage bps (EV & Gate)", minval = 0.0, step = 0.5, group = GRP_INST)
+
+string GRP_RISK = "2. PortfolioRiskGate & Kelly Sizing"
+string inSizingMode       = input.string("fractional_kelly", "Sizing Mode", options = ["fixed", "fractional_kelly", "adaptive_kelly"], group = GRP_RISK)
+float  inRiskPerTradePct  = input.float(0.013, "Fixed Risk Per Trade Pct", minval = 0.0005, maxval = 0.25, step = 0.001, group = GRP_RISK)
+float  inKellyFraction    = input.float(0.12, "Kelly Fraction", minval = 0.01, maxval = 1.0, step = 0.01, group = GRP_RISK)
+float  inKellyMinRiskPct  = input.float(0.008, "Kelly Min Risk Pct", minval = 0.0005, maxval = 0.1, step = 0.001, group = GRP_RISK)
+float  inKellyMaxRiskPct  = input.float(0.014, "Kelly Max Risk Pct", minval = 0.001, maxval = 0.25, step = 0.001, group = GRP_RISK)
+float  inKellyDefWinRate  = input.float(0.48, "Kelly Default Win Rate", minval = 0.1, maxval = 0.95, step = 0.01, group = GRP_RISK)
+float  inKellyDefPayoffR  = input.float(1.50, "Kelly Default Payoff R", minval = 0.2, maxval = 10.0, step = 0.05, group = GRP_RISK)
+float  inKellyMaxPayoffR  = input.float(3.00, "Kelly Max Payoff R", minval = 0.5, maxval = 10.0, step = 0.1, group = GRP_RISK)
+int    inKellyPriorWt     = input.int(25, "Adaptive Kelly Prior Weight", minval = 1, group = GRP_RISK)
+int    inKellyLookbackTr  = input.int(40, "Adaptive Kelly Lookback Trades", minval = 1, maxval = 100, group = GRP_RISK)
+float  inDdReduceThresh   = input.float(0.16, "Drawdown Throttle Threshold Pct (0=off)", minval = 0.0, maxval = 0.9, step = 0.01, group = GRP_RISK)
+float  inMaxPortRiskPct   = input.float(0.050, "Max Portfolio Risk Pct", minval = 0.001, maxval = 1.0, step = 0.005, group = GRP_RISK)
+float  inMaxCorrRiskPct   = input.float(0.036, "Max Same-Side Correlated Risk Pct", minval = 0.001, maxval = 1.0, step = 0.005, group = GRP_RISK)
+int    inMaxPosPerTf      = input.int(2, "Max Concurrent Positions on TF (0=unlimited)", minval = 0, maxval = 20, group = GRP_RISK)
+bool   inAllowHedge       = input.bool(true, "Allow Hedge (Strategy Policy)", group = GRP_RISK)
+float  inMinSlPct         = input.float(0.0015, "Min Stop Loss Pct", minval = 0.0, maxval = 0.2, step = 0.0005, group = GRP_RISK)
+float  inMinRrRatio       = input.float(1.50, "Min R:R Space Ratio", minval = 0.1, maxval = 10.0, step = 0.1, group = GRP_RISK)
+float  inDailyLossLimit   = input.float(0.050, "Daily Loss Limit Pct", minval = 0.001, maxval = 0.5, step = 0.005, group = GRP_RISK)
+int    inMaxConsecLoss    = input.int(7, "Max Consecutive Losses (UTC Day)", minval = 1, maxval = 50, group = GRP_RISK)
+float  inMaxLeverage      = input.float(8.0, "Max Leverage", minval = 1.0, maxval = 50.0, step = 0.5, group = GRP_RISK)
+float  inMaxFeeToRisk     = input.float(0.30, "Max Fee-to-Risk Ratio (0 or >=1 = off)", minval = 0.0, maxval = 1.0, step = 0.01, group = GRP_RISK)
+
+string GRP_L0 = "3. L0 Bar Anatomy"
+float  inTrendBodyRatio   = input.float(0.55, "Trend Bar Min Body Ratio", minval = 0.05, maxval = 1.0, step = 0.01, group = GRP_L0)
+float  inTrendClvMin      = input.float(0.62, "Trend Bar Min CLV", minval = 0.5, maxval = 1.0, step = 0.01, group = GRP_L0)
+float  inDojiBodyRatio    = input.float(0.20, "Doji Max Body Ratio", minval = 0.01, maxval = 0.5, step = 0.01, group = GRP_L0)
+float  inClimaxBarAtr     = input.float(2.80, "Climax Bar ATR Mult", minval = 1.0, maxval = 10.0, step = 0.1, group = GRP_L0)
+float  inMinBarAtr        = input.float(0.25, "Min Bar ATR Mult", minval = 0.0, maxval = 2.0, step = 0.05, group = GRP_L0)
+float  inSignalBarClvMin  = input.float(0.56, "Signal Bar Min CLV", minval = 0.5, maxval = 1.0, step = 0.01, group = GRP_L0)
+
+string GRP_L1 = "4. L1 Context, Swings & Slow EMA"
+int    inEmaPeriod        = input.int(20, "EMA Period", minval = 2, group = GRP_L1)
+int    inSlowEmaPeriod    = input.int(100, "Slow EMA Period (0=off)", minval = 0, group = GRP_L1)
+string inSlowEmaMode      = input.string("trend_only", "Slow EMA Filter Mode", options = ["off", "all", "trend_only"], group = GRP_L1)
+bool   inReqSlowEmaWarm   = input.bool(true, "Require Slow EMA Warmup", group = GRP_L1)
+bool   inSlowEmaAlign     = input.bool(true, "Align EMA20 with Slow EMA", group = GRP_L1)
+float  inMinEmaSlopeAtr   = input.float(0.00, "Min EMA20 Slope (ATR/bar, 0=off)", minval = 0.0, maxval = 2.0, step = 0.01, group = GRP_L1)
+int    inAtrPeriod        = input.int(14, "ATR Period", minval = 2, group = GRP_L1)
+int    inEmaSlopeLookback = input.int(10, "EMA Slope Lookback", minval = 5, maxval = 29, group = GRP_L1)
+int    inMinorSwingLr     = input.int(2, "Minor Swing Left/Right", minval = 1, maxval = 10, group = GRP_L1)
+int    inMajorSwingLr     = input.int(5, "Major Swing Left/Right", minval = 2, maxval = 20, group = GRP_L1)
+int    inTrLookback       = input.int(24, "Trading Range Lookback", minval = 10, maxval = 100, group = GRP_L1)
+float  inTrOverlapThresh  = input.float(0.50, "TR Min Overlap Threshold", minval = 0.1, maxval = 1.0, step = 0.02, group = GRP_L1)
+float  inTrEmaSlopeMax    = input.float(0.08, "TR Max |EMA Slope| (ATR)", minval = 0.01, maxval = 1.0, step = 0.01, group = GRP_L1)
+int    inEmaGapStreakMin  = input.int(20, "EMA Gap Streak Min (20-Gap Rule)", minval = 5, group = GRP_L1)
+
+string GRP_L2 = "5. L2 Always-In & 5-State Cycle"
+int    inAiConsecBars     = input.int(2, "AI Consecutive Trend Bars", minval = 1, maxval = 10, group = GRP_L2)
+float  inSingleBarBoAtr   = input.float(1.40, "Single-Bar BO ATR (0=off)", minval = 0.0, maxval = 5.0, step = 0.1, group = GRP_L2)
+bool   inPreserveAiSlow   = input.bool(false, "Preserve AI with Slow EMA", group = GRP_L2)
+float  inTightChMaxPbAtr  = input.float(1.30, "Tight Channel Max Pullback ATR", minval = 0.2, maxval = 5.0, step = 0.1, group = GRP_L2)
+int    inBarbwireLookback = input.int(5, "Barbwire Lookback", minval = 3, maxval = 20, group = GRP_L2)
+int    inBarbwireDojiCnt  = input.int(3, "Barbwire Min Doji Count", minval = 1, maxval = 20, group = GRP_L2)
+float  inBarbwireOvMin    = input.float(0.62, "Barbwire Min Overlap", minval = 0.1, maxval = 1.0, step = 0.02, group = GRP_L2)
+
+string GRP_L4_SW = "6. L4 Twelve Brooks Setups"
+bool   inEnH2L2           = input.bool(true, "Enable H2_L2_EMA", inline = "s1", group = GRP_L4_SW)
+bool   inEnH3L3Flag       = input.bool(true, "Allow H3/L3 Flag", inline = "s1", group = GRP_L4_SW)
+bool   inEnH1L1           = input.bool(true, "Enable H1_L1_TIGHT", inline = "s2", group = GRP_L4_SW)
+bool   inEnFirstGap       = input.bool(false, "Enable FIRST_EMA_GAP", inline = "s2", group = GRP_L4_SW)
+bool   inEnBoPb           = input.bool(false, "Enable BREAKOUT_PULLBACK", inline = "s3", group = GRP_L4_SW)
+bool   inEnFailedBo       = input.bool(false, "Enable FAILED_BREAKOUT", inline = "s3", group = GRP_L4_SW)
+bool   inEnTrFade         = input.bool(false, "Enable TR_FADE", inline = "s4", group = GRP_L4_SW)
+bool   inEnWedge          = input.bool(false, "Enable WEDGE_REVERSAL", inline = "s4", group = GRP_L4_SW)
+bool   inEnDtb            = input.bool(true, "Enable DOUBLE_TOP_BOTTOM", inline = "s5", group = GRP_L4_SW)
+bool   inEnMtr            = input.bool(false, "Enable MTR", inline = "s5", group = GRP_L4_SW)
+bool   inEnBoFt           = input.bool(true, "Enable BO_FOLLOW_THROUGH", inline = "s6", group = GRP_L4_SW)
+bool   inEnTrBo           = input.bool(true, "Enable TR_BREAKOUT", inline = "s6", group = GRP_L4_SW)
+bool   inEnCompBo         = input.bool(true, "Enable COMPRESSION_BREAKOUT", group = GRP_L4_SW)
+
+string GRP_L4_TH = "7. L4 Setup Thresholds & Cooldown"
+int    inMinBarsBetween   = input.int(2, "Min Bars Between Signals", minval = 0, group = GRP_L4_TH)
+int    inEntryTtlBars     = input.int(4, "Entry Pending TTL Bars", minval = 1, group = GRP_L4_TH)
+float  inH2NearEmaAtr     = input.float(0.90, "H2 Near EMA ATR", minval = 0.1, maxval = 5.0, step = 0.05, group = GRP_L4_TH)
+int    inH1MaxBarsBo      = input.int(8, "H1 Max Bars Since BO", minval = 1, group = GRP_L4_TH)
+float  inBoPbMinBreakAtr  = input.float(0.20, "BO_PB Min Break ATR", minval = 0.0, step = 0.05, group = GRP_L4_TH)
+float  inFboMinRangeAtr   = input.float(0.35, "FBO Min Range ATR", minval = 0.0, step = 0.05, group = GRP_L4_TH)
+string inTrDiscMode       = input.string("relaxed", "TR Discipline Mode", options = ["strict", "relaxed"], group = GRP_L4_TH)
+int    inTrBoMinBars      = input.int(8, "TR_BO Min Bars in Range", minval = 2, group = GRP_L4_TH)
+float  inTrBoMinCloseAtr  = input.float(0.20, "TR_BO Min Close Beyond ATR", minval = 0.0, step = 0.05, group = GRP_L4_TH)
+int    inCompLookback     = input.int(6, "Compression Lookback", minval = 3, maxval = 30, group = GRP_L4_TH)
+float  inCompMaxHeightAtr = input.float(2.00, "Compression Max Height ATR", minval = 0.2, step = 0.1, group = GRP_L4_TH)
+float  inCompMinBreakAtr  = input.float(0.12, "Compression Min Break ATR", minval = 0.0, step = 0.02, group = GRP_L4_TH)
+float  inMaxEmaDistAtr    = input.float(2.40, "Max EMA20 Dist ATR (0=off)", minval = 0.0, step = 0.1, group = GRP_L4_TH)
+
+string GRP_L5 = "8. L5 Trader's Equation & SL/TP"
+float  inSlBufferAtr      = input.float(0.24, "SL Buffer ATR", minval = 0.0, step = 0.02, group = GRP_L5)
+float  inMinSlAtr         = input.float(2.60, "Min SL ATR Floor (0=off)", minval = 0.0, step = 0.1, group = GRP_L5)
+float  inMaxSlAtr         = input.float(0.00, "Max SL ATR Ceiling (0=off)", minval = 0.0, step = 0.1, group = GRP_L5)
+string inOpposingCapMode  = input.string("off", "Opposing Level Cap Mode", options = ["nearest", "skip_with_trend", "tr_only", "off"], group = GRP_L5)
+int    inOpposingMinTouch = input.int(2, "Opposing Min Touches (skip_with_trend)", minval = 1, group = GRP_L5)
+bool   inUseMeasuredMove  = input.bool(false, "Use Measured Move Target", group = GRP_L5)
+string inEntryOrderMode   = input.string("limit_pullback", "Entry Order Mode", options = ["stop", "market_close", "limit_pullback"], group = GRP_L5)
+float  inLimitRetrace     = input.float(0.18, "Limit Pullback Retrace (0.05~0.85)", minval = 0.05, maxval = 0.85, step = 0.02, group = GRP_L5)
+string inSwingExitMode    = input.string("fixed_tp", "Swing Exit Mode", options = ["partial_trail", "fixed_tp"], group = GRP_L5)
+float  inScalpTargetR     = input.float(2.20, "Scalp Target R", minval = 0.5, step = 0.1, group = GRP_L5)
+float  inSwingTargetR     = input.float(3.20, "Swing Target R", minval = 0.5, step = 0.1, group = GRP_L5)
+float  inPartialClosePct  = input.float(0.50, "Partial Close Pct", minval = 0.0, maxval = 1.0, step = 0.05, group = GRP_L5)
+float  inPartialRMin      = input.float(1.20, "Partial TP Min R", minval = 0.2, step = 0.1, group = GRP_L5)
+float  inPartialRFrac     = input.float(0.65, "Partial TP Frac of Target R", minval = 0.1, maxval = 1.0, step = 0.05, group = GRP_L5)
+float  inMinEvR           = input.float(0.00, "Min Trader's Equation EV (R)", minval = -1.0, step = 0.01, group = GRP_L5)
+float  inWrTight          = input.float(0.58, "Prior WR: Tight Trend", minval = 0.05, maxval = 0.95, step = 0.01, group = GRP_L5)
+float  inWrBroad          = input.float(0.52, "Prior WR: Broad Pullback", minval = 0.05, maxval = 0.95, step = 0.01, group = GRP_L5)
+float  inWrBoPb           = input.float(0.55, "Prior WR: BO Pullback", minval = 0.05, maxval = 0.95, step = 0.01, group = GRP_L5)
+float  inWrTrFade         = input.float(0.56, "Prior WR: TR Fade", minval = 0.05, maxval = 0.95, step = 0.01, group = GRP_L5)
+float  inWrFailedBo       = input.float(0.58, "Prior WR: Failed BO", minval = 0.05, maxval = 0.95, step = 0.01, group = GRP_L5)
+float  inWrRev2nd         = input.float(0.42, "Prior WR: Reversal 2nd", minval = 0.05, maxval = 0.95, step = 0.01, group = GRP_L5)
+float  inWrBoFollow       = input.float(0.50, "Prior WR: BO Follow-Through", minval = 0.05, maxval = 0.95, step = 0.01, group = GRP_L5)
+float  inWrTrBo           = input.float(0.48, "Prior WR: TR Breakout", minval = 0.05, maxval = 0.95, step = 0.01, group = GRP_L5)
+float  inWrCompBo         = input.float(0.52, "Prior WR: Compression BO", minval = 0.05, maxval = 0.95, step = 0.01, group = GRP_L5)
+
+string GRP_L6 = "9. L6 PA Position Advisor"
+float  inBeTriggerR       = input.float(9.90, "Breakeven Trigger R", minval = 0.2, step = 0.1, group = GRP_L6)
+float  inBeFeeBufferR     = input.float(0.08, "Breakeven Fee Buffer R", minval = 0.0, step = 0.02, group = GRP_L6)
+float  inProfitLockTrigR  = input.float(1.40, "Profit-Lock Ratchet Trigger R (0=off)", minval = 0.0, step = 0.1, group = GRP_L6)
+float  inProfitLockSlR    = input.float(0.75, "Profit-Lock Ratchet SL R", minval = 0.0, step = 0.05, group = GRP_L6)
+string inTrailMode        = input.string("atr", "Trailing Mode", options = ["minor_swing", "atr", "ema"], group = GRP_L6)
+float  inTrailBufferAtr   = input.float(0.18, "Trailing Buffer ATR (swing/ema)", minval = 0.0, step = 0.02, group = GRP_L6)
+float  inTrailAtrMult     = input.float(2.60, "Chandelier ATR Trail Mult", minval = 0.5, step = 0.1, group = GRP_L6)
+int    inTimeStopBars     = input.int(72, "Time Stop Bars", minval = 1, group = GRP_L6)
+float  inTimeStopMinMfeR  = input.float(0.50, "Time Stop Min MFE (R)", minval = 0.0, step = 0.1, group = GRP_L6)
+bool   inEnWeakFtTighten  = input.bool(false, "Enable Weak FT Tighten", group = GRP_L6)
+bool   inEnStrongRevExit  = input.bool(false, "Enable Strong Reversal Exit", group = GRP_L6)
+bool   inEnAiFlipExit     = input.bool(false, "Enable Always-In Flip Exit", group = GRP_L6)
+int    inRevExitAdvBars   = input.int(2, "Reversal Exit Adverse Bars", minval = 1, group = GRP_L6)
+int    inRevExitMaxHeld   = input.int(8, "Reversal Exit Max Bars Held", minval = 1, group = GRP_L6)
+
+string GRP_VIS = "10. Visuals & HUD"
+bool   inShowEma          = input.bool(true, "Plot EMA20 & SlowEMA", group = GRP_VIS)
+bool   inShowTrBox        = input.bool(true, "Plot Active Trading Range Levels", group = GRP_VIS)
+bool   inShowCycleBg      = input.bool(true, "Highlight Barbwire / Breakout Background", group = GRP_VIS)
+bool   inShowSigLabels    = input.bool(true, "Show Setup Signal Labels", group = GRP_VIS)
+bool   inShowHud          = input.bool(true, "Show Strategy Status HUD", group = GRP_VIS)
+string inHudPos           = input.string("Top Right", "HUD Position", options = ["Top Right", "Bottom Right", "Top Left", "Bottom Left"], group = GRP_VIS)
+
+// ==============================================================================
+// Configuration UDTs & Preset Resolution (Timeframe-Dynamic)
+// ==============================================================================
+type PaCfg
+    // L0
+    float trendBarBodyRatio
+    float trendBarClvMin
+    float dojiBodyRatio
+    float climaxBarAtr
+    float minBarAtr
+    float signalBarClvMin
+    // L1
+    int   emaPeriod
+    int   slowEmaPeriod
+    string slowEmaFilterMode
+    bool  requireSlowEmaWarmup
+    bool  slowEmaAlignEma20
+    float minEmaSlopeAtr
+    int   atrPeriod
+    int   emaSlopeLookback
+    int   minorSwingLr
+    int   majorSwingLr
+    int   trLookback
+    float trOverlapThreshold
+    float trEmaSlopeMaxAtr
+    int   emaGapStreakMin
+    // L2
+    int   aiConsecTrendBars
+    float singleBarBoAtr
+    bool  preserveAiWithSlowEma
+    float tightChannelMaxPbAtr
+    int   barbwireLookback
+    int   barbwireDojiCount
+    float barbwireOverlapMin
+    // L4 Setups & Thresholds
+    bool  enableH2L2Ema
+    bool  enableH3L3Flag
+    bool  enableH1L1Tight
+    bool  enableFirstEmaGap
+    bool  enableBreakoutPullback
+    bool  enableFailedBreakout
+    bool  enableTrFade
+    bool  enableWedgeReversal
+    bool  enableDoubleTopBottom
+    bool  enableMtr
+    bool  enableBoFollowThrough
+    bool  enableTrBreakout
+    bool  enableCompressionBreakout
+    int   minBarsBetweenSignals
+    int   entryTtlBars
+    float h2NearEmaAtr
+    int   h1MaxBarsSinceBo
+    float boPbMinBreakAtr
+    float fboMinRangeAtr
+    string trDisciplineMode
+    int   trBoMinBarsInRange
+    float trBoMinCloseBeyondAtr
+    int   compLookback
+    float compMaxHeightAtr
+    float compMinBreakAtr
+    float maxEmaDistAtr
+    // L5
+    float slBufferAtr
+    float minSlAtr
+    float maxSlAtr
+    string opposingCapMode
+    int   opposingMinTouches
+    bool  useMeasuredMoveTarget
+    string entryOrderMode
+    float limitEntryRetrace
+    string swingExitMode
+    float scalpTargetR
+    float swingTargetR
+    float partialClosePct
+    float partialRMin
+    float partialRFrac
+    float minEvR
+    float wrTightTrend
+    float wrBroadPullback
+    float wrBreakoutPb
+    float wrTrFade
+    float wrFailedBo
+    float wrReversal2nd
+    float wrBoFollow
+    float wrTrBreakout
+    float wrCompBreakout
+    // L6
+    float beTriggerR
+    float beFeeBufferR
+    float profitLockTriggerR
+    float profitLockSlR
+    string trailMode
+    float trailBufferAtr
+    float trailAtrMult
+    int   timeStopBars
+    float timeStopMinMfeR
+    bool  enableWeakFtTighten
+    bool  enableStrongReversalExit
+    bool  enableAiFlipExit
+    int   reversalExitAdverseBars
+    int   reversalExitMaxBarsHeld
+
+type RiskCfg
+    string sizingMode
+    float riskPerTradePct
+    float kellyFraction
+    float kellyMinRiskPct
+    float kellyMaxRiskPct
+    float kellyDefaultWinRate
+    float kellyDefaultPayoffR
+    float kellyMaxPayoffR
+    int   kellyPriorWeight
+    int   kellyLookbackTrades
+    float drawdownReduceThreshPct
+    float tfRiskMultiplier
+    float maxPortfolioRiskPct
+    float maxCorrelatedRiskPct
+    int   maxPositionsPerTf
+    bool  allowHedge
+    float minStopLossPct
+    float minRrRatio
+    float dailyLossLimitPct
+    int   maxConsecutiveLosses
+    float maxLeverage
+    float maxFeeToRiskRatio
+
+f_chart_tf_seconds() =>
+    int sec = timeframe.in_seconds(timeframe.period)
+    na(sec) ? 3600 : sec
+
+f_resolve_effective_preset(string presetInput, int tfSeconds) =>
+    if presetInput == "Auto by Chart TF (V3 Champion)"
+        tfSeconds == 3600 ? "V3 Tactical (1h)" : "V3 Core (4h/1d)"
+    else
+        presetInput
+
+f_build_pa_cfg(string effPreset) =>
+    PaCfg cfg = PaCfg.new(
+         trendBarBodyRatio        = inTrendBodyRatio,
+         trendBarClvMin           = inTrendClvMin,
+         dojiBodyRatio            = inDojiBodyRatio,
+         climaxBarAtr             = inClimaxBarAtr,
+         minBarAtr                = inMinBarAtr,
+         signalBarClvMin          = inSignalBarClvMin,
+         emaPeriod                = inEmaPeriod,
+         slowEmaPeriod            = inSlowEmaPeriod,
+         slowEmaFilterMode        = inSlowEmaMode,
+         requireSlowEmaWarmup     = inReqSlowEmaWarm,
+         slowEmaAlignEma20        = inSlowEmaAlign,
+         minEmaSlopeAtr           = inMinEmaSlopeAtr,
+         atrPeriod                = inAtrPeriod,
+         emaSlopeLookback         = inEmaSlopeLookback,
+         minorSwingLr             = inMinorSwingLr,
+         majorSwingLr             = inMajorSwingLr,
+         trLookback               = inTrLookback,
+         trOverlapThreshold       = inTrOverlapThresh,
+         trEmaSlopeMaxAtr         = inTrEmaSlopeMax,
+         emaGapStreakMin          = inEmaGapStreakMin,
+         aiConsecTrendBars        = inAiConsecBars,
+         singleBarBoAtr           = inSingleBarBoAtr,
+         preserveAiWithSlowEma    = inPreserveAiSlow,
+         tightChannelMaxPbAtr     = inTightChMaxPbAtr,
+         barbwireLookback         = inBarbwireLookback,
+         barbwireDojiCount        = inBarbwireDojiCnt,
+         barbwireOverlapMin       = inBarbwireOvMin,
+         enableH2L2Ema            = inEnH2L2,
+         enableH3L3Flag           = inEnH3L3Flag,
+         enableH1L1Tight          = inEnH1L1,
+         enableFirstEmaGap        = inEnFirstGap,
+         enableBreakoutPullback   = inEnBoPb,
+         enableFailedBreakout     = inEnFailedBo,
+         enableTrFade             = inEnTrFade,
+         enableWedgeReversal      = inEnWedge,
+         enableDoubleTopBottom    = inEnDtb,
+         enableMtr                = inEnMtr,
+         enableBoFollowThrough    = inEnBoFt,
+         enableTrBreakout         = inEnTrBo,
+         enableCompressionBreakout = inEnCompBo,
+         minBarsBetweenSignals    = inMinBarsBetween,
+         entryTtlBars             = inEntryTtlBars,
+         h2NearEmaAtr             = inH2NearEmaAtr,
+         h1MaxBarsSinceBo         = inH1MaxBarsBo,
+         boPbMinBreakAtr          = inBoPbMinBreakAtr,
+         fboMinRangeAtr           = inFboMinRangeAtr,
+         trDisciplineMode         = inTrDiscMode,
+         trBoMinBarsInRange       = inTrBoMinBars,
+         trBoMinCloseBeyondAtr    = inTrBoMinCloseAtr,
+         compLookback             = inCompLookback,
+         compMaxHeightAtr         = inCompMaxHeightAtr,
+         compMinBreakAtr          = inCompMinBreakAtr,
+         maxEmaDistAtr            = inMaxEmaDistAtr,
+         slBufferAtr              = inSlBufferAtr,
+         minSlAtr                 = inMinSlAtr,
+         maxSlAtr                 = inMaxSlAtr,
+         opposingCapMode          = inOpposingCapMode,
+         opposingMinTouches       = inOpposingMinTouch,
+         useMeasuredMoveTarget    = inUseMeasuredMove,
+         entryOrderMode           = inEntryOrderMode,
+         limitEntryRetrace        = inLimitRetrace,
+         swingExitMode            = inSwingExitMode,
+         scalpTargetR             = inScalpTargetR,
+         swingTargetR             = inSwingTargetR,
+         partialClosePct          = inPartialClosePct,
+         partialRMin              = inPartialRMin,
+         partialRFrac             = inPartialRFrac,
+         minEvR                   = inMinEvR,
+         wrTightTrend             = inWrTight,
+         wrBroadPullback          = inWrBroad,
+         wrBreakoutPb             = inWrBoPb,
+         wrTrFade                 = inWrTrFade,
+         wrFailedBo               = inWrFailedBo,
+         wrReversal2nd            = inWrRev2nd,
+         wrBoFollow               = inWrBoFollow,
+         wrTrBreakout             = inWrTrBo,
+         wrCompBreakout           = inWrCompBo,
+         beTriggerR               = inBeTriggerR,
+         beFeeBufferR             = inBeFeeBufferR,
+         profitLockTriggerR       = inProfitLockTrigR,
+         profitLockSlR            = inProfitLockSlR,
+         trailMode                = inTrailMode,
+         trailBufferAtr           = inTrailBufferAtr,
+         trailAtrMult             = inTrailAtrMult,
+         timeStopBars             = inTimeStopBars,
+         timeStopMinMfeR          = inTimeStopMinMfeR,
+         enableWeakFtTighten      = inEnWeakFtTighten,
+         enableStrongReversalExit = inEnStrongRevExit,
+         enableAiFlipExit         = inEnAiFlipExit,
+         reversalExitAdverseBars  = inRevExitAdvBars,
+         reversalExitMaxBarsHeld  = inRevExitMaxHeld
+     )
+    if effPreset == "Custom (Manual Inputs)"
+        cfg
+    else if effPreset == "V3 Core (4h/1d)" or effPreset == "V3 Tactical (1h)"
+        // V3 Core baseline (shared across BTC/ETH/XAU/XAG in config/settings.example.yaml)
+        cfg.trendBarBodyRatio        := 0.55
+        cfg.trendBarClvMin           := 0.62
+        cfg.dojiBodyRatio            := 0.20
+        cfg.climaxBarAtr             := 2.80
+        cfg.minBarAtr                := 0.25
+        cfg.signalBarClvMin          := 0.56
+        cfg.emaPeriod                := 20
+        cfg.slowEmaPeriod            := 100
+        cfg.slowEmaFilterMode        := "trend_only"
+        cfg.requireSlowEmaWarmup     := true
+        cfg.slowEmaAlignEma20        := true
+        cfg.minEmaSlopeAtr           := 0.00
+        cfg.atrPeriod                := 14
+        cfg.emaSlopeLookback         := 10
+        cfg.minorSwingLr             := 2
+        cfg.majorSwingLr             := 5
+        cfg.trLookback               := 24
+        cfg.trOverlapThreshold       := 0.50
+        cfg.trEmaSlopeMaxAtr         := 0.08
+        cfg.emaGapStreakMin          := 20
+        cfg.aiConsecTrendBars        := 2
+        cfg.singleBarBoAtr           := 1.40
+        cfg.preserveAiWithSlowEma    := false
+        cfg.tightChannelMaxPbAtr     := 1.30
+        cfg.barbwireLookback         := 5
+        cfg.barbwireDojiCount        := 3
+        cfg.barbwireOverlapMin       := 0.62
+        cfg.enableH2L2Ema            := true
+        cfg.enableH3L3Flag           := true
+        cfg.enableH1L1Tight          := true
+        cfg.enableFirstEmaGap        := false
+        cfg.enableBreakoutPullback   := false
+        cfg.enableFailedBreakout     := false
+        cfg.enableTrFade             := false
+        cfg.enableWedgeReversal      := false
+        cfg.enableDoubleTopBottom    := true
+        cfg.enableMtr                := false
+        cfg.enableBoFollowThrough    := true
+        cfg.enableTrBreakout         := true
+        cfg.enableCompressionBreakout := true
+        cfg.minBarsBetweenSignals    := 2
+        cfg.entryTtlBars             := 4
+        cfg.h2NearEmaAtr             := 0.90
+        cfg.h1MaxBarsSinceBo         := 8
+        cfg.boPbMinBreakAtr          := 0.20
+        cfg.fboMinRangeAtr           := 0.35
+        cfg.trDisciplineMode         := "relaxed"
+        cfg.trBoMinBarsInRange       := 8
+        cfg.trBoMinCloseBeyondAtr    := 0.20
+        cfg.compLookback             := 6
+        cfg.compMaxHeightAtr         := 2.00
+        cfg.compMinBreakAtr          := 0.12
+        cfg.maxEmaDistAtr            := 2.40
+        cfg.slBufferAtr              := 0.24
+        cfg.minSlAtr                 := 2.60
+        cfg.maxSlAtr                 := 0.00
+        cfg.opposingCapMode          := "off"
+        cfg.opposingMinTouches       := 2
+        cfg.useMeasuredMoveTarget    := false
+        cfg.entryOrderMode           := "limit_pullback"
+        cfg.limitEntryRetrace        := 0.18
+        cfg.swingExitMode            := "fixed_tp"
+        cfg.scalpTargetR             := 2.20
+        cfg.swingTargetR             := 3.20
+        cfg.partialClosePct          := 0.50
+        cfg.partialRMin              := 1.20
+        cfg.partialRFrac             := 0.65
+        cfg.minEvR                   := 0.00
+        cfg.wrTightTrend             := 0.58
+        cfg.wrBroadPullback          := 0.52
+        cfg.wrBreakoutPb             := 0.55
+        cfg.wrTrFade                 := 0.56
+        cfg.wrFailedBo               := 0.58
+        cfg.wrReversal2nd            := 0.42
+        cfg.wrBoFollow               := 0.50
+        cfg.wrTrBreakout             := 0.48
+        cfg.wrCompBreakout           := 0.52
+        cfg.beTriggerR               := 9.90
+        cfg.beFeeBufferR             := 0.08
+        cfg.profitLockTriggerR       := 1.40
+        cfg.profitLockSlR            := 0.75
+        cfg.trailMode                := "atr"
+        cfg.trailBufferAtr           := 0.18
+        cfg.trailAtrMult             := 2.60
+        cfg.timeStopBars             := 72
+        cfg.timeStopMinMfeR          := 0.50
+        cfg.enableWeakFtTighten      := false
+        cfg.enableStrongReversalExit := false
+        cfg.enableAiFlipExit         := false
+        cfg.reversalExitAdverseBars  := 2
+        cfg.reversalExitMaxBarsHeld  := 8
+        if effPreset == "V3 Tactical (1h)"
+            cfg.slowEmaPeriod            := 200
+            cfg.slowEmaAlignEma20        := true
+            cfg.minEmaSlopeAtr           := 0.05
+            cfg.minBarsBetweenSignals    := 5
+            cfg.maxEmaDistAtr            := 2.00
+            cfg.signalBarClvMin          := 0.58
+            cfg.trendBarBodyRatio        := 0.56
+            cfg.enableBoFollowThrough    := false
+            cfg.enableTrBreakout         := false
+            cfg.enableDoubleTopBottom    := false
+            cfg.enableH1L1Tight          := true
+            cfg.enableH2L2Ema            := true
+            cfg.enableCompressionBreakout := true
+        cfg
+    else
+        // PaV21Config Base Defaults (also base layer for Conservative / Moderate / Aggressive)
+        cfg.trendBarBodyRatio        := 0.50
+        cfg.trendBarClvMin           := 0.66
+        cfg.dojiBodyRatio            := 0.20
+        cfg.climaxBarAtr             := 2.40
+        cfg.minBarAtr                := 0.25
+        cfg.signalBarClvMin          := 0.60
+        cfg.emaPeriod                := 20
+        cfg.slowEmaPeriod            := 0
+        cfg.slowEmaFilterMode        := "off"
+        cfg.requireSlowEmaWarmup     := false
+        cfg.slowEmaAlignEma20        := false
+        cfg.minEmaSlopeAtr           := 0.00
+        cfg.atrPeriod                := 14
+        cfg.emaSlopeLookback         := 10
+        cfg.minorSwingLr             := 2
+        cfg.majorSwingLr             := 5
+        cfg.trLookback               := 24
+        cfg.trOverlapThreshold       := 0.50
+        cfg.trEmaSlopeMaxAtr         := 0.08
+        cfg.emaGapStreakMin          := 20
+        cfg.aiConsecTrendBars        := 2
+        cfg.singleBarBoAtr           := 0.00
+        cfg.preserveAiWithSlowEma    := false
+        cfg.tightChannelMaxPbAtr     := 1.30
+        cfg.barbwireLookback         := 5
+        cfg.barbwireDojiCount        := 3
+        cfg.barbwireOverlapMin       := 0.62
+        cfg.enableH2L2Ema            := true
+        cfg.enableH3L3Flag           := false
+        cfg.enableH1L1Tight          := true
+        cfg.enableFirstEmaGap        := true
+        cfg.enableBreakoutPullback   := true
+        cfg.enableFailedBreakout     := true
+        cfg.enableTrFade             := false
+        cfg.enableWedgeReversal      := true
+        cfg.enableDoubleTopBottom    := true
+        cfg.enableMtr                := true
+        cfg.enableBoFollowThrough    := false
+        cfg.enableTrBreakout         := false
+        cfg.enableCompressionBreakout := false
+        cfg.minBarsBetweenSignals    := 2
+        cfg.entryTtlBars             := 3
+        cfg.h2NearEmaAtr             := 0.85
+        cfg.h1MaxBarsSinceBo         := 8
+        cfg.boPbMinBreakAtr          := 0.20
+        cfg.fboMinRangeAtr           := 0.35
+        cfg.trDisciplineMode         := "strict"
+        cfg.trBoMinBarsInRange       := 12
+        cfg.trBoMinCloseBeyondAtr    := 0.20
+        cfg.compLookback             := 6
+        cfg.compMaxHeightAtr         := 2.40
+        cfg.compMinBreakAtr          := 0.15
+        cfg.maxEmaDistAtr            := 0.00
+        cfg.slBufferAtr              := 0.25
+        cfg.minSlAtr                 := 0.00
+        cfg.maxSlAtr                 := 0.00
+        cfg.opposingCapMode          := "nearest"
+        cfg.opposingMinTouches       := 1
+        cfg.useMeasuredMoveTarget    := false
+        cfg.entryOrderMode           := "stop"
+        cfg.limitEntryRetrace        := 0.38
+        cfg.swingExitMode            := "partial_trail"
+        cfg.scalpTargetR             := 1.50
+        cfg.swingTargetR             := 2.20
+        cfg.partialClosePct          := 0.50
+        cfg.partialRMin              := 1.20
+        cfg.partialRFrac             := 0.65
+        cfg.minEvR                   := 0.02
+        cfg.wrTightTrend             := 0.58
+        cfg.wrBroadPullback          := 0.52
+        cfg.wrBreakoutPb             := 0.55
+        cfg.wrTrFade                 := 0.56
+        cfg.wrFailedBo               := 0.58
+        cfg.wrReversal2nd            := 0.42
+        cfg.wrBoFollow               := 0.50
+        cfg.wrTrBreakout             := 0.48
+        cfg.wrCompBreakout           := 0.52
+        cfg.beTriggerR               := 1.20
+        cfg.beFeeBufferR             := 0.08
+        cfg.profitLockTriggerR       := 0.00
+        cfg.profitLockSlR            := 0.40
+        cfg.trailMode                := "minor_swing"
+        cfg.trailBufferAtr           := 0.15
+        cfg.trailAtrMult             := 2.50
+        cfg.timeStopBars             := 24
+        cfg.timeStopMinMfeR          := 0.50
+        cfg.enableWeakFtTighten      := false
+        cfg.enableStrongReversalExit := true
+        cfg.enableAiFlipExit         := true
+        cfg.reversalExitAdverseBars  := 2
+        cfg.reversalExitMaxBarsHeld  := 8
+
+        if effPreset == "Profile: Conservative"
+            cfg.enableBreakoutPullback   := false
+            cfg.enableDoubleTopBottom    := false
+            cfg.trendBarBodyRatio        := 0.60
+            cfg.trendBarClvMin           := 0.64
+            cfg.signalBarClvMin          := 0.62
+            cfg.minEvR                   := 0.05
+            cfg.slBufferAtr              := 0.15
+            cfg.scalpTargetR             := 1.60
+            cfg.swingTargetR             := 2.20
+            cfg.partialClosePct          := 0.70
+            cfg.beTriggerR               := 1.40
+            cfg.beFeeBufferR             := 0.10
+            cfg.trailBufferAtr           := 0.15
+            cfg.timeStopBars             := 16
+            cfg.entryTtlBars             := 2
+            cfg.minBarsBetweenSignals    := 3
+            cfg.enableStrongReversalExit := false
+            cfg.enableWeakFtTighten      := true
+        else if effPreset == "Profile: Moderate"
+            cfg.enableBreakoutPullback   := false
+            cfg.enableDoubleTopBottom    := false
+            cfg.trendBarBodyRatio        := 0.60
+            cfg.trendBarClvMin           := 0.60
+            cfg.signalBarClvMin          := 0.58
+            cfg.minEvR                   := 0.02
+            cfg.slBufferAtr              := 0.15
+            cfg.scalpTargetR             := 1.80
+            cfg.swingTargetR             := 2.40
+            cfg.partialClosePct          := 0.60
+            cfg.beTriggerR               := 1.60
+            cfg.beFeeBufferR             := 0.10
+            cfg.trailBufferAtr           := 0.12
+            cfg.timeStopBars             := 20
+            cfg.entryTtlBars             := 2
+            cfg.minBarsBetweenSignals    := 2
+            cfg.enableStrongReversalExit := false
+            cfg.enableWeakFtTighten      := true
+        else if effPreset == "Profile: Aggressive"
+            cfg.enableBreakoutPullback   := false
+            cfg.enableTrFade             := true
+            cfg.trendBarBodyRatio        := 0.48
+            cfg.trendBarClvMin           := 0.60
+            cfg.signalBarClvMin          := 0.52
+            cfg.minEvR                   := 0.00
+            cfg.slBufferAtr              := 0.20
+            cfg.scalpTargetR             := 2.00
+            cfg.swingTargetR             := 2.60
+            cfg.partialClosePct          := 0.50
+            cfg.beTriggerR               := 1.60
+            cfg.beFeeBufferR             := 0.08
+            cfg.trailBufferAtr           := 0.15
+            cfg.timeStopBars             := 28
+            cfg.entryTtlBars             := 3
+            cfg.minBarsBetweenSignals    := 1
+            cfg.enableStrongReversalExit := false
+            cfg.enableWeakFtTighten      := false
+        cfg
+
+f_resolve_tf_risk_mult(int tfSeconds) =>
+    float mult = inCustomTfMult
+    if inApplyTfRiskMult
+        if tfSeconds == 3600
+            mult := 0.45
+        else if tfSeconds == 14400
+            mult := 1.10
+        else if tfSeconds == 86400
+            mult := 0.90
+        else
+            mult := 1.00
+    mult
+
+f_build_risk_cfg(int tfSeconds) =>
+    float tfMult = f_resolve_tf_risk_mult(tfSeconds)
+    RiskCfg r = RiskCfg.new(
+         sizingMode               = inSizingMode,
+         riskPerTradePct          = inRiskPerTradePct,
+         kellyFraction            = inKellyFraction,
+         kellyMinRiskPct          = inKellyMinRiskPct,
+         kellyMaxRiskPct          = inKellyMaxRiskPct,
+         kellyDefaultWinRate      = inKellyDefWinRate,
+         kellyDefaultPayoffR      = inKellyDefPayoffR,
+         kellyMaxPayoffR          = inKellyMaxPayoffR,
+         kellyPriorWeight         = inKellyPriorWt,
+         kellyLookbackTrades      = inKellyLookbackTr,
+         drawdownReduceThreshPct  = inDdReduceThresh,
+         tfRiskMultiplier         = tfMult,
+         maxPortfolioRiskPct      = inMaxPortRiskPct,
+         maxCorrelatedRiskPct     = inMaxCorrRiskPct,
+         maxPositionsPerTf        = inMaxPosPerTf,
+         allowHedge               = inAllowHedge,
+         minStopLossPct           = inMinSlPct,
+         minRrRatio               = inMinRrRatio,
+         dailyLossLimitPct        = inDailyLossLimit,
+         maxConsecutiveLosses     = inMaxConsecLoss,
+         maxLeverage              = inMaxLeverage,
+         maxFeeToRiskRatio        = inMaxFeeToRisk
+     )
+    if inRiskPreset == "Auto (Match V3 Champion)"
+        r.sizingMode               := "fractional_kelly"
+        r.riskPerTradePct          := 0.013
+        r.kellyFraction            := 0.12
+        r.kellyMinRiskPct          := 0.008
+        r.kellyMaxRiskPct          := 0.014
+        r.kellyDefaultWinRate      := 0.48
+        r.kellyDefaultPayoffR      := 1.50
+        r.kellyMaxPayoffR          := 3.00
+        r.kellyPriorWeight         := 25
+        r.kellyLookbackTrades      := 40
+        r.drawdownReduceThreshPct  := 0.16
+        r.tfRiskMultiplier         := tfMult
+        r.maxPortfolioRiskPct      := 0.050
+        r.maxCorrelatedRiskPct     := 0.036
+        r.maxPositionsPerTf        := 2
+        r.allowHedge               := true
+        r.minStopLossPct           := 0.0015
+        r.minRrRatio               := 1.50
+        r.dailyLossLimitPct        := 0.050
+        r.maxConsecutiveLosses     := 7
+        r.maxLeverage              := 8.0
+        r.maxFeeToRiskRatio        := 0.30
+    else if inRiskPreset == "Risk: Conservative"
+        r.sizingMode               := "fixed"
+        r.riskPerTradePct          := 0.005
+        r.tfRiskMultiplier         := 1.00
+        r.maxPortfolioRiskPct      := 0.012
+        r.maxCorrelatedRiskPct     := 0.008
+        r.maxPositionsPerTf        := 0
+        r.allowHedge               := true
+        r.minStopLossPct           := 0.0035
+        r.minRrRatio               := 1.50
+        r.dailyLossLimitPct        := 0.015
+        r.maxConsecutiveLosses     := 3
+        r.maxLeverage              := 3.0
+        r.maxFeeToRiskRatio        := 0.14
+    else if inRiskPreset == "Risk: Moderate"
+        r.sizingMode               := "fixed"
+        r.riskPerTradePct          := 0.010
+        r.tfRiskMultiplier         := 1.00
+        r.maxPortfolioRiskPct      := 0.025
+        r.maxCorrelatedRiskPct     := 0.018
+        r.maxPositionsPerTf        := 0
+        r.allowHedge               := true
+        r.minStopLossPct           := 0.0025
+        r.minRrRatio               := 1.50
+        r.dailyLossLimitPct        := 0.030
+        r.maxConsecutiveLosses     := 5
+        r.maxLeverage              := 5.0
+        r.maxFeeToRiskRatio        := 0.15
+    else if inRiskPreset == "Risk: Aggressive"
+        r.sizingMode               := "fixed"
+        r.riskPerTradePct          := 0.020
+        r.tfRiskMultiplier         := 1.00
+        r.maxPortfolioRiskPct      := 0.060
+        r.maxCorrelatedRiskPct     := 0.040
+        r.maxPositionsPerTf        := 0
+        r.allowHedge               := true
+        r.minStopLossPct           := 0.0025
+        r.minRrRatio               := 1.50
+        r.dailyLossLimitPct        := 0.040
+        r.maxConsecutiveLosses     := 6
+        r.maxLeverage              := 8.0
+        r.maxFeeToRiskRatio        := 0.15
+    r
+
+f_resolve_tick_size() =>
+    if inTickMode == "Custom Tick"
+        inCustomTick
+    else if inTickMode == "Auto (Binance BTC/ETH/Metals)"
+        string tk = str.upper(syminfo.ticker)
+        str.contains(tk, "BTC") ? 0.1 : (str.contains(tk, "ETH") or str.contains(tk, "XAU") or str.contains(tk, "XAG") ? 0.01 : syminfo.mintick)
+    else
+        syminfo.mintick
+
+f_resolve_step_and_min_notional() =>
+    float step = syminfo.mincontract > 0 ? syminfo.mincontract : 0.001
+    float minNot = 5.0
+    if inQtyStepMode == "Custom Step & MinNotional"
+        step := inCustomStep
+        minNot := inCustomMinNot
+    else if inQtyStepMode == "Auto (Binance BTC/ETH/Metals)"
+        string tk = str.upper(syminfo.ticker)
+        if str.contains(tk, "BTC") or str.contains(tk, "ETH")
+            step := 0.001
+            minNot := 100.0
+        else if str.contains(tk, "XAU") or str.contains(tk, "XAG")
+            step := 0.001
+            minNot := 5.0
+        else
+            step := syminfo.mincontract > 0 ? syminfo.mincontract : 0.001
+            minNot := 5.0
+    [step, minNot]
+
+f_round_tick(float px, float tick) =>
+    tick > 0.0 ? math.floor(px / tick + 0.5) * tick : px
+
+f_round_step_down(float val, float step) =>
+    step > 0.0 ? math.floor(val / step + 1e-12) * step : val
+
+// ==============================================================================
+// Incremental Indicators (1:1 match with quant_engine RollingEMA & RollingATR)
+// ==============================================================================
+type RollingEmaState
+    int period
+    float value
+    array<float> seed
+
+method update(RollingEmaState this, float price) =>
+    if this.period <= 0
+        float(na)
+    else if na(this.value)
+        array.push(this.seed, price)
+        if array.size(this.seed) > this.period
+            array.shift(this.seed)
+        if array.size(this.seed) == this.period
+            this.value := array.avg(this.seed)
+        this.value
+    else
+        float alpha = 2.0 / float(this.period + 1)
+        this.value := price * alpha + this.value * (1.0 - alpha)
+        this.value
+
+type RollingAtrState
+    int period
+    float value
+    float prevClose
+    array<float> seed
+
+method update(RollingAtrState this, float h, float l, float c) =>
+    float tr = na(this.prevClose) ? (h - l) : math.max(h - l, math.max(math.abs(h - this.prevClose), math.abs(l - this.prevClose)))
+    this.prevClose := c
+    if na(this.value)
+        array.push(this.seed, tr)
+        if array.size(this.seed) > this.period
+            array.shift(this.seed)
+        if array.size(this.seed) == this.period
+            this.value := array.avg(this.seed)
+        this.value
+    else
+        float p = float(this.period)
+        this.value := ((this.value * (p - 1.0)) + tr) / p
+        this.value
+
+// ==============================================================================
+// L0~L3 Data Structures
+// ==============================================================================
+type BarFeat
+    float o
+    float h
+    float l
+    float c
+    int   barIndex
+    int   tsCloseMs
+    float rangeVal
+    float bodyVal
+    float bodyRatio
+    float clv
+    float upperWickRatio
+    float lowerWickRatio
+    float atrRatio
+    float overlapPrev
+    bool  isBull
+    bool  isBear
+    bool  isBullTrendBar
+    bool  isBearTrendBar
+    bool  isDoji
+    bool  isInside
+    bool  isOutside
+    bool  isIi
+    bool  isIoi
+    bool  isBullGapBar
+    bool  isBearGapBar
+    bool  isClimax
+    bool  isTooSmall
+
+type SwingPoint
+    int   barIndex
+    int   tsCloseMs
+    float price
+    bool  isHigh
+    bool  isMajor
+
+type TrendLine
+    int   idx1
+    float price1
+    int   idx2
+    float price2
+    float slope
+
+method valueAt(TrendLine this, int idx) =>
+    this.price2 + this.slope * float(idx - this.idx2)
+
+type TradingRangeState
+    bool  active
+    float high
+    float low
+    float mid
+    float upperThird
+    float lowerThird
+    float heightAtr
+    int   barsInRange
+
+method height(TradingRangeState this) =>
+    math.max(0.0, this.high - this.low)
+
+method copy(TradingRangeState this) =>
+    TradingRangeState.new(this.active, this.high, this.low, this.mid, this.upperThird, this.lowerThird, this.heightAtr, this.barsInRange)
+
+type KeyLevel
+    string levelId
+    float  price
+    float  low
+    float  high
+    bool   isResistance
+    int    touchCount
+    string source
+
+type OpposingLevel
+    float  low
+    float  high
+    string source
+
+type ChartCtx
+    RollingEmaState ema20
+    RollingEmaState slowEma
+    RollingAtrState atr14
+    array<BarFeat>  features
+    array<float>    emaHistory
+    int   bullEmaGapCount
+    int   bearEmaGapCount
+    int   prevBullGapStreak
+    int   prevBearGapStreak
+    int   barsSinceBullGapStreak
+    int   barsSinceBearGapStreak
+    array<SwingPoint> minorHighs
+    array<SwingPoint> minorLows
+    array<SwingPoint> majorHighs
+    array<SwingPoint> majorLows
+    SwingPoint newMinorHigh = na
+    SwingPoint newMinorLow = na
+    SwingPoint newMajorHigh = na
+    SwingPoint newMajorLow = na
+    TrendLine bullTrendline = na
+    TrendLine bearTrendline = na
+    TrendLine bullChannelLine = na
+    TrendLine bearChannelLine = na
+    bool  bullTrendlineBroken = false
+    bool  bearTrendlineBroken = false
+    bool  bullChannelOvershoot = false
+    bool  bearChannelOvershoot = false
+    TradingRangeState tr
+    TradingRangeState prevTr
+    array<KeyLevel> keyLevels
+    int   trBarsCounter
+    int   levelSeq
+
+type CycleState
+    int    alwaysIn
+    int    cycle
+    string reason
+    int    consecBullTrend
+    int    consecBearTrend
+    int    barsSinceBreakout
+
+type BarCountState
+    int  hCount
+    int  lCount
+    bool hTriggeredNow
+    bool lTriggeredNow
+    int  pullbackBullLegs
+    int  pullbackBearLegs
+    int  bullPushCount
+    int  bearPushCount
+    bool h2SetupArmed
+    bool l2SetupArmed
+    bool inBullPb
+    bool inBearPb
+    bool bullPbReady
+    bool bearPbReady
+
+type SetupCandidate
+    int    setupType
+    int    side
+    int    entryOrderType
+    float  slAnchor
+    int    tradeStyle
+    float  priority
+    string rationaleCode
+    float  entryPriceHint
+    float  targetHint
+
+type TradePlan
+    string signalId
+    int    side
+    int    setupType
+    string setupTag
+    int    orderType
+    float  entryPrice
+    int    ttlBars
+    float  cancelPx
+    float  initialSl
+    bool   useFixedTp
+    float  tpPrice
+    float  partialTpPrice
+    float  partialClosePct
+    float  beTriggerR
+    float  beFeeBufferR
+    int    timeStopBars
+    float  evR
+    float  rewardR
+    float  pWin
+    float  priority
+
+type AccountState
+    float equity
+    float peakEquity
+    float dailyRealizedPnl
+    int   consecutiveLosses
+    bool  dailyHalted
+    int   currentDayUtc
+    array<float> recentRHistory
+
+type TrackedPosition
+    string id
+    int    side
+    int    setupType
+    string setupTag
+    int    state
+    float  initQty
+    float  remainingQty
+    float  closedQty
+    float  realizedNetPnl
+    float  plannedEntry
+    float  entryPriceFilled
+    float  initialSl
+    float  currentSl
+    float  cancelPx
+    int    ttlBars
+    bool   useFixedTp
+    float  tpPrice
+    float  partialTpPrice
+    float  partialQty
+    bool   partialTpFilled
+    bool   partialBeProcessed
+    bool   breakevenMoved
+    bool   trailingActivated
+    bool   moveToBeOnTrigger
+    int    barsWaited
+    int    barsHeld
+    int    openBarIdx
+    float  mfeR
+    float  maeR
+    float  bestCloseSinceEntry
+    int    consecutiveAdverseBars
+
+// ==============================================================================
+// L0: BarAnatomy
+// ==============================================================================
+f_analyze_bar(BarFeat prev, BarFeat prev2, int idx, int tsCloseMs, float o, float h, float l, float c, float atr, float ema, PaCfg cfg) =>
+    float rng = h - l
+    float body = math.abs(c - o)
+    float bodyRatio = rng > 0.0 ? (body / rng) : 0.0
+    float clv = rng > 0.0 ? ((c - l) / rng) : 0.5
+    float upperWick = rng > 0.0 ? (h - math.max(o, c)) : 0.0
+    float lowerWick = rng > 0.0 ? (math.min(o, c) - l) : 0.0
+    float upperWickRatio = rng > 0.0 ? (upperWick / rng) : 0.0
+    float lowerWickRatio = rng > 0.0 ? (lowerWick / rng) : 0.0
+    float atrRatio = (not na(atr) and atr > 0.0) ? (rng / atr) : 1.0
+
+    float overlapPrev = 0.0
+    bool isInside = false
+    bool isOutside = false
+    if not na(prev)
+        float ovHigh = math.min(h, prev.h)
+        float ovLow = math.max(l, prev.l)
+        float ovLen = math.max(0.0, ovHigh - ovLow)
+        float denom = math.min(rng, prev.rangeVal)
+        if denom > 0.0
+            overlapPrev := math.min(1.0, ovLen / denom)
+        else if rng == 0.0 and prev.rangeVal == 0.0 and c == prev.c
+            overlapPrev := 1.0
+        isInside := h <= prev.h and l >= prev.l
+        isOutside := h >= prev.h and l <= prev.l and (h > prev.h or l < prev.l)
+
+    bool isIi = isInside and (not na(prev) and prev.isInside)
+    bool isIoi = isInside and (not na(prev) and prev.isOutside) and (not na(prev2) and prev2.isInside)
+
+    bool isBull = c > o
+    bool isBear = c < o
+    float bearClvMax = 1.0 - cfg.trendBarClvMin
+    bool isBullTrendBar = isBull and bodyRatio >= cfg.trendBarBodyRatio and clv >= cfg.trendBarClvMin
+    bool isBearTrendBar = isBear and bodyRatio >= cfg.trendBarBodyRatio and clv <= bearClvMax
+    bool isDoji = bodyRatio <= cfg.dojiBodyRatio
+    bool isBullGapBar = not na(ema) and l > ema
+    bool isBearGapBar = not na(ema) and h < ema
+    bool isClimax = atrRatio >= cfg.climaxBarAtr
+    bool isTooSmall = atrRatio < cfg.minBarAtr
+
+    BarFeat.new(
+         o, h, l, c, idx, tsCloseMs, rng, body, bodyRatio, clv,
+         upperWickRatio, lowerWickRatio, atrRatio, overlapPrev,
+         isBull, isBear, isBullTrendBar, isBearTrendBar, isDoji,
+         isInside, isOutside, isIi, isIoi, isBullGapBar, isBearGapBar,
+         isClimax, isTooSmall
+     )
+
+// ==============================================================================
+// L1: ChartContext
+// ==============================================================================
+f_ema_slope_atr(ChartCtx ctx, PaCfg cfg) =>
+    float atr = ctx.atr14.value
+    int span = math.max(5, cfg.emaSlopeLookback)
+    int sz = array.size(ctx.emaHistory)
+    if na(atr) or atr <= 0.0 or sz < (span + 1)
+        0.0
+    else
+        float diff = array.get(ctx.emaHistory, sz - 1) - array.get(ctx.emaHistory, sz - 1 - span)
+        (diff / float(span)) / atr
+
+f_avg_recent_overlap(ChartCtx ctx) =>
+    int sz = array.size(ctx.features)
+    if sz < 5
+        0.0
+    else
+        int cnt = math.min(10, sz)
+        float acc = 0.0
+        for i = sz - cnt to sz - 1
+            acc += array.get(ctx.features, i).overlapPrev
+        acc / float(cnt)
+
+f_update_ema_gap_counts(ChartCtx ctx, BarFeat feat, PaCfg cfg) =>
+    if feat.isBullGapBar
+        ctx.bullEmaGapCount += 1
+    else
+        if ctx.bullEmaGapCount >= cfg.emaGapStreakMin
+            ctx.prevBullGapStreak := ctx.bullEmaGapCount
+            ctx.barsSinceBullGapStreak := 0
+        else
+            ctx.barsSinceBullGapStreak := math.min(999, ctx.barsSinceBullGapStreak + 1)
+        ctx.bullEmaGapCount := 0
+
+    if feat.isBearGapBar
+        ctx.bearEmaGapCount += 1
+    else
+        if ctx.bearEmaGapCount >= cfg.emaGapStreakMin
+            ctx.prevBearGapStreak := ctx.bearEmaGapCount
+            ctx.barsSinceBearGapStreak := 0
+        else
+            ctx.barsSinceBearGapStreak := math.min(999, ctx.barsSinceBearGapStreak + 1)
+        ctx.bearEmaGapCount := 0
+
+f_detect_swings(ChartCtx ctx, int lr, bool isMajor) =>
+    int winLen = 2 * lr + 1
+    int fsz = array.size(ctx.features)
+    if fsz >= winLen
+        int startIdx = fsz - winLen
+        BarFeat pivot = array.get(ctx.features, startIdx + lr)
+        bool allGe = true
+        bool anyGt = false
+        bool allLe = true
+        bool anyLt = false
+        for offset = 0 to winLen - 1
+            if offset != lr
+                BarFeat w = array.get(ctx.features, startIdx + offset)
+                if pivot.h < w.h
+                    allGe := false
+                if pivot.h > w.h
+                    anyGt := true
+                if pivot.l > w.l
+                    allLe := false
+                if pivot.l < w.l
+                    anyLt := true
+
+        if allGe and anyGt
+            SwingPoint spH = SwingPoint.new(pivot.barIndex, pivot.tsCloseMs, pivot.h, true, isMajor)
+            if isMajor
+                int msz = array.size(ctx.majorHighs)
+                if msz == 0 or array.get(ctx.majorHighs, msz - 1).barIndex != spH.barIndex
+                    array.push(ctx.majorHighs, spH)
+                    if array.size(ctx.majorHighs) > 16
+                        array.shift(ctx.majorHighs)
+                    ctx.newMajorHigh := spH
+            else
+                int msz = array.size(ctx.minorHighs)
+                if msz == 0 or array.get(ctx.minorHighs, msz - 1).barIndex != spH.barIndex
+                    array.push(ctx.minorHighs, spH)
+                    if array.size(ctx.minorHighs) > 20
+                        array.shift(ctx.minorHighs)
+                    ctx.newMinorHigh := spH
+
+        if allLe and anyLt
+            SwingPoint spL = SwingPoint.new(pivot.barIndex, pivot.tsCloseMs, pivot.l, false, isMajor)
+            if isMajor
+                int msz = array.size(ctx.majorLows)
+                if msz == 0 or array.get(ctx.majorLows, msz - 1).barIndex != spL.barIndex
+                    array.push(ctx.majorLows, spL)
+                    if array.size(ctx.majorLows) > 16
+                        array.shift(ctx.majorLows)
+                    ctx.newMajorLow := spL
+            else
+                int msz = array.size(ctx.minorLows)
+                if msz == 0 or array.get(ctx.minorLows, msz - 1).barIndex != spL.barIndex
+                    array.push(ctx.minorLows, spL)
+                    if array.size(ctx.minorLows) > 20
+                        array.shift(ctx.minorLows)
+                    ctx.newMinorLow := spL
+
+f_build_line(SwingPoint p1, SwingPoint p2) =>
+    int dx = p2.barIndex - p1.barIndex
+    TrendLine res = na
+    if dx > 0
+        res := TrendLine.new(p1.barIndex, p1.price, p2.barIndex, p2.price, (p2.price - p1.price) / float(dx))
+    res
+
+f_update_trendlines(ChartCtx ctx, BarFeat feat) =>
+    int idx = feat.barIndex
+    int mlSz = array.size(ctx.majorLows)
+    if mlSz >= 2
+        SwingPoint l1 = array.get(ctx.majorLows, mlSz - 2)
+        SwingPoint l2 = array.get(ctx.majorLows, mlSz - 1)
+        if l2.price > l1.price
+            ctx.bullTrendline := f_build_line(l1, l2)
+        if l2.price < l1.price
+            ctx.bearChannelLine := f_build_line(l1, l2)
+
+    int mhSz = array.size(ctx.majorHighs)
+    if mhSz >= 2
+        SwingPoint h1 = array.get(ctx.majorHighs, mhSz - 2)
+        SwingPoint h2 = array.get(ctx.majorHighs, mhSz - 1)
+        if h2.price > h1.price
+            ctx.bullChannelLine := f_build_line(h1, h2)
+        if h2.price < h1.price
+            ctx.bearTrendline := f_build_line(h1, h2)
+
+    ctx.bullTrendlineBroken  := (not na(ctx.bullTrendline)) and (feat.c < ctx.bullTrendline.valueAt(idx))
+    ctx.bearTrendlineBroken  := (not na(ctx.bearTrendline)) and (feat.c > ctx.bearTrendline.valueAt(idx))
+    ctx.bullChannelOvershoot := (not na(ctx.bullChannelLine)) and (feat.h > ctx.bullChannelLine.valueAt(idx))
+    ctx.bearChannelOvershoot := (not na(ctx.bearChannelLine)) and (feat.l < ctx.bearChannelLine.valueAt(idx))
+
+f_update_trading_range(ChartCtx ctx, float atr, PaCfg cfg) =>
+    int lookback = cfg.trLookback
+    int fsz = array.size(ctx.features)
+    if na(atr) or atr <= 0.0 or fsz < lookback
+        ctx.tr := TradingRangeState.new(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
+        ctx.trBarsCounter := 0
+    else
+        int startIdx = fsz - lookback
+        float boxHigh = array.get(ctx.features, startIdx).h
+        float boxLow  = array.get(ctx.features, startIdx).l
+        float sumOv   = 0.0
+        for i = startIdx to fsz - 1
+            BarFeat f = array.get(ctx.features, i)
+            boxHigh := math.max(boxHigh, f.h)
+            boxLow  := math.min(boxLow, f.l)
+            sumOv   += f.overlapPrev
+
+        float hgt = boxHigh - boxLow
+        float heightAtr = atr > 0.0 ? (hgt / atr) : 0.0
+        float avgOv = sumOv / float(lookback)
+        bool flatEma = math.abs(f_ema_slope_atr(ctx, cfg)) <= cfg.trEmaSlopeMaxAtr
+        float netMove = math.abs(array.get(ctx.features, fsz - 1).c - array.get(ctx.features, startIdx).o)
+        bool contained = hgt > 0.0 and (netMove / hgt) <= 0.55
+
+        // Strict parity: compares every bar's close in window against CURRENT bar's EMA20
+        float emaNow = ctx.ema20.value
+        int emaCrossings = 0
+        if not na(emaNow)
+            bool hasPrev = false
+            bool prevAbove = false
+            for i = startIdx to fsz - 1
+                bool curAbove = array.get(ctx.features, i).c >= emaNow
+                if hasPrev and curAbove != prevAbove
+                    emaCrossings += 1
+                prevAbove := curAbove
+                hasPrev := true
+
+        bool isTr = avgOv >= cfg.trOverlapThreshold and flatEma and contained and emaCrossings >= 2 and heightAtr >= 1.5 and heightAtr <= 12.0
+        float mid = (boxHigh + boxLow) / 2.0
+        float third = hgt / 3.0
+        if isTr
+            ctx.trBarsCounter += 1
+            ctx.tr := TradingRangeState.new(true, boxHigh, boxLow, mid, boxHigh - third, boxLow + third, heightAtr, ctx.trBarsCounter)
+        else
+            ctx.trBarsCounter := 0
+            ctx.tr := TradingRangeState.new(false, boxHigh, boxLow, mid, boxHigh - third, boxLow + third, heightAtr, 0)
+
+f_add_or_merge_level(ChartCtx ctx, float price, bool isRes, string source, float band) =>
+    float low = price - band
+    float high = price + band
+    bool merged = false
+    int ksz = array.size(ctx.keyLevels)
+    if ksz > 0
+        for i = 0 to ksz - 1
+            KeyLevel lvl = array.get(ctx.keyLevels, i)
+            if lvl.isResistance == isRes and lvl.low <= high and low <= lvl.high
+                lvl.touchCount += 1
+                lvl.low := math.min(lvl.low, low)
+                lvl.high := math.max(lvl.high, high)
+                lvl.price := (lvl.low + lvl.high) / 2.0
+                merged := true
+                break
+    if not merged
+        ctx.levelSeq += 1
+        array.push(ctx.keyLevels, KeyLevel.new(source + "_" + str.tostring(array.size(ctx.keyLevels) + 1), price, low, high, isRes, 1, source))
+
+f_update_key_levels(ChartCtx ctx, float atr) =>
+    if not na(atr) and atr > 0.0
+        float band = atr * 0.22
+        if not na(ctx.newMajorHigh)
+            f_add_or_merge_level(ctx, ctx.newMajorHigh.price, true, "MAJOR_SWING_HIGH", band)
+        if not na(ctx.newMajorLow)
+            f_add_or_merge_level(ctx, ctx.newMajorLow.price, false, "MAJOR_SWING_LOW", band)
+        while array.size(ctx.keyLevels) > 16
+            array.shift(ctx.keyLevels)
+
+f_ctx_on_bar(ChartCtx ctx, int idx, int tsCloseMs, float o, float h, float l, float c, PaCfg cfg) =>
+    ctx.prevTr := ctx.tr.copy()
+    ctx.newMinorHigh := na
+    ctx.newMinorLow  := na
+    ctx.newMajorHigh := na
+    ctx.newMajorLow  := na
+
+    float atr = ctx.atr14.update(h, l, c)
+    float ema = ctx.ema20.update(c)
+    if ctx.slowEma.period > 0
+        float _slowVal = ctx.slowEma.update(c)
+    if not na(ema)
+        array.push(ctx.emaHistory, ema)
+        if array.size(ctx.emaHistory) > 30
+            array.shift(ctx.emaHistory)
+
+    int fsz = array.size(ctx.features)
+    BarFeat prev  = na
+    BarFeat prev2 = na
+    if fsz >= 1
+        prev := array.get(ctx.features, fsz - 1)
+    if fsz >= 2
+        prev2 := array.get(ctx.features, fsz - 2)
+    BarFeat feat = f_analyze_bar(prev, prev2, idx, tsCloseMs, o, h, l, c, atr, ema, cfg)
+    array.push(ctx.features, feat)
+    if array.size(ctx.features) > 200
+        array.shift(ctx.features)
+
+    f_update_ema_gap_counts(ctx, feat, cfg)
+    f_detect_swings(ctx, cfg.minorSwingLr, false)
+    f_detect_swings(ctx, cfg.majorSwingLr, true)
+    f_update_trendlines(ctx, feat)
+    f_update_trading_range(ctx, atr, cfg)
+    f_update_key_levels(ctx, atr)
+    feat
+
+// ==============================================================================
+// Single-TF OpposingLevelProvider (1:1 levels.py)
+// ==============================================================================
+f_is_with_trend(int side, CycleState cs) =>
+    bool inTrendCycle = cs.cycle == CYC_BREAKOUT or cs.cycle == CYC_TIGHT_CHANNEL or cs.cycle == CYC_BROAD_CHANNEL
+    inTrendCycle and ((side == SIDE_LONG and cs.alwaysIn == AI_AIL) or (side == SIDE_SHORT and cs.alwaysIn == AI_AIS))
+
+f_nearest_opposing_level(ChartCtx ctx, PaCfg cfg, CycleState cs, int side, float entryPrice) =>
+    string mode = cfg.opposingCapMode
+    OpposingLevel best = na
+    if mode != "off"
+        bool skipWeakSwings = mode == "skip_with_trend" and f_is_with_trend(side, cs)
+        int minTouches = math.max(1, cfg.opposingMinTouches)
+        float bestDist = 1e30
+
+        if ctx.tr.active
+            float atr = nz(ctx.atr14.value, 0.0)
+            float pad = atr * 0.10
+            if side == SIDE_LONG and ctx.tr.high > entryPrice
+                float lowBand = ctx.tr.high - pad
+                float d = lowBand - entryPrice
+                if d < bestDist
+                    bestDist := d
+                    best := OpposingLevel.new(lowBand, ctx.tr.high + pad, "TR_HIGH")
+            else if side == SIDE_SHORT and ctx.tr.low < entryPrice
+                float highBand = ctx.tr.low + pad
+                float d = entryPrice - highBand
+                if d < bestDist
+                    bestDist := d
+                    best := OpposingLevel.new(ctx.tr.low - pad, highBand, "TR_LOW")
+
+        if mode != "tr_only"
+            int ksz = array.size(ctx.keyLevels)
+            if ksz > 0
+                for i = 0 to ksz - 1
+                    KeyLevel lvl = array.get(ctx.keyLevels, i)
+                    if skipWeakSwings and lvl.touchCount < minTouches
+                        continue
+                    if side == SIDE_LONG and lvl.isResistance and lvl.low > entryPrice
+                        float d = lvl.low - entryPrice
+                        if d < bestDist
+                            bestDist := d
+                            best := OpposingLevel.new(lvl.low, lvl.high, lvl.levelId)
+                    else if side == SIDE_SHORT and not lvl.isResistance and lvl.high < entryPrice
+                        float d = entryPrice - lvl.high
+                        if d < bestDist
+                            bestDist := d
+                            best := OpposingLevel.new(lvl.low, lvl.high, lvl.levelId)
+    best
+
+// ==============================================================================
+// L2: MarketCycleEngine (1:1 cycle.py)
+// ==============================================================================
+f_detect_barbwire(ChartCtx ctx, PaCfg cfg) =>
+    int n = cfg.barbwireLookback
+    int fsz = array.size(ctx.features)
+    float atr = ctx.atr14.value
+    if fsz < n or na(atr) or atr <= 0.0
+        false
+    else
+        int startIdx = fsz - n
+        int dojiCnt = 0
+        float sumOv = 0.0
+        float maxH = array.get(ctx.features, startIdx).h
+        float minL = array.get(ctx.features, startIdx).l
+        for i = startIdx to fsz - 1
+            BarFeat f = array.get(ctx.features, i)
+            if f.isDoji or f.bodyRatio <= 0.30
+                dojiCnt += 1
+            sumOv += f.overlapPrev
+            maxH := math.max(maxH, f.h)
+            minL := math.min(minL, f.l)
+        float avgOv = sumOv / float(n)
+        bool tightSpan = ((maxH - minL) / atr) <= 2.40
+        dojiCnt >= cfg.barbwireDojiCount and avgOv >= cfg.barbwireOverlapMin and tightSpan
+
+f_is_bull_breakout(BarFeat feat, ChartCtx ctx, int consecBull, PaCfg cfg) =>
+    float atr = ctx.atr14.value
+    bool singleBarOk = cfg.singleBarBoAtr > 0.0 and feat.isBullTrendBar and not feat.isClimax and not na(atr) and atr > 0.0 and feat.bodyVal >= (atr * cfg.singleBarBoAtr)
+    if consecBull < cfg.aiConsecTrendBars and not singleBarOk
+        false
+    else
+        float refHigh = na
+        int msz = array.size(ctx.minorHighs)
+        int fsz = array.size(ctx.features)
+        if msz > 0
+            refHigh := array.get(ctx.minorHighs, msz - 1).price
+        else if fsz >= 6
+            refHigh := array.get(ctx.features, fsz - 6).h
+            for i = fsz - 5 to fsz - 3
+                refHigh := math.max(refHigh, array.get(ctx.features, i).h)
+        not na(refHigh) and feat.c > refHigh
+
+f_is_bear_breakout(BarFeat feat, ChartCtx ctx, int consecBear, PaCfg cfg) =>
+    float atr = ctx.atr14.value
+    bool singleBarOk = cfg.singleBarBoAtr > 0.0 and feat.isBearTrendBar and not feat.isClimax and not na(atr) and atr > 0.0 and feat.bodyVal >= (atr * cfg.singleBarBoAtr)
+    if consecBear < cfg.aiConsecTrendBars and not singleBarOk
+        false
+    else
+        float refLow = na
+        int msz = array.size(ctx.minorLows)
+        int fsz = array.size(ctx.features)
+        if msz > 0
+            refLow := array.get(ctx.minorLows, msz - 1).price
+        else if fsz >= 6
+            refLow := array.get(ctx.features, fsz - 6).l
+            for i = fsz - 5 to fsz - 3
+                refLow := math.min(refLow, array.get(ctx.features, i).l)
+        not na(refLow) and feat.c < refLow
+
+f_is_tight_channel(ChartCtx ctx, int alwaysIn, PaCfg cfg) =>
+    float atr = ctx.atr14.value
+    int fsz = array.size(ctx.features)
+    if na(atr) or atr <= 0.0 or fsz < 8
+        false
+    else
+        float slope = f_ema_slope_atr(ctx, cfg)
+        if alwaysIn == AI_AIL
+            if ctx.bullEmaGapCount >= 5
+                true
+            else
+                float peak = array.get(ctx.features, fsz - 8).h
+                for i = fsz - 7 to fsz - 1
+                    peak := math.max(peak, array.get(ctx.features, i).h)
+                float pbDepth = (peak - array.get(ctx.features, fsz - 1).l) / atr
+                pbDepth <= cfg.tightChannelMaxPbAtr and slope >= 0.08
+        else if alwaysIn == AI_AIS
+            if ctx.bearEmaGapCount >= 5
+                true
+            else
+                float trough = array.get(ctx.features, fsz - 8).l
+                for i = fsz - 7 to fsz - 1
+                    trough := math.min(trough, array.get(ctx.features, i).l)
+                float pbDepth = (array.get(ctx.features, fsz - 1).h - trough) / atr
+                pbDepth <= cfg.tightChannelMaxPbAtr and slope <= -0.08
+        else
+            false
+
+f_update_cycle(CycleState cs, BarFeat feat, ChartCtx ctx, PaCfg cfg) =>
+    if feat.isBullTrendBar
+        cs.consecBullTrend += 1
+        cs.consecBearTrend := 0
+    else if feat.isBearTrendBar
+        cs.consecBearTrend += 1
+        cs.consecBullTrend := 0
+    else
+        cs.consecBullTrend := 0
+        cs.consecBearTrend := 0
+
+    bool isBarbwire = f_detect_barbwire(ctx, cfg)
+    int prevAi = cs.alwaysIn
+    string aiReason = ""
+    bool isBullBo = f_is_bull_breakout(feat, ctx, cs.consecBullTrend, cfg)
+    bool isBearBo = f_is_bear_breakout(feat, ctx, cs.consecBearTrend, cfg)
+
+    int mlSz = array.size(ctx.majorLows)
+    int mhSz = array.size(ctx.majorHighs)
+    bool bullHlIntact = cs.alwaysIn == AI_AIL and mlSz >= 2 and array.get(ctx.majorLows, mlSz - 1).price > array.get(ctx.majorLows, mlSz - 2).price and feat.c >= array.get(ctx.majorLows, mlSz - 1).price
+    bool bearLhIntact = cs.alwaysIn == AI_AIS and mhSz >= 2 and array.get(ctx.majorHighs, mhSz - 1).price < array.get(ctx.majorHighs, mhSz - 2).price and feat.c <= array.get(ctx.majorHighs, mhSz - 1).price
+
+    float emaNow = ctx.ema20.value
+    float slowNow = ctx.slowEma.value
+    if cfg.preserveAiWithSlowEma and not na(slowNow) and not na(emaNow)
+        if cs.alwaysIn == AI_AIL and emaNow > slowNow and feat.c > slowNow
+            bullHlIntact := true
+        else if cs.alwaysIn == AI_AIS and emaNow < slowNow and feat.c < slowNow
+            bearLhIntact := true
+
+    if isBullBo
+        cs.alwaysIn := AI_AIL
+        cs.barsSinceBreakout := 0
+        aiReason := "Bull Breakout -> AIL"
+    else if isBearBo
+        cs.alwaysIn := AI_AIS
+        cs.barsSinceBreakout := 0
+        aiReason := "Bear Breakout -> AIS"
+    else
+        cs.barsSinceBreakout := math.min(999, cs.barsSinceBreakout + 1)
+        if isBarbwire
+            cs.alwaysIn := AI_NEUTRAL
+            aiReason := "Barbwire -> NEUTRAL"
+        else if ctx.tr.active and not bullHlIntact and not bearLhIntact
+            cs.alwaysIn := AI_NEUTRAL
+            aiReason := "Trading Range -> NEUTRAL"
+
+    int prevCycle = cs.cycle
+    string reason = cs.reason
+    int newCycle = CYC_TRADING_RANGE
+    float slope = f_ema_slope_atr(ctx, cfg)
+
+    if isBarbwire
+        newCycle := CYC_BARBWIRE
+        reason := "BARBWIRE"
+    else if isBullBo or isBearBo
+        newCycle := CYC_BREAKOUT
+        reason := aiReason
+    else if ctx.tr.active and not bullHlIntact and not bearLhIntact
+        newCycle := CYC_TRADING_RANGE
+        reason := "TRADING_RANGE"
+    else if cs.alwaysIn == AI_AIL or cs.alwaysIn == AI_AIS
+        if f_is_tight_channel(ctx, cs.alwaysIn, cfg) and not ctx.tr.active
+            newCycle := CYC_TIGHT_CHANNEL
+            reason := "TIGHT_CHANNEL"
+        else
+            newCycle := CYC_BROAD_CHANNEL
+            reason := "BROAD_CHANNEL"
+    else
+        if slope >= 0.12 and not na(emaNow) and feat.c > emaNow
+            cs.alwaysIn := AI_AIL
+            newCycle := CYC_BROAD_CHANNEL
+            reason := "EMA Slope Bull -> BROAD_CHANNEL"
+        else if slope <= -0.12 and not na(emaNow) and feat.c < emaNow
+            cs.alwaysIn := AI_AIS
+            newCycle := CYC_BROAD_CHANNEL
+            reason := "EMA Slope Bear -> BROAD_CHANNEL"
+        else
+            newCycle := CYC_TRADING_RANGE
+            reason := "Neutral -> TRADING_RANGE"
+
+    if newCycle != prevCycle or cs.alwaysIn != prevAi
+        cs.reason := reason
+    cs.cycle := newCycle
+    cs
+
+// ==============================================================================
+// L3: BarCounter (1:1 bar_count.py)
+// ==============================================================================
+f_count_rising_swings(array<SwingPoint> swings) =>
+    int n = array.size(swings)
+    if n == 0
+        0
+    else
+        int cnt = 1
+        if n > 1
+            for k = 0 to n - 2
+                int idx = n - 1 - k
+                if array.get(swings, idx).price > array.get(swings, idx - 1).price
+                    cnt += 1
+                else
+                    break
+        cnt
+
+f_count_falling_swings(array<SwingPoint> swings) =>
+    int n = array.size(swings)
+    if n == 0
+        0
+    else
+        int cnt = 1
+        if n > 1
+            for k = 0 to n - 2
+                int idx = n - 1 - k
+                if array.get(swings, idx).price < array.get(swings, idx - 1).price
+                    cnt += 1
+                else
+                    break
+        cnt
+
+f_update_bar_counter(BarCountState bc, BarFeat feat, ChartCtx ctx) =>
+    int fsz = array.size(ctx.features)
+    if fsz < 2
+        bc.hTriggeredNow := false
+        bc.lTriggeredNow := false
+        bc
+    else
+        BarFeat prev = array.get(ctx.features, fsz - 2)
+        int priorCount = fsz - 1
+        int winCnt = math.min(12, priorCount)
+        int winStart = priorCount - winCnt
+        float localHigh = array.get(ctx.features, winStart).h
+        float localLow  = array.get(ctx.features, winStart).l
+        for i = winStart to priorCount - 1
+            BarFeat b = array.get(ctx.features, i)
+            localHigh := math.max(localHigh, b.h)
+            localLow  := math.min(localLow, b.l)
+
+        bool hTriggered = false
+        bool lTriggered = false
+
+        // Bull pullback H1/H2/H3
+        if feat.h > localHigh
+            bc.hCount := 0
+            bc.inBullPb := false
+            bc.bullPbReady := false
+            bc.pullbackBullLegs := 0
+        else
+            if feat.l < prev.l or feat.isBear or feat.h <= prev.h
+                if not bc.inBullPb
+                    bc.inBullPb := true
+                if not bc.bullPbReady and (feat.l < prev.l or feat.isBear)
+                    bc.bullPbReady := true
+                    bc.pullbackBullLegs += 1
+            if bc.inBullPb and bc.bullPbReady and feat.h > prev.h
+                bc.hCount += 1
+                hTriggered := true
+                bc.bullPbReady := false
+
+        // Bear pullback L1/L2/L3
+        if feat.l < localLow
+            bc.lCount := 0
+            bc.inBearPb := false
+            bc.bearPbReady := false
+            bc.pullbackBearLegs := 0
+        else
+            if feat.h > prev.h or feat.isBull or feat.l >= prev.l
+                if not bc.inBearPb
+                    bc.inBearPb := true
+                if not bc.bearPbReady and (feat.h > prev.h or feat.isBull)
+                    bc.bearPbReady := true
+                    bc.pullbackBearLegs += 1
+            if bc.inBearPb and bc.bearPbReady and feat.l < prev.l
+                bc.lCount += 1
+                lTriggered := true
+                bc.bearPbReady := false
+
+        bc.hTriggeredNow := hTriggered
+        bc.lTriggeredNow := lTriggered
+        bc.bullPushCount := f_count_rising_swings(ctx.minorHighs)
+        bc.bearPushCount := f_count_falling_swings(ctx.minorLows)
+        bc.h2SetupArmed := bc.inBullPb and bc.hCount == 1 and bc.bullPbReady
+        bc.l2SetupArmed := bc.inBearPb and bc.lCount == 1 and bc.bearPbReady
+        bc
+
+// ==============================================================================
+// L4: Universal Brooks Discipline & 12 Pluggable Setup Detectors
+// ==============================================================================
+f_is_valid_signal_bar(BarFeat feat, int side, PaCfg cfg) =>
+    if feat.rangeVal <= 0.0 or feat.isClimax or feat.isTooSmall
+        false
+    else if side == SIDE_LONG
+        bool strongBull = feat.isBull and feat.clv >= cfg.signalBarClvMin and feat.bodyRatio >= 0.30
+        bool pinBull = feat.lowerWickRatio >= 0.45 and feat.clv >= 0.55 and not feat.isBearTrendBar
+        strongBull or pinBull
+    else
+        float bearClvMax = 1.0 - cfg.signalBarClvMin
+        bool strongBear = feat.isBear and feat.clv <= bearClvMax and feat.bodyRatio >= 0.30
+        bool pinBear = feat.upperWickRatio >= 0.45 and feat.clv <= 0.45 and not feat.isBullTrendBar
+        strongBear or pinBear
+
+f_passes_trend_stack_filter(BarFeat feat, ChartCtx ctx, PaCfg cfg, int side, bool allowCounterTrendMtr) =>
+    bool ok = true
+    float slowEma = ctx.slowEma.value
+    float emaNow = ctx.ema20.value
+    if not na(slowEma) and (cfg.slowEmaFilterMode == "all" or cfg.slowEmaFilterMode == "trend_only")
+        bool applyFilter = cfg.slowEmaFilterMode == "all" or not allowCounterTrendMtr
+        if applyFilter
+            if side == SIDE_LONG and feat.c < slowEma
+                ok := false
+            if side == SIDE_SHORT and feat.c > slowEma
+                ok := false
+            if ok and cfg.slowEmaAlignEma20 and not na(emaNow)
+                if side == SIDE_LONG and emaNow < slowEma
+                    ok := false
+                if side == SIDE_SHORT and emaNow > slowEma
+                    ok := false
+    if ok and cfg.minEmaSlopeAtr > 0.0 and not allowCounterTrendMtr
+        float slope = f_ema_slope_atr(ctx, cfg)
+        if side == SIDE_LONG and slope < cfg.minEmaSlopeAtr
+            ok := false
+        if side == SIDE_SHORT and slope > -cfg.minEmaSlopeAtr
+            ok := false
+    ok
+
+f_passes_brooks_discipline(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg, int side, bool allowCounterTrendMtr) =>
+    bool ok = true
+    if cs.cycle == CYC_BARBWIRE
+        ok := false
+    if ok and not f_is_valid_signal_bar(feat, side, cfg)
+        ok := false
+    if ok and ctx.tr.active and ctx.tr.height() > 0.0
+        bool inTrendCycle = cs.cycle == CYC_BREAKOUT or cs.cycle == CYC_TIGHT_CHANNEL or cs.cycle == CYC_BROAD_CHANNEL
+        bool alignedAi = (side == SIDE_LONG and cs.alwaysIn == AI_AIL) or (side == SIDE_SHORT and cs.alwaysIn == AI_AIS)
+        bool alignedTrend = cfg.trDisciplineMode == "relaxed" and inTrendCycle and alignedAi
+        if not alignedTrend
+            if side == SIDE_LONG and feat.c >= ctx.tr.lowerThird
+                ok := false
+            if side == SIDE_SHORT and feat.c <= ctx.tr.upperThird
+                ok := false
+    if ok and not allowCounterTrendMtr and (cs.cycle == CYC_BREAKOUT or cs.cycle == CYC_TIGHT_CHANNEL)
+        if side == SIDE_LONG and cs.alwaysIn == AI_AIS
+            ok := false
+        if side == SIDE_SHORT and cs.alwaysIn == AI_AIL
+            ok := false
+    if ok and not f_passes_trend_stack_filter(feat, ctx, cfg, side, allowCounterTrendMtr)
+        ok := false
+    ok
+
+f_is_overextended_from_ema(BarFeat feat, ChartCtx ctx, PaCfg cfg, int side) =>
+    if cfg.maxEmaDistAtr <= 0.0
+        false
+    else
+        float ema = ctx.ema20.value
+        float atr = ctx.atr14.value
+        if na(ema) or na(atr) or atr <= 0.0
+            false
+        else if side == SIDE_LONG
+            (feat.c - ema) > (atr * cfg.maxEmaDistAtr)
+        else
+            (ema - feat.c) > (atr * cfg.maxEmaDistAtr)
+
+// Setup 1: H2_L2_EMA
+f_detect_h2_l2_ema(BarFeat feat, ChartCtx ctx, CycleState cs, BarCountState bc, PaCfg cfg) =>
+    SetupCandidate cand = na
+    if cs.cycle == CYC_BROAD_CHANNEL or cs.cycle == CYC_TIGHT_CHANNEL
+        float ema = ctx.ema20.value
+        float atr = ctx.atr14.value
+        if not na(ema) and not na(atr) and atr > 0.0
+            int fsz = array.size(ctx.features)
+            int recCnt = math.min(3, fsz)
+            int recStart = fsz - recCnt
+            float nearDist = atr * cfg.h2NearEmaAtr
+            bool hValid = bc.hCount == 2 or (cfg.enableH3L3Flag and bc.hCount == 3)
+            bool h2Ready = bc.h2SetupArmed or (hValid and bc.hTriggeredNow)
+            if cs.alwaysIn == AI_AIL and h2Ready
+                bool touched = false
+                float pbLow = array.get(ctx.features, recStart).l
+                for i = recStart to fsz - 1
+                    BarFeat bf = array.get(ctx.features, i)
+                    if math.abs(bf.l - ema) <= nearDist or bf.l <= ema
+                        touched := true
+                    pbLow := math.min(pbLow, bf.l)
+                if touched and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, false)
+                    cand := SetupCandidate.new(SETUP_H2_L2_EMA, SIDE_LONG, ORD_STOP_MARKET, pbLow, STYLE_SWING, 0.93, "H2_EMA_PULLBACK", na, na)
+            if na(cand)
+                bool lValid = bc.lCount == 2 or (cfg.enableH3L3Flag and bc.lCount == 3)
+                bool l2Ready = bc.l2SetupArmed or (lValid and bc.lTriggeredNow)
+                if cs.alwaysIn == AI_AIS and l2Ready
+                    bool touched = false
+                    float pbHigh = array.get(ctx.features, recStart).h
+                    for i = recStart to fsz - 1
+                        BarFeat bf = array.get(ctx.features, i)
+                        if math.abs(bf.h - ema) <= nearDist or bf.h >= ema
+                            touched := true
+                        pbHigh := math.max(pbHigh, bf.h)
+                    if touched and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, false)
+                        cand := SetupCandidate.new(SETUP_H2_L2_EMA, SIDE_SHORT, ORD_STOP_MARKET, pbHigh, STYLE_SWING, 0.93, "L2_EMA_PULLBACK", na, na)
+    cand
+
+// Setup 2: H1_L1_TIGHT
+f_detect_h1_l1_tight(BarFeat feat, ChartCtx ctx, CycleState cs, BarCountState bc, PaCfg cfg) =>
+    SetupCandidate cand = na
+    if (cs.cycle == CYC_TIGHT_CHANNEL or cs.cycle == CYC_BREAKOUT) and cs.barsSinceBreakout <= cfg.h1MaxBarsSinceBo
+        float ema = ctx.ema20.value
+        if not na(ema)
+            if cs.alwaysIn == AI_AIL and bc.hCount == 1 and bc.hTriggeredNow and feat.l > ema and ctx.bullEmaGapCount >= 2 and not f_is_overextended_from_ema(feat, ctx, cfg, SIDE_LONG) and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, false)
+                cand := SetupCandidate.new(SETUP_H1_L1_TIGHT, SIDE_LONG, ORD_STOP_MARKET, feat.l, STYLE_SCALP, 0.88, "H1_TIGHT_CHANNEL", na, na)
+            else if cs.alwaysIn == AI_AIS and bc.lCount == 1 and bc.lTriggeredNow and feat.h < ema and ctx.bearEmaGapCount >= 2 and not f_is_overextended_from_ema(feat, ctx, cfg, SIDE_SHORT) and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, false)
+                cand := SetupCandidate.new(SETUP_H1_L1_TIGHT, SIDE_SHORT, ORD_STOP_MARKET, feat.h, STYLE_SCALP, 0.88, "L1_TIGHT_CHANNEL", na, na)
+    cand
+
+// Setup 3: FIRST_EMA_GAP
+f_detect_first_ema_gap(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg) =>
+    SetupCandidate cand = na
+    float ema = ctx.ema20.value
+    if not na(ema)
+        if ctx.prevBullGapStreak >= cfg.emaGapStreakMin and ctx.barsSinceBullGapStreak <= 3 and feat.l <= ema and feat.c >= ema and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, false)
+            cand := SetupCandidate.new(SETUP_FIRST_EMA_GAP, SIDE_LONG, ORD_STOP_MARKET, feat.l, STYLE_SWING, 0.95, "FIRST_EMA_GAP_BULL", na, na)
+        else if ctx.prevBearGapStreak >= cfg.emaGapStreakMin and ctx.barsSinceBearGapStreak <= 3 and feat.h >= ema and feat.c <= ema and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, false)
+            cand := SetupCandidate.new(SETUP_FIRST_EMA_GAP, SIDE_SHORT, ORD_STOP_MARKET, feat.h, STYLE_SWING, 0.95, "FIRST_EMA_GAP_BEAR", na, na)
+    cand
+
+// Setup 4: BREAKOUT_PULLBACK
+f_detect_breakout_pullback(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg, array<int> consumedHighs, array<int> consumedLows) =>
+    SetupCandidate cand = na
+    bool validCyc = cs.cycle == CYC_BREAKOUT or cs.cycle == CYC_TIGHT_CHANNEL or cs.cycle == CYC_BROAD_CHANNEL
+    float atr = ctx.atr14.value
+    int fsz = array.size(ctx.features)
+    if validCyc and not na(atr) and atr > 0.0 and fsz >= 9
+        float minBoClear = atr * cfg.boPbMinBreakAtr
+        int recStart = fsz - 9
+        int recEnd   = fsz - 2
+
+        if cs.alwaysIn == AI_AIL and array.size(ctx.majorHighs) > 0
+            SwingPoint sw = array.get(ctx.majorHighs, array.size(ctx.majorHighs) - 1)
+            if not array.includes(consumedHighs, sw.barIndex)
+                float boLvl = sw.price
+                bool strongBo = false
+                for i = recStart to recEnd
+                    BarFeat rf = array.get(ctx.features, i)
+                    if rf.isBullTrendBar and (rf.c - boLvl) >= minBoClear
+                        strongBo := true
+                        break
+                bool retestedHold = math.abs(feat.l - boLvl) <= atr * 0.80 and feat.c > boLvl and feat.l >= boLvl - atr * 0.30 and feat.clv >= 0.65
+                if strongBo and retestedHold and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, false)
+                    array.push(consumedHighs, sw.barIndex)
+                    if array.size(consumedHighs) > 500
+                        array.shift(consumedHighs)
+                    cand := SetupCandidate.new(SETUP_BREAKOUT_PULLBACK, SIDE_LONG, ORD_STOP_MARKET, math.min(feat.l, boLvl), STYLE_SWING, 0.90, "BREAKOUT_PULLBACK_LONG", na, na)
+
+        if na(cand) and cs.alwaysIn == AI_AIS and array.size(ctx.majorLows) > 0
+            SwingPoint sw = array.get(ctx.majorLows, array.size(ctx.majorLows) - 1)
+            if not array.includes(consumedLows, sw.barIndex)
+                float boLvl = sw.price
+                bool strongBo = false
+                for i = recStart to recEnd
+                    BarFeat rf = array.get(ctx.features, i)
+                    if rf.isBearTrendBar and (boLvl - rf.c) >= minBoClear
+                        strongBo := true
+                        break
+                bool retestedHold = math.abs(feat.h - boLvl) <= atr * 0.80 and feat.c < boLvl and feat.h <= boLvl + atr * 0.30 and feat.clv <= 0.35
+                if strongBo and retestedHold and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, false)
+                    array.push(consumedLows, sw.barIndex)
+                    if array.size(consumedLows) > 500
+                        array.shift(consumedLows)
+                    cand := SetupCandidate.new(SETUP_BREAKOUT_PULLBACK, SIDE_SHORT, ORD_STOP_MARKET, math.max(feat.h, boLvl), STYLE_SWING, 0.90, "BREAKOUT_PULLBACK_SHORT", na, na)
+    cand
+
+// Setup 5: FAILED_BREAKOUT
+f_detect_failed_breakout(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg) =>
+    SetupCandidate cand = na
+    int fsz = array.size(ctx.features)
+    if cs.cycle == CYC_TRADING_RANGE and ctx.tr.active and ctx.tr.height() > 0.0 and fsz >= 6
+        int startIdx = math.max(0, fsz - cfg.trLookback)
+        int endIdx   = fsz - 3 // excludes last 2 bars
+        int priorLen = endIdx - startIdx + 1
+        if priorLen >= 8
+            float refHigh = array.get(ctx.features, startIdx).h
+            float refLow  = array.get(ctx.features, startIdx).l
+            for i = startIdx to endIdx
+                BarFeat bf = array.get(ctx.features, i)
+                refHigh := math.max(refHigh, bf.h)
+                refLow  := math.min(refLow, bf.l)
+            BarFeat bPrev = array.get(ctx.features, fsz - 2)
+            float sweepHigh = math.max(bPrev.h, feat.h)
+            float sweepLow  = math.min(bPrev.l, feat.l)
+            if sweepHigh > refHigh and feat.c < refHigh and feat.clv <= 0.35 and feat.atrRatio >= cfg.fboMinRangeAtr and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, false)
+                cand := SetupCandidate.new(SETUP_FAILED_BREAKOUT, SIDE_SHORT, ORD_STOP_MARKET, sweepHigh, STYLE_SCALP, 0.91, "FAILED_BO_HIGH_SHORT", na, refLow)
+            else if sweepLow < refLow and feat.c > refLow and feat.clv >= 0.65 and feat.atrRatio >= cfg.fboMinRangeAtr and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, false)
+                cand := SetupCandidate.new(SETUP_FAILED_BREAKOUT, SIDE_LONG, ORD_STOP_MARKET, sweepLow, STYLE_SCALP, 0.91, "FAILED_BO_LOW_LONG", na, refHigh)
+    cand
+
+// Setup 6: TR_FADE
+f_detect_tr_fade(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg) =>
+    SetupCandidate cand = na
+    if cs.cycle == CYC_TRADING_RANGE and ctx.tr.active and ctx.tr.height() > 0.0 and ctx.tr.barsInRange >= 4
+        int fsz = array.size(ctx.features)
+        int recCnt = math.min(3, fsz)
+        int recStart = fsz - recCnt
+        float trHgt = ctx.tr.height()
+        if feat.c < ctx.tr.lowerThird and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, false)
+            float limitPx = (feat.o + feat.c) / 2.0
+            float slAnchor = math.min(feat.l, ctx.tr.low)
+            float slPct = limitPx > 0.0 ? (math.abs(limitPx - slAnchor) / limitPx) : 0.0
+            bool sweptLow = false
+            for i = recStart to fsz - 1
+                if array.get(ctx.features, i).l <= ctx.tr.low + trHgt * 0.08
+                    sweptLow := true
+                    break
+            if sweptLow and slPct >= 0.0055
+                cand := SetupCandidate.new(SETUP_TR_FADE, SIDE_LONG, ORD_LIMIT, slAnchor, STYLE_SCALP, 0.84, "TR_FADE_LOWER_THIRD_LONG", limitPx, ctx.tr.upperThird)
+        if na(cand) and feat.c > ctx.tr.upperThird and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, false)
+            float limitPx = (feat.o + feat.c) / 2.0
+            float slAnchor = math.max(feat.h, ctx.tr.high)
+            float slPct = limitPx > 0.0 ? (math.abs(slAnchor - limitPx) / limitPx) : 0.0
+            bool sweptHigh = false
+            for i = recStart to fsz - 1
+                if array.get(ctx.features, i).h >= ctx.tr.high - trHgt * 0.08
+                    sweptHigh := true
+                    break
+            if sweptHigh and slPct >= 0.0055
+                cand := SetupCandidate.new(SETUP_TR_FADE, SIDE_SHORT, ORD_LIMIT, slAnchor, STYLE_SCALP, 0.84, "TR_FADE_UPPER_THIRD_SHORT", limitPx, ctx.tr.lowerThird)
+    cand
+
+// Setup 7: WEDGE_REVERSAL
+f_detect_wedge_reversal(BarFeat feat, ChartCtx ctx, CycleState cs, BarCountState bc, PaCfg cfg) =>
+    SetupCandidate cand = na
+    if cs.cycle == CYC_BROAD_CHANNEL or cs.cycle == CYC_TRADING_RANGE
+        if bc.bullPushCount >= 3 and ctx.bullChannelOvershoot and feat.clv <= 0.35 and feat.atrRatio >= 0.35 and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, false)
+            int msz = array.size(ctx.minorLows)
+            float target = msz > 0 ? array.get(ctx.minorLows, msz - 1).price : na
+            cand := SetupCandidate.new(SETUP_WEDGE_REVERSAL, SIDE_SHORT, ORD_STOP_MARKET, feat.h, STYLE_SWING, 0.86, "WEDGE_TOP_SHORT", na, target)
+        else if bc.bearPushCount >= 3 and ctx.bearChannelOvershoot and feat.clv >= 0.65 and feat.atrRatio >= 0.35 and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, false)
+            int msz = array.size(ctx.minorHighs)
+            float target = msz > 0 ? array.get(ctx.minorHighs, msz - 1).price : na
+            cand := SetupCandidate.new(SETUP_WEDGE_REVERSAL, SIDE_LONG, ORD_STOP_MARKET, feat.l, STYLE_SWING, 0.86, "WEDGE_BOTTOM_LONG", na, target)
+    cand
+
+// Setup 8: DOUBLE_TOP_BOTTOM
+f_detect_double_top_bottom(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg) =>
+    SetupCandidate cand = na
+    float atr = ctx.atr14.value
+    if (cs.cycle == CYC_TRADING_RANGE or cs.cycle == CYC_BROAD_CHANNEL) and not na(atr) and atr > 0.0
+        float tol = atr * 0.50
+        int mlSz = array.size(ctx.minorLows)
+        if mlSz > 0
+            SwingPoint prevLow = array.get(ctx.minorLows, mlSz - 1)
+            if (feat.barIndex - prevLow.barIndex) >= 3
+                bool exactDb = math.abs(feat.l - prevLow.price) <= tol
+                bool hlDb = cs.alwaysIn == AI_AIL and prevLow.price < feat.l and feat.l <= prevLow.price + atr * 0.80
+                if (exactDb or hlDb) and feat.clv >= 0.65 and feat.atrRatio >= 0.35 and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, false)
+                    cand := SetupCandidate.new(SETUP_DOUBLE_TOP_BOTTOM, SIDE_LONG, ORD_STOP_MARKET, math.min(feat.l, prevLow.price), STYLE_SWING, 0.85, "DOUBLE_BOTTOM_LONG", na, na)
+        int mhSz = array.size(ctx.minorHighs)
+        if na(cand) and mhSz > 0
+            SwingPoint prevHigh = array.get(ctx.minorHighs, mhSz - 1)
+            if (feat.barIndex - prevHigh.barIndex) >= 3
+                bool exactDt = math.abs(feat.h - prevHigh.price) <= tol
+                bool lhDt = cs.alwaysIn == AI_AIS and prevHigh.price - atr * 0.80 <= feat.h and feat.h < prevHigh.price
+                if (exactDt or lhDt) and feat.clv <= 0.35 and feat.atrRatio >= 0.35 and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, false)
+                    cand := SetupCandidate.new(SETUP_DOUBLE_TOP_BOTTOM, SIDE_SHORT, ORD_STOP_MARKET, math.max(feat.h, prevHigh.price), STYLE_SWING, 0.85, "DOUBLE_TOP_SHORT", na, na)
+    cand
+
+// Setup 9: MTR
+f_detect_mtr(BarFeat feat, ChartCtx ctx, CycleState cs, BarCountState bc, PaCfg cfg) =>
+    SetupCandidate cand = na
+    if cs.cycle != CYC_BARBWIRE
+        float atr = nz(ctx.atr14.value, 0.0)
+        float tol = atr * 0.20
+        int fsz = array.size(ctx.features)
+        int recCnt = math.min(5, fsz)
+        int recStart = fsz - recCnt
+
+        bool l2Ready = bc.l2SetupArmed or (bc.lCount >= 2 and bc.lTriggeredNow)
+        if ctx.bullTrendlineBroken and l2Ready and array.size(ctx.majorHighs) >= 1
+            float mhPx = array.get(ctx.majorHighs, array.size(ctx.majorHighs) - 1).price
+            if feat.h <= (mhPx + tol) and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, true)
+                float retestPeak = feat.h
+                for i = recStart to fsz - 1
+                    retestPeak := math.max(retestPeak, array.get(ctx.features, i).h)
+                cand := SetupCandidate.new(SETUP_MTR, SIDE_SHORT, ORD_STOP_MARKET, math.max(feat.h, retestPeak), STYLE_SWING, 0.94, "MTR_BEAR_SECOND_ENTRY", na, na)
+
+        bool h2Ready = bc.h2SetupArmed or (bc.hCount >= 2 and bc.hTriggeredNow)
+        if na(cand) and ctx.bearTrendlineBroken and h2Ready and array.size(ctx.majorLows) >= 1
+            float mlPx = array.get(ctx.majorLows, array.size(ctx.majorLows) - 1).price
+            if feat.l >= (mlPx - tol) and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, true)
+                float retestTrough = feat.l
+                for i = recStart to fsz - 1
+                    retestTrough := math.min(retestTrough, array.get(ctx.features, i).l)
+                cand := SetupCandidate.new(SETUP_MTR, SIDE_LONG, ORD_STOP_MARKET, math.min(feat.l, retestTrough), STYLE_SWING, 0.94, "MTR_BULL_SECOND_ENTRY", na, na)
+    cand
+
+// Setup 10: BO_FOLLOW_THROUGH
+f_detect_bo_follow_through(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg) =>
+    SetupCandidate cand = na
+    float atr = ctx.atr14.value
+    int fsz = array.size(ctx.features)
+    if cs.cycle == CYC_BREAKOUT and cs.barsSinceBreakout <= 1 and not na(atr) and atr > 0.0 and fsz >= 4
+        int rec3Start = fsz - 3
+        if cs.alwaysIn == AI_AIL and feat.isBullTrendBar and not feat.isClimax and not f_is_overextended_from_ema(feat, ctx, cfg, SIDE_LONG)
+            float refHigh = na
+            int msz = array.size(ctx.minorHighs)
+            if msz > 0
+                refHigh := array.get(ctx.minorHighs, msz - 1).price
+            else
+                int fbStart = math.max(0, fsz - 6)
+                int fbEnd   = fsz - 3
+                refHigh := array.get(ctx.features, fbStart).h
+                for i = fbStart to fbEnd
+                    refHigh := math.max(refHigh, array.get(ctx.features, i).h)
+            if feat.c > refHigh and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, false)
+                float impulseLow = array.get(ctx.features, rec3Start).l
+                for i = rec3Start to fsz - 1
+                    impulseLow := math.min(impulseLow, array.get(ctx.features, i).l)
+                float targetHint = cfg.useMeasuredMoveTarget ? (feat.c + math.max(atr, feat.h - impulseLow)) : na
+                cand := SetupCandidate.new(SETUP_BO_FOLLOW_THROUGH, SIDE_LONG, ORD_STOP_MARKET, impulseLow, STYLE_SWING, 0.90, "BO_FOLLOW_THROUGH_LONG", na, targetHint)
+
+        if na(cand) and cs.alwaysIn == AI_AIS and feat.isBearTrendBar and not feat.isClimax and not f_is_overextended_from_ema(feat, ctx, cfg, SIDE_SHORT)
+            float refLow = na
+            int msz = array.size(ctx.minorLows)
+            if msz > 0
+                refLow := array.get(ctx.minorLows, msz - 1).price
+            else
+                int fbStart = math.max(0, fsz - 6)
+                int fbEnd   = fsz - 3
+                refLow := array.get(ctx.features, fbStart).l
+                for i = fbStart to fbEnd
+                    refLow := math.min(refLow, array.get(ctx.features, i).l)
+            if feat.c < refLow and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, false)
+                float impulseHigh = array.get(ctx.features, rec3Start).h
+                for i = rec3Start to fsz - 1
+                    impulseHigh := math.max(impulseHigh, array.get(ctx.features, i).h)
+                float targetHint = cfg.useMeasuredMoveTarget ? (feat.c - math.max(atr, impulseHigh - feat.l)) : na
+                cand := SetupCandidate.new(SETUP_BO_FOLLOW_THROUGH, SIDE_SHORT, ORD_STOP_MARKET, impulseHigh, STYLE_SWING, 0.90, "BO_FOLLOW_THROUGH_SHORT", na, targetHint)
+    cand
+
+// Setup 11: TR_BREAKOUT (strictly reads prevTr!)
+f_detect_tr_breakout(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg) =>
+    SetupCandidate cand = na
+    TradingRangeState prevTr = ctx.prevTr
+    float atr = ctx.atr14.value
+    if cs.cycle != CYC_BARBWIRE and prevTr.active and prevTr.barsInRange >= cfg.trBoMinBarsInRange and prevTr.height() > 0.0 and not na(atr) and atr > 0.0
+        float minClear = atr * cfg.trBoMinCloseBeyondAtr
+        if feat.isBullTrendBar and not feat.isClimax and (feat.c - prevTr.high) >= minClear and f_is_valid_signal_bar(feat, SIDE_LONG, cfg) and not f_is_overextended_from_ema(feat, ctx, cfg, SIDE_LONG)
+            if f_passes_trend_stack_filter(feat, ctx, cfg, SIDE_LONG, false)
+                float slAnchor = (feat.l < prevTr.mid and prevTr.mid < feat.c) ? math.max(prevTr.mid, feat.l) : feat.l
+                float targetHint = cfg.useMeasuredMoveTarget ? (prevTr.high + prevTr.height()) : na
+                cand := SetupCandidate.new(SETUP_TR_BREAKOUT, SIDE_LONG, ORD_STOP_MARKET, slAnchor, STYLE_SWING, 0.92, "TR_BREAKOUT_LONG", na, targetHint)
+        if na(cand) and feat.isBearTrendBar and not feat.isClimax and (prevTr.low - feat.c) >= minClear and f_is_valid_signal_bar(feat, SIDE_SHORT, cfg) and not f_is_overextended_from_ema(feat, ctx, cfg, SIDE_SHORT)
+            if f_passes_trend_stack_filter(feat, ctx, cfg, SIDE_SHORT, false)
+                float slAnchor = (feat.c < prevTr.mid and prevTr.mid < feat.h) ? math.min(prevTr.mid, feat.h) : feat.h
+                float targetHint = cfg.useMeasuredMoveTarget ? (prevTr.low - prevTr.height()) : na
+                cand := SetupCandidate.new(SETUP_TR_BREAKOUT, SIDE_SHORT, ORD_STOP_MARKET, slAnchor, STYLE_SWING, 0.92, "TR_BREAKOUT_SHORT", na, targetHint)
+    cand
+
+// Setup 12: COMPRESSION_BREAKOUT (strictly reads prior closed bars [fsz-1-lookback .. fsz-2])
+f_detect_compression_breakout(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg) =>
+    SetupCandidate cand = na
+    float atr = ctx.atr14.value
+    int lookback = math.max(3, cfg.compLookback)
+    int fsz = array.size(ctx.features)
+    if cs.cycle != CYC_BARBWIRE and not na(atr) and atr > 0.0 and fsz >= (lookback + 2)
+        int boxStart = fsz - 1 - lookback
+        int boxEnd   = fsz - 2
+        float boxHigh = array.get(ctx.features, boxStart).h
+        float boxLow  = array.get(ctx.features, boxStart).l
+        for i = boxStart to boxEnd
+            BarFeat bf = array.get(ctx.features, i)
+            boxHigh := math.max(boxHigh, bf.h)
+            boxLow  := math.min(boxLow, bf.l)
+        float boxHeight = boxHigh - boxLow
+        if boxHeight > 0.0
+            float boxHeightAtr = boxHeight / atr
+            bool hadIiCoil = false
+            int coilStart = math.max(boxStart, boxEnd - 2)
+            for i = coilStart to boxEnd
+                BarFeat cf = array.get(ctx.features, i)
+                if cf.isIi or cf.isIoi
+                    hadIiCoil := true
+                    break
+            bool isCompressed = (boxHeightAtr <= cfg.compMaxHeightAtr) or (hadIiCoil and boxHeightAtr <= (cfg.compMaxHeightAtr * 1.35))
+            if isCompressed
+                float minClear = atr * cfg.compMinBreakAtr
+                float ema = ctx.ema20.value
+                if feat.isBullTrendBar and not feat.isClimax and (feat.c - boxHigh) >= minClear and f_is_valid_signal_bar(feat, SIDE_LONG, cfg) and not f_is_overextended_from_ema(feat, ctx, cfg, SIDE_LONG)
+                    if (na(ema) or feat.c >= ema) and f_passes_trend_stack_filter(feat, ctx, cfg, SIDE_LONG, false)
+                        float slAnchor = math.min(feat.l, boxLow)
+                        float targetHint = cfg.useMeasuredMoveTarget ? (boxHigh + math.max(boxHeight * 1.5, atr * 2.5)) : na
+                        cand := SetupCandidate.new(SETUP_COMPRESSION_BREAKOUT, SIDE_LONG, ORD_STOP_MARKET, slAnchor, STYLE_SWING, 0.93, "COMPRESSION_BO_LONG", na, targetHint)
+                if na(cand) and feat.isBearTrendBar and not feat.isClimax and (boxLow - feat.c) >= minClear and f_is_valid_signal_bar(feat, SIDE_SHORT, cfg) and not f_is_overextended_from_ema(feat, ctx, cfg, SIDE_SHORT)
+                    if (na(ema) or feat.c <= ema) and f_passes_trend_stack_filter(feat, ctx, cfg, SIDE_SHORT, false)
+                        float slAnchor = math.max(feat.h, boxHigh)
+                        float targetHint = cfg.useMeasuredMoveTarget ? (boxLow - math.max(boxHeight * 1.5, atr * 2.5)) : na
+                        cand := SetupCandidate.new(SETUP_COMPRESSION_BREAKOUT, SIDE_SHORT, ORD_STOP_MARKET, slAnchor, STYLE_SWING, 0.93, "COMPRESSION_BO_SHORT", na, targetHint)
+    cand
+
+// ==============================================================================
+// L5: TradersEquationPlanner (1:1 traders_equation.py)
+// ==============================================================================
+f_setup_short_tag(int setupType) =>
+    switch setupType
+        SETUP_H2_L2_EMA            => "H2_L2"
+        SETUP_H1_L1_TIGHT          => "H1_L1"
+        SETUP_FIRST_EMA_GAP        => "GAP20"
+        SETUP_BREAKOUT_PULLBACK    => "BO_PB"
+        SETUP_FAILED_BREAKOUT      => "FBO"
+        SETUP_TR_FADE              => "TRFADE"
+        SETUP_WEDGE_REVERSAL       => "WEDGE"
+        SETUP_DOUBLE_TOP_BOTTOM    => "DT_DB"
+        SETUP_MTR                  => "MTR"
+        SETUP_BO_FOLLOW_THROUGH    => "BO_FT"
+        SETUP_TR_BREAKOUT          => "TR_BO"
+        SETUP_COMPRESSION_BREAKOUT => "COMP_BO"
+        => "PA21"
+
+f_prior_win_rate(int setupType, int cycle, PaCfg cfg) =>
+    switch setupType
+        SETUP_H1_L1_TIGHT          => cfg.wrTightTrend
+        SETUP_FIRST_EMA_GAP        => cfg.wrTightTrend
+        SETUP_BREAKOUT_PULLBACK    => cfg.wrBreakoutPb
+        SETUP_H2_L2_EMA            => cycle == CYC_TIGHT_CHANNEL ? cfg.wrTightTrend : cfg.wrBroadPullback
+        SETUP_FAILED_BREAKOUT      => cfg.wrFailedBo
+        SETUP_TR_FADE              => cfg.wrTrFade
+        SETUP_BO_FOLLOW_THROUGH    => cfg.wrBoFollow
+        SETUP_TR_BREAKOUT          => cfg.wrTrBreakout
+        SETUP_COMPRESSION_BREAKOUT => cfg.wrCompBreakout
+        => cfg.wrReversal2nd
+
+f_build_plan(SetupCandidate cand, BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg, float tick, float makerFee, float takerFee, float slipBps) =>
+    TradePlan plan = na
+    float atr = ctx.atr14.value
+    if not na(atr) and atr > 0.0
+        int side = cand.side
+        float entryPrice = na
+        int orderType = ORD_STOP_MARKET
+        if cand.entryOrderType == ORD_LIMIT and not na(cand.entryPriceHint)
+            entryPrice := f_round_tick(cand.entryPriceHint, tick)
+            orderType := ORD_LIMIT
+        else if cfg.entryOrderMode == "market_close"
+            entryPrice := f_round_tick(feat.c, tick)
+            orderType := ORD_MARKET
+        else if cfg.entryOrderMode == "limit_pullback"
+            float retrace = math.max(0.05, math.min(0.85, cfg.limitEntryRetrace))
+            float rawLimit = side == SIDE_LONG ? (feat.c - (feat.c - feat.l) * retrace) : (feat.c + (feat.h - feat.c) * retrace)
+            entryPrice := f_round_tick(rawLimit, tick)
+            orderType := ORD_LIMIT
+        else
+            float rawEntry = side == SIDE_LONG ? (feat.h + tick) : (feat.l - tick)
+            entryPrice := f_round_tick(rawEntry, tick)
+            orderType := ORD_STOP_MARKET
+
+        float cancelPx = f_round_tick(side == SIDE_LONG ? feat.l : feat.h, tick)
+        float slBuf = atr * cfg.slBufferAtr
+        float slPrice = na
+        bool slValid = true
+
+        if side == SIDE_LONG
+            slPrice := f_round_tick(math.min(feat.l, cand.slAnchor) - slBuf, tick)
+            if cfg.minSlAtr > 0.0
+                float slFloor = f_round_tick(entryPrice - atr * cfg.minSlAtr, tick)
+                slPrice := math.min(slPrice, slFloor)
+            if slPrice >= entryPrice
+                slValid := false
+        else
+            slPrice := f_round_tick(math.max(feat.h, cand.slAnchor) + slBuf, tick)
+            if cfg.minSlAtr > 0.0
+                float slCeil = f_round_tick(entryPrice + atr * cfg.minSlAtr, tick)
+                slPrice := math.max(slPrice, slCeil)
+            if slPrice <= entryPrice
+                slValid := false
+
+        float stopDist = math.abs(entryPrice - slPrice)
+        if slValid and stopDist > 0.0 and (cfg.maxSlAtr <= 0.0 or stopDist <= (atr * cfg.maxSlAtr))
+            float defaultR = cand.tradeStyle == STYLE_SCALP ? cfg.scalpTargetR : cfg.swingTargetR
+            float defaultTp = side == SIDE_LONG ? (entryPrice + stopDist * defaultR) : (entryPrice - stopDist * defaultR)
+            float tpCandidate = not na(cand.targetHint) ? cand.targetHint : defaultTp
+
+            if cfg.opposingCapMode != "off"
+                OpposingLevel opp = f_nearest_opposing_level(ctx, cfg, cs, side, entryPrice)
+                if not na(opp)
+                    float front = side == SIDE_LONG ? (opp.low - tick) : (opp.high + tick)
+                    if side == SIDE_LONG and front > entryPrice
+                        tpCandidate := math.min(tpCandidate, front)
+                    else if side == SIDE_SHORT and front < entryPrice
+                        tpCandidate := math.max(tpCandidate, front)
+
+            float tpPrice = f_round_tick(tpCandidate, tick)
+            if (side == SIDE_LONG and tpPrice <= entryPrice) or (side == SIDE_SHORT and tpPrice >= entryPrice)
+                tpPrice := f_round_tick(defaultTp, tick)
+
+            float rewardR = math.abs(tpPrice - entryPrice) / stopDist
+            float pWin = f_prior_win_rate(cand.setupType, cs.cycle, cfg)
+            float slipRate = slipBps / 10000.0
+            float entryCost = orderType == ORD_LIMIT ? makerFee : (takerFee + slipRate)
+            bool useFixedTp = (cand.tradeStyle == STYLE_SCALP) or (cfg.swingExitMode == "fixed_tp")
+            float exitCost = useFixedTp ? makerFee : ((makerFee + takerFee + slipRate) / 2.0)
+            float slPct = stopDist / entryPrice
+            float feeR = slPct > 0.0 ? ((entryCost + exitCost) / slPct) : 99.0
+            float evR = pWin * rewardR - (1.0 - pWin) - feeR
+
+            if evR > cfg.minEvR
+                float partialTp = na
+                if not useFixedTp
+                    float partialR = math.min(rewardR, math.max(cfg.partialRMin, rewardR * cfg.partialRFrac))
+                    partialTp := f_round_tick(side == SIDE_LONG ? (entryPrice + stopDist * partialR) : (entryPrice - stopDist * partialR), tick)
+                string sigId = "pa21_" + f_setup_short_tag(cand.setupType) + "_" + str.tostring(feat.barIndex)
+                plan := TradePlan.new(
+                     sigId, side, cand.setupType, f_setup_short_tag(cand.setupType),
+                     orderType, entryPrice, cfg.entryTtlBars, cancelPx, slPrice,
+                     useFixedTp, tpPrice, partialTp, cfg.partialClosePct,
+                     cfg.beTriggerR, cfg.beFeeBufferR, cfg.timeStopBars,
+                     evR, rewardR, pWin, cand.priority
+                 )
+    plan
+
+// ==============================================================================
+// PortfolioRiskGate (1:1 portfolio_gate.py 6-stage validation & Kelly sizing)
+// ==============================================================================
+f_compute_effective_risk_pct(AccountState acct, RiskCfg rcfg, float feeToRisk) =>
+    string mode = rcfg.sizingMode
+    float baseRisk = rcfg.riskPerTradePct
+    if mode == "fractional_kelly" or mode == "adaptive_kelly"
+        float p0 = rcfg.kellyDefaultWinRate
+        float b0 = math.min(rcfg.kellyDefaultPayoffR, rcfg.kellyMaxPayoffR)
+        float avgLossR = 1.0 + math.max(0.0, feeToRisk)
+        float effWinR = math.max(0.20, b0 - math.max(0.0, feeToRisk))
+        float pEst = p0
+        float wEst = effWinR
+        float lEst = avgLossR
+
+        int rSz = array.size(acct.recentRHistory)
+        if mode == "adaptive_kelly" and rSz > 0
+            float n0 = float(math.max(1, rcfg.kellyPriorWeight))
+            int lb = math.min(rSz, math.max(1, rcfg.kellyLookbackTrades))
+            int startIdx = rSz - lb
+            int winCnt = 0
+            int lossCnt = 0
+            float sumW = 0.0
+            float sumL = 0.0
+            for i = startIdx to rSz - 1
+                float rVal = array.get(acct.recentRHistory, i)
+                if rVal > 0.0
+                    winCnt += 1
+                    sumW += rVal
+                else if rVal < 0.0
+                    lossCnt += 1
+                    sumL += -rVal
+            pEst := (n0 * p0 + float(winCnt)) / (n0 + float(lb))
+            if winCnt > 0
+                wEst := (n0 * effWinR + sumW) / (n0 + float(winCnt))
+                wEst := math.min(math.max(wEst, 0.30), rcfg.kellyMaxPayoffR)
+            if lossCnt > 0
+                lEst := (n0 * avgLossR + sumL) / (n0 + float(lossCnt))
+                lEst := math.max(lEst, 0.50)
+
+        float rawKelly = (pEst / lEst) - ((1.0 - pEst) / wEst)
+        if rawKelly > 0.0
+            float scaled = rawKelly * rcfg.kellyFraction
+            baseRisk := math.max(rcfg.kellyMinRiskPct, math.min(scaled, rcfg.kellyMaxRiskPct))
+        else
+            baseRisk := rcfg.kellyMinRiskPct
+
+    float ddScale = 1.0
+    if rcfg.drawdownReduceThreshPct > 0.0 and mode != "fixed"
+        float dd = acct.peakEquity > 0.0 ? math.max(0.0, (acct.peakEquity - acct.equity) / acct.peakEquity) : 0.0
+        if dd >= rcfg.drawdownReduceThreshPct * 2.0
+            ddScale := 0.40
+        else if dd >= rcfg.drawdownReduceThreshPct
+            ddScale := 0.65
+
+    float effRisk = baseRisk * ddScale * rcfg.tfRiskMultiplier
+    effRisk
+
+f_evaluate_risk_gate(
+     TradePlan plan,
+     AccountState acct,
+     RiskCfg rcfg,
+     array<TrackedPosition> activePositions,
+     ChartCtx ctx,
+     PaCfg cfg,
+     CycleState cs,
+     float stepSize,
+     float minNotional,
+     float makerFee,
+     float takerFee,
+     float slipBps,
+     string tvHedgeMode
+ ) =>
+    bool approved = true
+    float approvedQty = 0.0
+    string rejectReason = ""
+
+    // Stage 2: Daily circuit breaker
+    if acct.dailyHalted or acct.equity <= 0.0
+        approved := false
+        rejectReason := "DAILY_HALT"
+    else if acct.dailyRealizedPnl <= -(acct.equity * rcfg.dailyLossLimitPct)
+        acct.dailyHalted := true
+        approved := false
+        rejectReason := "DAILY_LOSS_LIMIT"
+    else if acct.consecutiveLosses >= rcfg.maxConsecutiveLosses
+        acct.dailyHalted := true
+        approved := false
+        rejectReason := "MAX_CONSECUTIVE_LOSSES"
+
+    // Stage 3 & 3b: Stop distance & fee-to-risk gate
+    float entryPx = plan.entryPrice
+    float stopDist = math.abs(entryPx - plan.initialSl)
+    float slPct = entryPx > 0.0 ? (stopDist / entryPx) : 0.0
+    if approved and (entryPx <= 0.0 or stopDist <= 0.0)
+        approved := false
+        rejectReason := "INVALID_SL_DISTANCE"
+    if approved and slPct < rcfg.minStopLossPct
+        approved := false
+        rejectReason := "SL_TOO_TIGHT"
+
+    float slipRate = slipBps / 10000.0
+    float entryCostRate = plan.orderType == ORD_LIMIT ? makerFee : (takerFee + slipRate)
+    float exitCostRate = plan.useFixedTp ? makerFee : (takerFee + slipRate)
+    float feeToRisk = slPct > 0.0 ? ((entryCostRate + exitCostRate) / slPct) : 99.0
+    if approved and rcfg.maxFeeToRiskRatio > 0.0 and rcfg.maxFeeToRiskRatio < 1.0 and feeToRisk > rcfg.maxFeeToRiskRatio
+        approved := false
+        rejectReason := "FEE_TO_RISK_TOO_HIGH"
+
+    // Stage 4: Single-TF OpposingLevelProvider R:R space check
+    if approved and cfg.opposingCapMode != "off"
+        OpposingLevel opp = f_nearest_opposing_level(ctx, cfg, cs, plan.side, entryPx)
+        if not na(opp)
+            float room = plan.side == SIDE_LONG ? (opp.low - entryPx) : (entryPx - opp.high)
+            if room <= 0.0
+                approved := false
+                rejectReason := "BLOCKED_BY_HTF_ZONE"
+            else if (room / stopDist) < rcfg.minRrRatio
+                approved := false
+                rejectReason := "INSUFFICIENT_RR_SPACE"
+
+    // Stage 5: Position sizing + leverage + minNotional
+    float actualRisk = 0.0
+    if approved
+        float effRiskPct = f_compute_effective_risk_pct(acct, rcfg, feeToRisk)
+        float riskAmt = acct.equity * effRiskPct
+        float rawQty = riskAmt / stopDist
+        float maxNotionalQty = (acct.equity * rcfg.maxLeverage) / entryPx
+        float qty = f_round_step_down(math.min(rawQty, maxNotionalQty), stepSize)
+        if qty <= 0.0 or (qty * entryPx) < minNotional
+            approved := false
+            rejectReason := "BELOW_MIN_NOTIONAL"
+        else
+            approvedQty := qty
+            actualRisk := qty * stopDist
+
+    // Stage 6: Concurrency, TV hedge compatibility, portfolio & same-side risk caps
+    if approved
+        int activeCount = 0
+        bool hasOpposite = false
+        float totalOpenRisk = 0.0
+        float corrOpenRisk = 0.0
+        int psz = array.size(activePositions)
+        if psz > 0
+            for i = 0 to psz - 1
+                TrackedPosition pos = array.get(activePositions, i)
+                if pos.state != POS_CLOSED
+                    activeCount += 1
+                    if pos.side != plan.side
+                        hasOpposite := true
+                    float pQty = pos.remainingQty > 0.0 ? pos.remainingQty : pos.initQty
+                    float pEntry = pos.entryPriceFilled > 0.0 ? pos.entryPriceFilled : pos.plannedEntry
+                    float pSl = pos.currentSl
+                    float pRisk = pos.side == SIDE_LONG ? math.max(0.0, (pEntry - pSl) * pQty) : math.max(0.0, (pSl - pEntry) * pQty)
+                    totalOpenRisk += pRisk
+                    if pos.side == plan.side
+                        corrOpenRisk += pRisk
+
+        if rcfg.maxPositionsPerTf > 0 and activeCount >= rcfg.maxPositionsPerTf
+            approved := false
+            rejectReason := "MAX_POSITIONS_PER_TF"
+        else if not rcfg.allowHedge and hasOpposite
+            approved := false
+            rejectReason := "HEDGE_NOT_ALLOWED"
+        else if rcfg.allowHedge and hasOpposite and tvHedgeMode == "Block Opposing (Preserve Active)"
+            approved := false
+            rejectReason := "TV_HEDGE_BLOCKED"
+        else if ((totalOpenRisk + actualRisk) / acct.equity) > rcfg.maxPortfolioRiskPct
+            approved := false
+            rejectReason := "PORTFOLIO_RISK_CAP"
+        else if ((corrOpenRisk + actualRisk) / acct.equity) > rcfg.maxCorrelatedRiskPct
+            approved := false
+            rejectReason := "CORRELATED_RISK_CAP"
+
+    [approved, approvedQty, rejectReason]
+
+// ==============================================================================
+// L6: PaV21PositionAdvisor (1:1 advisor.py)
+// ==============================================================================
+f_advise_position(TrackedPosition pos, BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg, float tick) =>
+    int action = ADV_NONE
+    float targetPrice = na
+    string reasonCode = ""
+
+    float riskPerUnit = math.abs(pos.entryPriceFilled - pos.initialSl)
+    float atr = nz(ctx.atr14.value, 0.0)
+
+    if riskPerUnit > 0.0
+        // 1. Strong opposing reversal or Always-In flip
+        if cfg.enableStrongReversalExit and pos.barsHeld >= 2
+            if cfg.enableAiFlipExit
+                bool aiFlipped = (pos.side == SIDE_LONG and cs.alwaysIn == AI_AIS) or (pos.side == SIDE_SHORT and cs.alwaysIn == AI_AIL)
+                if aiFlipped
+                    action := ADV_EXIT_NOW
+                    reasonCode := "ADVISOR_AI_FLIP_EXIT"
+            if action == ADV_NONE
+                float sigExtreme = not na(pos.cancelPx) ? pos.cancelPx : pos.entryPriceFilled
+                bool strongOpp = (pos.side == SIDE_LONG and feat.isBearTrendBar and feat.c < sigExtreme) or (pos.side == SIDE_SHORT and feat.isBullTrendBar and feat.c > sigExtreme)
+                pos.consecutiveAdverseBars := strongOpp ? (pos.consecutiveAdverseBars + 1) : 0
+                if pos.consecutiveAdverseBars >= cfg.reversalExitAdverseBars and not pos.partialTpFilled and pos.barsHeld <= cfg.reversalExitMaxBarsHeld
+                    action := ADV_EXIT_NOW
+                    reasonCode := "ADVISOR_STRONG_REVERSAL_EXIT"
+
+        // 2. Time stop
+        if action == ADV_NONE and pos.barsHeld >= cfg.timeStopBars and pos.mfeR < cfg.timeStopMinMfeR
+            action := ADV_EXIT_NOW
+            reasonCode := "ADVISOR_TIME_STOP"
+
+        // 3. Optional exhaustion weak-FT tighten
+        if action == ADV_NONE and cfg.enableWeakFtTighten and (pos.barsHeld == 1 or pos.barsHeld == 2) and not pos.breakevenMoved and atr > 0.0
+            float midPx = not na(pos.cancelPx) ? ((pos.entryPriceFilled + pos.cancelPx) / 2.0) : pos.entryPriceFilled
+            bool isExhaustion = riskPerUnit > (atr * 1.80)
+            bool strongOppFt = (pos.side == SIDE_LONG and feat.isBearTrendBar and feat.c < midPx) or (pos.side == SIDE_SHORT and feat.isBullTrendBar and feat.c > midPx)
+            if isExhaustion and strongOppFt
+                float buf = atr * 0.15
+                float tightPx = pos.side == SIDE_LONG ? (feat.l - buf) : (feat.h + buf)
+                if (pos.side == SIDE_LONG and tightPx > pos.currentSl and tightPx < feat.c) or (pos.side == SIDE_SHORT and tightPx < pos.currentSl and tightPx > feat.c)
+                    action := ADV_TIGHTEN_STOP
+                    targetPrice := tightPx
+                    reasonCode := "ADVISOR_WEAK_FT_TIGHTEN"
+
+        // 4a. Profit-Lock Ratchet
+        if action == ADV_NONE and cfg.profitLockTriggerR > 0.0 and pos.mfeR >= cfg.profitLockTriggerR
+            float lockDist = riskPerUnit * cfg.profitLockSlR
+            float lockPx = pos.side == SIDE_LONG ? (pos.entryPriceFilled + lockDist) : (pos.entryPriceFilled - lockDist)
+            if (pos.side == SIDE_LONG and lockPx > pos.currentSl and lockPx < feat.c) or (pos.side == SIDE_SHORT and lockPx < pos.currentSl and lockPx > feat.c)
+                action := ADV_TRAIL_TO
+                targetPrice := lockPx
+                reasonCode := "ADVISOR_PROFIT_LOCK"
+
+        // 4b. Breakeven move
+        if action == ADV_NONE and not pos.breakevenMoved and pos.mfeR >= cfg.beTriggerR
+            bool favorable = (pos.side == SIDE_LONG and feat.isBull) or (pos.side == SIDE_SHORT and feat.isBear)
+            if favorable
+                float feeBuf = riskPerUnit * cfg.beFeeBufferR
+                float bePx = pos.side == SIDE_LONG ? (pos.entryPriceFilled + feeBuf) : (pos.entryPriceFilled - feeBuf)
+                action := ADV_MOVE_TO_BE
+                targetPrice := bePx
+                reasonCode := "ADVISOR_MOVE_TO_BE"
+
+        // 5. Trailing stop (ONLY after BE / partial TP / OPEN_TRAILING)
+        if action == ADV_NONE and (pos.breakevenMoved or pos.partialTpFilled or pos.state == POS_OPEN_TRAILING)
+            float trailBuf = atr > 0.0 ? (atr * cfg.trailBufferAtr) : tick
+            if cfg.trailMode == "atr" and atr > 0.0
+                if not na(pos.bestCloseSinceEntry)
+                    float trailPx = pos.side == SIDE_LONG ? (pos.bestCloseSinceEntry - atr * cfg.trailAtrMult) : (pos.bestCloseSinceEntry + atr * cfg.trailAtrMult)
+                    if (pos.side == SIDE_LONG and trailPx > pos.currentSl and trailPx < feat.c) or (pos.side == SIDE_SHORT and trailPx < pos.currentSl and trailPx > feat.c)
+                        action := ADV_TRAIL_TO
+                        targetPrice := trailPx
+                        reasonCode := "ADVISOR_ATR_TRAIL"
+            else if cfg.trailMode == "ema" and not na(ctx.ema20.value)
+                float emaVal = ctx.ema20.value
+                float trailPx = pos.side == SIDE_LONG ? (emaVal - trailBuf) : (emaVal + trailBuf)
+                if (pos.side == SIDE_LONG and trailPx > pos.currentSl and trailPx < feat.c) or (pos.side == SIDE_SHORT and trailPx < pos.currentSl and trailPx > feat.c)
+                    action := ADV_TRAIL_TO
+                    targetPrice := trailPx
+                    reasonCode := "ADVISOR_EMA_TRAIL"
+            else
+                if pos.side == SIDE_LONG and not na(ctx.newMinorLow)
+                    SwingPoint sp = ctx.newMinorLow
+                    if sp.barIndex >= pos.openBarIdx
+                        float trailPx = sp.price - trailBuf
+                        if trailPx > pos.currentSl and trailPx < feat.c
+                            action := ADV_TRAIL_TO
+                            targetPrice := trailPx
+                            reasonCode := "ADVISOR_MINOR_SWING_TRAIL"
+                else if pos.side == SIDE_SHORT and not na(ctx.newMinorHigh)
+                    SwingPoint sp = ctx.newMinorHigh
+                    if sp.barIndex >= pos.openBarIdx
+                        float trailPx = sp.price + trailBuf
+                        if trailPx < pos.currentSl and trailPx > feat.c
+                            action := ADV_TRAIL_TO
+                            targetPrice := trailPx
+                            reasonCode := "ADVISOR_MINOR_SWING_TRAIL"
+
+    [action, targetPrice, reasonCode]
+
+// ==============================================================================
+// Broker Sync & Exit Submission Helpers
+// ==============================================================================
+f_submit_exits(TrackedPosition pos) =>
+    if pos.useFixedTp
+        strategy.exit(
+             id             = "X_" + pos.id,
+             from_entry     = pos.id,
+             stop           = pos.currentSl,
+             limit          = pos.tpPrice,
+             comment_loss   = "SL",
+             comment_profit = "TP"
+         )
+    else
+        if not pos.partialTpFilled and pos.partialQty > 0.0 and pos.partialQty < pos.initQty
+            strategy.exit(
+                 id             = "XP_" + pos.id,
+                 from_entry     = pos.id,
+                 qty            = pos.partialQty,
+                 stop           = pos.currentSl,
+                 limit          = pos.partialTpPrice,
+                 comment_loss   = "SL",
+                 comment_profit = "PARTIAL_TP"
+             )
+            strategy.exit(
+                 id             = "XR_" + pos.id,
+                 from_entry     = pos.id,
+                 qty            = pos.initQty - pos.partialQty,
+                 stop           = pos.currentSl,
+                 comment_loss   = "TRAIL_SL"
+             )
+        else
+            strategy.exit(
+                 id           = "XR_" + pos.id,
+                 from_entry   = pos.id,
+                 qty          = pos.remainingQty,
+                 stop         = pos.currentSl,
+                 comment_loss = "TRAIL_SL"
+             )
+
+f_cancel_all_exits(string posId) =>
+    strategy.cancel("X_" + posId)
+    strategy.cancel("XP_" + posId)
+    strategy.cancel("XR_" + posId)
+
+// ==============================================================================
+// Main Persistent Engine State & Bar Execution Pipeline
+// ==============================================================================
+int tfSeconds = f_chart_tf_seconds()
+string effPreset = f_resolve_effective_preset(inPresetMode, tfSeconds)
+PaCfg cfg = f_build_pa_cfg(effPreset)
+RiskCfg rcfg = f_build_risk_cfg(tfSeconds)
+float effTick = f_resolve_tick_size()
+[effStep, effMinNotional] = f_resolve_step_and_min_notional()
+
+var ChartCtx ctx = ChartCtx.new(
+     ema20                  = RollingEmaState.new(cfg.emaPeriod, float(na), array.new<float>()),
+     slowEma                = RollingEmaState.new(cfg.slowEmaPeriod, float(na), array.new<float>()),
+     atr14                  = RollingAtrState.new(cfg.atrPeriod, float(na), float(na), array.new<float>()),
+     features               = array.new<BarFeat>(),
+     emaHistory             = array.new<float>(),
+     bullEmaGapCount        = 0,
+     bearEmaGapCount        = 0,
+     prevBullGapStreak      = 0,
+     prevBearGapStreak      = 0,
+     barsSinceBullGapStreak = 999,
+     barsSinceBearGapStreak = 999,
+     minorHighs             = array.new<SwingPoint>(),
+     minorLows              = array.new<SwingPoint>(),
+     majorHighs             = array.new<SwingPoint>(),
+     majorLows              = array.new<SwingPoint>(),
+     newMinorHigh           = na,
+     newMinorLow            = na,
+     newMajorHigh           = na,
+     newMajorLow            = na,
+     bullTrendline          = na,
+     bearTrendline          = na,
+     bullChannelLine        = na,
+     bearChannelLine        = na,
+     bullTrendlineBroken    = false,
+     bearTrendlineBroken    = false,
+     bullChannelOvershoot   = false,
+     bearChannelOvershoot   = false,
+     tr                     = TradingRangeState.new(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0),
+     prevTr                 = TradingRangeState.new(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0),
+     keyLevels              = array.new<KeyLevel>(),
+     trBarsCounter          = 0,
+     levelSeq               = 0
+ )
+
+var CycleState cycleState = CycleState.new(AI_NEUTRAL, CYC_TRADING_RANGE, "Init", 0, 0, 999)
+var BarCountState barCount = BarCountState.new(0, 0, false, false, 0, 0, 0, 0, false, false, false, false, false, false)
+var array<int> consumedBoHighs = array.new<int>()
+var array<int> consumedBoLows  = array.new<int>()
+
+var AccountState acct = AccountState.new(strategy.initial_capital, strategy.initial_capital, 0.0, 0, false, 0, array.new<float>())
+var array<TrackedPosition> trackedPositions = array.new<TrackedPosition>()
+var table hud = na
+
+var int lastProcessedBar    = -1
+var int lastSyncedClosedIdx = 0
+var int lastSignalBarIdx    = -100
+var int posSeq              = 0
+var int totalSignals        = 0
+var int approvedSignals     = 0
+var int rejectedSignals     = 0
+var string lastRejectReason = "—"
+var string lastSignalTag    = "—"
+
+bool isNewClosedBar = barstate.isconfirmed and (bar_index != lastProcessedBar)
+
+if isNewClosedBar
+    lastProcessedBar := bar_index
+
+    // Exact UTC ms close alignment matching quant_engine (`ts_open + interval_ms - 1`)
+    int tsCloseMs = (not na(time_close) and time_close > time) ? (time_close - 1) : time
+    int utcDay = year(tsCloseMs, "UTC") * 10000 + month(tsCloseMs, "UTC") * 100 + dayofmonth(tsCloseMs, "UTC")
+    if utcDay != acct.currentDayUtc
+        acct.currentDayUtc := utcDay
+        acct.dailyRealizedPnl := 0.0
+        acct.dailyHalted := false
+        acct.consecutiveLosses := 0
+
+    // 1. Sync newly closed trades from TradingView Broker Emulator
+    int firstClosedIdx = strategy.closedtrades.first_index
+    int totalClosed = strategy.closedtrades
+    int syncStart = math.max(lastSyncedClosedIdx, firstClosedIdx)
+    if totalClosed > syncStart
+        for k = syncStart to totalClosed - 1
+            string closedEntryId = strategy.closedtrades.entry_id(k)
+            float netPnl = strategy.closedtrades.profit(k)
+            float cQty = math.abs(strategy.closedtrades.size(k))
+            float cEntryPx = strategy.closedtrades.entry_price(k)
+            int cEntryBar = strategy.closedtrades.entry_bar_index(k)
+            int tsz = array.size(trackedPositions)
+            if tsz > 0
+                for j = 0 to tsz - 1
+                    TrackedPosition pos = array.get(trackedPositions, j)
+                    if pos.id == closedEntryId and pos.state != POS_CLOSED
+                        if pos.state == POS_PENDING_ENTRY
+                            pos.entryPriceFilled := cEntryPx
+                            pos.openBarIdx := cEntryBar
+                        pos.closedQty += cQty
+                        pos.realizedNetPnl += netPnl
+                        pos.remainingQty := math.max(0.0, pos.initQty - pos.closedQty)
+                        if pos.closedQty >= pos.initQty - 1e-8
+                            pos.state := POS_CLOSED
+                            f_cancel_all_exits(pos.id)
+                            acct.equity += pos.realizedNetPnl
+                            acct.peakEquity := math.max(acct.peakEquity, acct.equity)
+                            acct.dailyRealizedPnl += pos.realizedNetPnl
+                            if pos.realizedNetPnl < 0.0
+                                acct.consecutiveLosses += 1
+                            else
+                                acct.consecutiveLosses := 0
+                            float initRisk = math.abs(pos.entryPriceFilled - pos.initialSl) * pos.initQty
+                            float realizedR = initRisk > 0.0 ? (pos.realizedNetPnl / initRisk) : 0.0
+                            array.push(acct.recentRHistory, realizedR)
+                            if array.size(acct.recentRHistory) > 100
+                                array.shift(acct.recentRHistory)
+                        else
+                            pos.partialTpFilled := true
+                            pos.state := POS_OPEN_TRAILING
+                            pos.trailingActivated := true
+                        break
+        lastSyncedClosedIdx := totalClosed
+
+    // 2. Advance L0 -> L1 -> L2 -> L3 idempotently once per closed bar
+    BarFeat feat = f_ctx_on_bar(ctx, bar_index, tsCloseMs, open, high, low, close, cfg)
+    f_update_cycle(cycleState, feat, ctx, cfg)
+    f_update_bar_counter(barCount, feat, ctx)
+
+    // 3. Sync active open trades from strategy.opentrades (handles fills & partial TP BE moves)
+    int tszPre = array.size(trackedPositions)
+    if tszPre > 0
+        for j = 0 to tszPre - 1
+            TrackedPosition pos = array.get(trackedPositions, j)
+            if pos.state == POS_CLOSED
+                continue
+            bool foundOpen = false
+            int openCount = strategy.opentrades
+            if openCount > 0
+                for ot = 0 to openCount - 1
+                    if strategy.opentrades.entry_id(ot) == pos.id
+                        foundOpen := true
+                        float openSz = math.abs(strategy.opentrades.size(ot))
+                        float fillPx = strategy.opentrades.entry_price(ot)
+                        int openBar = strategy.opentrades.entry_bar_index(ot)
+                        if pos.state == POS_PENDING_ENTRY
+                            pos.state := POS_OPEN_INITIAL
+                            pos.entryPriceFilled := fillPx
+                            pos.openBarIdx := openBar
+                            pos.remainingQty := openSz
+                        if (pos.closedQty > 0.0 or openSz < pos.initQty - 1e-8) and not pos.partialBeProcessed
+                            pos.partialTpFilled := true
+                            pos.partialBeProcessed := true
+                            pos.remainingQty := openSz
+                            pos.state := POS_OPEN_TRAILING
+                            pos.trailingActivated := true
+                            if pos.moveToBeOnTrigger
+                                float rpu = math.abs(pos.entryPriceFilled - pos.initialSl)
+                                float fBuf = rpu * pos.beFeeBufferR
+                                float rawBe = pos.side == SIDE_LONG ? (pos.entryPriceFilled + fBuf) : (pos.entryPriceFilled - fBuf)
+                                float beSl = f_round_tick(rawBe, effTick)
+                                if (pos.side == SIDE_LONG and beSl > pos.currentSl) or (pos.side == SIDE_SHORT and beSl < pos.currentSl)
+                                    pos.currentSl := beSl
+                                    pos.breakevenMoved := true
+                        break
+            if not foundOpen and (pos.state == POS_OPEN_INITIAL or pos.state == POS_OPEN_TRAILING or pos.state == POS_CLOSING)
+                // Already exited (or auto-reversed by TV)
+                pos.state := POS_CLOSED
+                f_cancel_all_exits(pos.id)
+
+    // 4. Manage PENDING_ENTRY (TTL & cancel_if_price_breaks) and OPEN positions (MFE/MAE & L6 Advisor)
+    int tszManage = array.size(trackedPositions)
+    if tszManage > 0
+        for j = 0 to tszManage - 1
+            TrackedPosition pos = array.get(trackedPositions, j)
+            if pos.state == POS_PENDING_ENTRY
+                pos.barsWaited += 1
+                bool structBroken = not na(pos.cancelPx) and ((pos.side == SIDE_LONG and low <= pos.cancelPx) or (pos.side == SIDE_SHORT and high >= pos.cancelPx))
+                if structBroken or pos.barsWaited >= pos.ttlBars
+                    strategy.cancel(pos.id)
+                    f_cancel_all_exits(pos.id)
+                    pos.state := POS_CLOSED
+                else
+                    f_submit_exits(pos)
+            else if pos.state == POS_OPEN_INITIAL or pos.state == POS_OPEN_TRAILING
+                pos.barsHeld += 1
+                pos.bestCloseSinceEntry := na(pos.bestCloseSinceEntry) ? close : (pos.side == SIDE_LONG ? math.max(pos.bestCloseSinceEntry, close) : math.min(pos.bestCloseSinceEntry, close))
+                float rpu = math.abs(pos.entryPriceFilled - pos.initialSl)
+                if rpu > 0.0
+                    float favR = pos.side == SIDE_LONG ? ((high - pos.entryPriceFilled) / rpu) : ((pos.entryPriceFilled - low) / rpu)
+                    float advR = pos.side == SIDE_LONG ? ((low - pos.entryPriceFilled) / rpu) : ((pos.entryPriceFilled - high) / rpu)
+                    pos.mfeR := math.max(pos.mfeR, favR)
+                    pos.maeR := math.min(pos.maeR, advR)
+
+                [advAction, advTarget, advReason] = f_advise_position(pos, feat, ctx, cycleState, cfg, effTick)
+                if advAction == ADV_EXIT_NOW
+                    f_cancel_all_exits(pos.id)
+                    strategy.close(pos.id, comment = advReason, immediately = true)
+                    pos.state := POS_CLOSING
+                else
+                    if advAction != ADV_NONE and not na(advTarget)
+                        float candSl = f_round_tick(advTarget, effTick)
+                        bool isTighter = pos.side == SIDE_LONG ? (candSl > pos.currentSl and candSl < close) : (candSl < pos.currentSl and candSl > close)
+                        if isTighter
+                            pos.currentSl := candSl
+                            if advAction == ADV_MOVE_TO_BE
+                                pos.breakevenMoved := true
+                                pos.trailingActivated := true
+                                pos.state := POS_OPEN_TRAILING
+                            else if advAction == ADV_TRAIL_TO
+                                pos.trailingActivated := true
+                                pos.state := POS_OPEN_TRAILING
+                    f_submit_exits(pos)
+
+    // 5. Compact closed positions from active tracker
+    if array.size(trackedPositions) > 0
+        for idxRev = array.size(trackedPositions) - 1 to 0
+            if array.get(trackedPositions, idxRev).state == POS_CLOSED
+                array.remove(trackedPositions, idxRev)
+
+    // 6. L4 Setup Competition + L5 Trader's Equation + PortfolioRiskGate
+    bool slowEmaWarmupPending = cfg.requireSlowEmaWarmup and cfg.slowEmaPeriod > 0 and (cfg.slowEmaFilterMode == "all" or cfg.slowEmaFilterMode == "trend_only") and na(ctx.slowEma.value)
+    bool warmupReady = (not na(ctx.atr14.value)) and (not na(ctx.ema20.value)) and (not slowEmaWarmupPending) and (cycleState.cycle != CYC_BARBWIRE)
+    bool cooldownOk = (bar_index - lastSignalBarIdx) >= cfg.minBarsBetweenSignals
+    bool inDateRange = (not inUseDateFilter) or (time >= inStartTime and time <= inEndTime)
+
+    if warmupReady and cooldownOk and inDateRange
+        TradePlan bestPlan = na
+        float bestPriority = -1.0
+
+        // 1. H2_L2_EMA
+        if cfg.enableH2L2Ema
+            SetupCandidate c1 = f_detect_h2_l2_ema(feat, ctx, cycleState, barCount, cfg)
+            if not na(c1)
+                TradePlan p1 = f_build_plan(c1, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p1) and c1.priority > bestPriority
+                    bestPriority := c1.priority
+                    bestPlan := p1
+
+        // 2. H1_L1_TIGHT
+        if cfg.enableH1L1Tight
+            SetupCandidate c2 = f_detect_h1_l1_tight(feat, ctx, cycleState, barCount, cfg)
+            if not na(c2)
+                TradePlan p2 = f_build_plan(c2, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p2) and c2.priority > bestPriority
+                    bestPriority := c2.priority
+                    bestPlan := p2
+
+        // 3. FIRST_EMA_GAP
+        if cfg.enableFirstEmaGap
+            SetupCandidate c3 = f_detect_first_ema_gap(feat, ctx, cycleState, cfg)
+            if not na(c3)
+                TradePlan p3 = f_build_plan(c3, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p3) and c3.priority > bestPriority
+                    bestPriority := c3.priority
+                    bestPlan := p3
+
+        // 4. BREAKOUT_PULLBACK
+        if cfg.enableBreakoutPullback
+            SetupCandidate c4 = f_detect_breakout_pullback(feat, ctx, cycleState, cfg, consumedBoHighs, consumedBoLows)
+            if not na(c4)
+                TradePlan p4 = f_build_plan(c4, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p4) and c4.priority > bestPriority
+                    bestPriority := c4.priority
+                    bestPlan := p4
+
+        // 5. FAILED_BREAKOUT
+        if cfg.enableFailedBreakout
+            SetupCandidate c5 = f_detect_failed_breakout(feat, ctx, cycleState, cfg)
+            if not na(c5)
+                TradePlan p5 = f_build_plan(c5, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p5) and c5.priority > bestPriority
+                    bestPriority := c5.priority
+                    bestPlan := p5
+
+        // 6. TR_FADE
+        if cfg.enableTrFade
+            SetupCandidate c6 = f_detect_tr_fade(feat, ctx, cycleState, cfg)
+            if not na(c6)
+                TradePlan p6 = f_build_plan(c6, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p6) and c6.priority > bestPriority
+                    bestPriority := c6.priority
+                    bestPlan := p6
+
+        // 7. WEDGE_REVERSAL
+        if cfg.enableWedgeReversal
+            SetupCandidate c7 = f_detect_wedge_reversal(feat, ctx, cycleState, barCount, cfg)
+            if not na(c7)
+                TradePlan p7 = f_build_plan(c7, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p7) and c7.priority > bestPriority
+                    bestPriority := c7.priority
+                    bestPlan := p7
+
+        // 8. DOUBLE_TOP_BOTTOM
+        if cfg.enableDoubleTopBottom
+            SetupCandidate c8 = f_detect_double_top_bottom(feat, ctx, cycleState, cfg)
+            if not na(c8)
+                TradePlan p8 = f_build_plan(c8, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p8) and c8.priority > bestPriority
+                    bestPriority := c8.priority
+                    bestPlan := p8
+
+        // 9. MTR
+        if cfg.enableMtr
+            SetupCandidate c9 = f_detect_mtr(feat, ctx, cycleState, barCount, cfg)
+            if not na(c9)
+                TradePlan p9 = f_build_plan(c9, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p9) and c9.priority > bestPriority
+                    bestPriority := c9.priority
+                    bestPlan := p9
+
+        // 10. BO_FOLLOW_THROUGH
+        if cfg.enableBoFollowThrough
+            SetupCandidate c10 = f_detect_bo_follow_through(feat, ctx, cycleState, cfg)
+            if not na(c10)
+                TradePlan p10 = f_build_plan(c10, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p10) and c10.priority > bestPriority
+                    bestPriority := c10.priority
+                    bestPlan := p10
+
+        // 11. TR_BREAKOUT
+        if cfg.enableTrBreakout
+            SetupCandidate c11 = f_detect_tr_breakout(feat, ctx, cycleState, cfg)
+            if not na(c11)
+                TradePlan p11 = f_build_plan(c11, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p11) and c11.priority > bestPriority
+                    bestPriority := c11.priority
+                    bestPlan := p11
+
+        // 12. COMPRESSION_BREAKOUT
+        if cfg.enableCompressionBreakout
+            SetupCandidate c12 = f_detect_compression_breakout(feat, ctx, cycleState, cfg)
+            if not na(c12)
+                TradePlan p12 = f_build_plan(c12, feat, ctx, cycleState, cfg, effTick, inMakerFeeRate, inTakerFeeRate, inSlippageBps)
+                if not na(p12) and c12.priority > bestPriority
+                    bestPriority := c12.priority
+                    bestPlan := p12
+
+        if not na(bestPlan)
+            lastSignalBarIdx := bar_index
+            totalSignals += 1
+            lastSignalTag := bestPlan.setupTag
+
+            [isApproved, qty, rejReason] = f_evaluate_risk_gate(
+                 bestPlan, acct, rcfg, trackedPositions, ctx, cfg, cycleState,
+                 effStep, effMinNotional, inMakerFeeRate, inTakerFeeRate, inSlippageBps, inTvHedgeMode
+             )
+
+            if isApproved
+                approvedSignals += 1
+                posSeq += 1
+                string posId = "P" + str.tostring(posSeq) + "_" + bestPlan.setupTag
+                float pQty = bestPlan.useFixedTp ? 0.0 : f_round_step_down(qty * bestPlan.partialClosePct, effStep)
+                TrackedPosition newPos = TrackedPosition.new(
+                     id                     = posId,
+                     side                   = bestPlan.side,
+                     setupType              = bestPlan.setupType,
+                     setupTag               = bestPlan.setupTag,
+                     state                  = POS_PENDING_ENTRY,
+                     initQty                = qty,
+                     remainingQty           = qty,
+                     closedQty              = 0.0,
+                     realizedNetPnl         = 0.0,
+                     plannedEntry           = bestPlan.entryPrice,
+                     entryPriceFilled       = bestPlan.entryPrice,
+                     initialSl              = bestPlan.initialSl,
+                     currentSl              = bestPlan.initialSl,
+                     cancelPx               = bestPlan.cancelPx,
+                     ttlBars                = bestPlan.ttlBars,
+                     useFixedTp             = bestPlan.useFixedTp,
+                     tpPrice                = bestPlan.tpPrice,
+                     partialTpPrice         = bestPlan.partialTpPrice,
+                     partialQty             = pQty,
+                     partialTpFilled        = false,
+                     partialBeProcessed     = false,
+                     breakevenMoved         = false,
+                     trailingActivated      = false,
+                     moveToBeOnTrigger      = not bestPlan.useFixedTp,
+                     barsWaited             = 0,
+                     barsHeld               = 0,
+                     openBarIdx             = bar_index,
+                     mfeR                   = 0.0,
+                     maeR                   = 0.0,
+                     bestCloseSinceEntry    = float(na),
+                     consecutiveAdverseBars = 0
+                 )
+                array.push(trackedPositions, newPos)
+
+                // If TV Native Auto-Reverse is chosen and opposing pending orders exist, cancel opposing pending entries
+                if inTvHedgeMode == "TV Native Auto-Reverse"
+                    int tszRev = array.size(trackedPositions)
+                    if tszRev > 1
+                        for rIdx = 0 to tszRev - 2
+                            TrackedPosition opPos = array.get(trackedPositions, rIdx)
+                            if opPos.side != bestPlan.side and opPos.state == POS_PENDING_ENTRY
+                                strategy.cancel(opPos.id)
+                                f_cancel_all_exits(opPos.id)
+                                opPos.state := POS_CLOSED
+
+                int tvDir = bestPlan.side == SIDE_LONG ? strategy.long : strategy.short
+                string entryComment = bestPlan.setupTag + " EV=" + str.tostring(bestPlan.evR, "#.##") + "R"
+                if bestPlan.orderType == ORD_LIMIT
+                    strategy.entry(id = posId, direction = tvDir, qty = qty, limit = bestPlan.entryPrice, comment = entryComment)
+                else if bestPlan.orderType == ORD_STOP_MARKET
+                    strategy.entry(id = posId, direction = tvDir, qty = qty, stop = bestPlan.entryPrice, comment = entryComment)
+                else
+                    strategy.entry(id = posId, direction = tvDir, qty = qty, comment = entryComment)
+
+                f_submit_exits(newPos)
+
+                if inShowSigLabels
+                    color lblCol = bestPlan.side == SIDE_LONG ? color.new(color.teal, 15) : color.new(color.maroon, 15)
+                    string lblTxt = (bestPlan.side == SIDE_LONG ? "L " : "S ") + bestPlan.setupTag + "\nE:" + str.tostring(bestPlan.entryPrice, format.mintick) + "\nSL:" + str.tostring(bestPlan.initialSl, format.mintick) + "\nTP:" + str.tostring(bestPlan.tpPrice, format.mintick)
+                    label.new(
+                         bar_index,
+                         bestPlan.side == SIDE_LONG ? low : high,
+                         text      = lblTxt,
+                         style     = bestPlan.side == SIDE_LONG ? label.style_label_up : label.style_label_down,
+                         color     = lblCol,
+                         textcolor = color.white,
+                         size      = size.small
+                     )
+            else
+                rejectedSignals += 1
+                lastRejectReason := rejReason
+
+// ==============================================================================
+// Visual Overlays & Status HUD
+// ==============================================================================
+float plotEma20 = inShowEma ? ctx.ema20.value : na
+float plotSlowEma = (inShowEma and cfg.slowEmaPeriod > 0) ? ctx.slowEma.value : na
+plot(plotEma20, "EMA20", color = color.new(color.aqua, 0), linewidth = 2)
+plot(plotSlowEma, "Slow EMA", color = color.new(color.orange, 0), linewidth = 2)
+
+float plotTrHigh = (inShowTrBox and ctx.tr.active) ? ctx.tr.high : na
+float plotTrLow  = (inShowTrBox and ctx.tr.active) ? ctx.tr.low  : na
+plot(plotTrHigh, "TR High", color = color.new(color.yellow, 35), style = plot.style_linebr, linewidth = 1)
+plot(plotTrLow,  "TR Low",  color = color.new(color.yellow, 35), style = plot.style_linebr, linewidth = 1)
+
+color bgCol = na
+if inShowCycleBg
+    if cycleState.cycle == CYC_BARBWIRE
+        bgCol := color.new(color.red, 92)
+    else if cycleState.cycle == CYC_BREAKOUT
+        bgCol := cycleState.alwaysIn == AI_AIL ? color.new(color.green, 93) : color.new(color.maroon, 93)
+bgcolor(bgCol, title = "Brooks Cycle Highlight")
+
+if inShowHud and barstate.islast
+    string tPos = switch inHudPos
+        "Top Right"    => position.top_right
+        "Bottom Right" => position.bottom_right
+        "Top Left"     => position.top_left
+        => position.bottom_left
+    if na(hud)
+        hud := table.new(tPos, 2, 10, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.new(color.gray, 55))
+
+    string aiStr = cycleState.alwaysIn == AI_AIL ? "AIL" : (cycleState.alwaysIn == AI_AIS ? "AIS" : "NEUTRAL")
+    string cycStr = switch cycleState.cycle
+        CYC_BREAKOUT      => "BREAKOUT"
+        CYC_TIGHT_CHANNEL => "TIGHT_CH"
+        CYC_BROAD_CHANNEL => "BROAD_CH"
+        CYC_TRADING_RANGE => "TRADING_RANGE"
+        => "BARBWIRE"
+
+    float ddPct = acct.peakEquity > 0.0 ? (math.max(0.0, (acct.peakEquity - acct.equity) / acct.peakEquity) * 100.0) : 0.0
+    float slopeNow = f_ema_slope_atr(ctx, cfg)
+    int activeCnt = array.size(trackedPositions)
+
+    table.cell(hud, 0, 0, "PA v2.1 Engine", text_color = color.white, text_size = size.small, bgcolor = color.new(color.navy, 25))
+    table.cell(hud, 1, 0, effPreset + " [" + timeframe.period + "]", text_color = color.aqua, text_size = size.small, bgcolor = color.new(color.navy, 25))
+
+    table.cell(hud, 0, 1, "Always-In / Cycle", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 1, aiStr + " | " + cycStr, text_color = cycleState.cycle == CYC_BARBWIRE ? color.red : color.lime, text_size = size.small)
+
+    table.cell(hud, 0, 2, "BarCount H/L", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 2, "H" + str.tostring(barCount.hCount) + " / L" + str.tostring(barCount.lCount) + " (Push " + str.tostring(barCount.bullPushCount) + "/" + str.tostring(barCount.bearPushCount) + ")", text_color = color.white, text_size = size.small)
+
+    table.cell(hud, 0, 3, "EMA20 / SlowEMA", text_color = color.silver, text_size = size.small)
+    string emaStr = na(ctx.ema20.value) ? "Warmup" : str.tostring(ctx.ema20.value, format.mintick)
+    string slowStr = cfg.slowEmaPeriod > 0 ? (na(ctx.slowEma.value) ? "Warmup" : str.tostring(ctx.slowEma.value, format.mintick)) : "OFF"
+    table.cell(hud, 1, 3, emaStr + " / " + slowStr + " (" + str.tostring(slopeNow, "#.###") + "ATR)", text_color = color.white, text_size = size.small)
+
+    table.cell(hud, 0, 4, "TF Risk Mult / Size", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 4, str.tostring(rcfg.tfRiskMultiplier, "#.##") + "x (" + rcfg.sizingMode + ")", text_color = color.white, text_size = size.small)
+
+    table.cell(hud, 0, 5, "Signals (App / Rej)", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 5, str.tostring(totalSignals) + " (" + str.tostring(approvedSignals) + " / " + str.tostring(rejectedSignals) + ")", text_color = color.white, text_size = size.small)
+
+    table.cell(hud, 0, 6, "Last Sig / Reject", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 6, lastSignalTag + " | " + lastRejectReason, text_color = color.yellow, text_size = size.small)
+
+    table.cell(hud, 0, 7, "Active Tracked", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 7, str.tostring(activeCnt) + " (TV Open: " + str.tostring(strategy.opentrades) + ")", text_color = color.white, text_size = size.small)
+
+    table.cell(hud, 0, 8, "UTC Day PnL / Halt", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 8, str.tostring(acct.dailyRealizedPnl, "#.##") + (acct.dailyHalted ? " [HALTED]" : " [OK]"), text_color = acct.dailyHalted ? color.red : color.lime, text_size = size.small)
+
+    table.cell(hud, 0, 9, "Tracked Eq / PeakDD", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 9, str.tostring(acct.equity, "#.##") + " (" + str.tostring(ddPct, "#.##") + "%)", text_color = color.white, text_size = size.small)

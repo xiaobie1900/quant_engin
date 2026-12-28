@@ -65,6 +65,6 @@ description: Quant Engine 核心架构红线、双产品线（永续 PA / 事件
 
 ## 四、常用入口与验证
 
-- **PA 永续线**：`scripts/run_backtest.py`、`run_live_demo.py`、`run_evolution.py`、`auto_optimize_pa_v2_1.py`、`optimize_pa_v2_1_btc.py`、`diagnose_pa_v2_1.py`、`manage_champion_versions.py`、`compare_branches.py`、`smoke_demo_order.py`。
+- **PA 永续线**：`scripts/run_backtest.py`、`run_live_demo.py`、`run_evolution.py`、`auto_optimize_pa_v2_1.py`、`optimize_pa_v2_1_btc.py`、`diagnose_pa_v2_1.py`、`manage_champion_versions.py`、`compare_branches.py`、`smoke_demo_order.py`；TradingView 1:1 回测移植见 `tradingview/pa_v2_1_strategy.pine`（使用说明见 `tradingview/README.md`）。
 - **EC 事件线**：`scripts/sync_event_data.py`、`run_event_backtest.py`、`evolve_event_strategy.py`、`evolve_dual_horizon.py`、`run_event_live.py`。
 - **工作台与测试**：`scripts/run_dashboard.py`（默认端口 `8000`）；改动后运行 `pytest` 全量验证。

@@ -11,6 +11,7 @@
 ## 一、永续合约线（PA）— 唯一实盘主力：`pa_v2.1`
 
 - **定位与核心铁律**（`src/quant_engine/strategy/pa_v2_1/`）：纯单周期 Al Brooks 价格行为引擎。每条轨道**强制单周期锁定**（`ctx_tf=None`，零 HTF K 线/零 HTF 阻力，杜绝跨周期噪音与前视）；同时支持按品种在 `config/settings*.yaml` 通过 `exec_tfs` 并行启动多条独立轨道（及 `tf_params` 周期覆盖），由 OMS `timeframe_filter` 严格隔离。
+- **TradingView 1:1 回测脚本**：[pa_v2_1_strategy.pine](../tradingview/pa_v2_1_strategy.pine)（说明见 [README.md](../tradingview/README.md)），完整复刻 L0–L6、`PortfolioRiskGate` 与 `PositionManager` 生命周期，并支持按图表任意周期动态运行或切换预设。
 
 ### 1.1 L0–L6 七层流水线与核心模块
 

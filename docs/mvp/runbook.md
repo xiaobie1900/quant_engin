@@ -428,3 +428,12 @@
 ```powershell
 .\.venv\Scripts\pytest.exe -v
 ```
+
+### 5.3 TradingView 1:1 回测（`pa_v2.1`）
+
+- 将 [pa_v2_1_strategy.pine](../../tradingview/pa_v2_1_strategy.pine) 粘贴至 TradingView Pine Editor 并加入图表即可在任意周期回测，详细参数与模拟撮合差异说明见 [tradingview/README.md](../../tradingview/README.md)。
+- 运行 Pine 配置同步与 1:1 一致性测试：
+
+```powershell
+.\.venv\Scripts\pytest.exe tests/test_tradingview_pa_v2_1_parity.py -v
+```
