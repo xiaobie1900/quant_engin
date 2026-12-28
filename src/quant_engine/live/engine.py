@@ -154,6 +154,7 @@ class LiveTradingEngine:
         self._startup_ready: asyncio.Event = asyncio.Event()
         self._gap_healing_symbols: set[str] = set()
         self._gap_fetcher: BinanceHistoryFetcher | None = None
+        self._leverage_synced: bool = False
 
         if self._store is not None:
             started_ms = int(time.time() * 1000)
@@ -241,6 +242,30 @@ class LiveTradingEngine:
             existing_sl_price=existing_sl_price,
         )
 
+    def _sync_exchange_leverage_once(self) -> None:
+        """Sync exchange symbol leverage to configured max_leverage once on initial live connect.
+
+        Prevents Binance default 20x leverage from imposing tight notional caps on TradFi
+        perpetuals (e.g. XAGUSDT 20x caps notional at 5,000 USDT -> error -2027).
+        """
+        if self._leverage_synced or self._dry_run:
+            return
+        self._leverage_synced = True
+        target_lev = max(1, int(self._effective_risk.max_leverage))
+        for sym in self._instruments:
+            try:
+                applied = self._executor.set_leverage(sym, target_lev)
+                if applied is not None:
+                    print(
+                        f"[LEVERAGE] {sym} 交易所杠杆已同步为 {applied}x (配置上限 {target_lev}x)",
+                        flush=True,
+                    )
+            except Exception as exc:
+                print(
+                    f"[WARN] {sym} 同步交易所杠杆至 {target_lev}x 失败（不中断启动）: {exc}",
+                    flush=True,
+                )
+
     async def on_reconnect(self, reason: str) -> None:
         """Run startup/reconnect reconciliation and refresh account equity."""
         try:
@@ -250,6 +275,7 @@ class LiveTradingEngine:
                     f"策略：{self._strategy_id} · {self._tf_label}（跳过交易所对账：{reason}）",
                 )
                 return
+            self._sync_exchange_leverage_once()
             now_ms = int(time.time() * 1000)
             report = self._reconciler.reconcile(reason=reason, now_ts_ms=now_ms)
             try:

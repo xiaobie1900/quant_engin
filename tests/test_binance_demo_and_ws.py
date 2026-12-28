@@ -418,3 +418,162 @@ def test_position_manager_reject_pending_entry_guards_open_positions() -> None:
     ctx2.state = PositionState.OPEN_INITIAL
     assert pm.reject_pending_entry(ctx2.position_id, "err") is False
     assert ctx2.state is PositionState.OPEN_INITIAL
+
+
+def test_binance_demo_set_leverage_and_2027_auto_downgrade(monkeypatch) -> None:
+    import pytest
+
+    from quant_engine.config import BinanceConfig
+
+    # Real Binance XAGUSDT leverage brackets: 20x->5k, 10x->10k, 5x->50k, 4x->100k
+    xag_brackets = [
+        {
+            "symbol": "XAGUSDT",
+            "brackets": [
+                {"bracket": 1, "initialLeverage": 20, "notionalFloor": 0, "notionalCap": 5000},
+                {"bracket": 2, "initialLeverage": 10, "notionalFloor": 5000, "notionalCap": 10000},
+                {"bracket": 3, "initialLeverage": 5, "notionalFloor": 10000, "notionalCap": 50000},
+                {"bracket": 4, "initialLeverage": 4, "notionalFloor": 50000, "notionalCap": 100000},
+            ],
+        }
+    ]
+
+    ex = BinanceDemoExecutor(BinanceConfig(api_key="k", api_secret="s", use_demo=True))
+    state = {"leverage": 20, "set_calls": [], "order_attempts": 0}
+
+    def _fake_req(method, path, params=None, *, allow_non_json=False):
+        if path == "/fapi/v1/leverageBracket":
+            return xag_brackets
+        if path == "/fapi/v2/positionRisk":
+            return [{"symbol": "XAGUSDT", "leverage": str(state["leverage"]), "positionAmt": "0", "markPrice": "42.64"}]
+        if path == "/fapi/v1/leverage":
+            lev = int(params["leverage"])
+            state["leverage"] = lev
+            state["set_calls"].append((params["symbol"], lev))
+            return {"symbol": params["symbol"], "leverage": lev}
+        if path == "/fapi/v1/order":
+            state["order_attempts"] += 1
+            notional = Decimal(params["quantity"]) * Decimal(params["price"])
+            cap = Decimal("5000") if state["leverage"] > 10 else (Decimal("10000") if state["leverage"] > 5 else Decimal("50000"))
+            if notional > cap:
+                raise RuntimeError(
+                    'Binance API error 400 on POST /fapi/v1/order: '
+                    '{"code":-2027,"msg":"Exceeded the maximum allowable position at current leverage."}'
+                )
+            return {"orderId": 888001}
+        raise AssertionError(f"Unexpected request: {method} {path}")
+
+    monkeypatch.setattr(ex, "_signed_request", _fake_req)
+
+    # Case 1: XAGUSDT 205 * 42.64 = 8,741.2 USDT at 20x (cap 5,000) -> auto-downgrades to 10x (cap 10,000)
+    ord_4 = OrderSpec(
+        client_order_id="ord_4",
+        position_id="pos_4",
+        symbol="XAGUSDT",
+        side=Side.SHORT,
+        purpose=OrderPurpose.ENTRY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("205"),
+        price=Decimal("42.64"),
+        ts_event=1700000000000,
+    )
+    assert ex.place_order(ord_4) == "888001"
+    assert state["set_calls"] == [("XAGUSDT", 10)]
+    assert state["leverage"] == 10
+
+    # Case 2: Larger order 300 * 42.64 = 12,792 USDT at 8x (cap 10,000) -> auto-downgrades to 5x (cap 50,000)
+    state["leverage"] = 8
+    state["set_calls"].clear()
+    big_ord = OrderSpec(
+        client_order_id="ord_5",
+        position_id="pos_5",
+        symbol="XAGUSDT",
+        side=Side.LONG,
+        purpose=OrderPurpose.ENTRY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("300"),
+        price=Decimal("42.64"),
+        ts_event=1700000001000,
+    )
+    assert ex.place_order(big_ord) == "888001"
+    assert state["set_calls"] == [("XAGUSDT", 5)]
+
+    # Case 3: reduce_only order must NOT trigger leverage mutation on -2027
+    state["leverage"] = 20
+    state["set_calls"].clear()
+    reduce_ord = OrderSpec(
+        client_order_id="ord_reduce",
+        position_id="pos_5",
+        symbol="XAGUSDT",
+        side=Side.SHORT,
+        purpose=OrderPurpose.LIMIT_TP,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("300"),
+        price=Decimal("42.64"),
+        reduce_only=True,
+        ts_event=1700000002000,
+    )
+    with pytest.raises(RuntimeError, match="-2027"):
+        ex.place_order(reduce_ord)
+    assert state["set_calls"] == []
+
+
+def test_live_engine_syncs_exchange_leverage_once_on_startup(tmp_path) -> None:
+    import asyncio
+
+    from quant_engine.adapters.execution_base import ExecutionAdapter
+    from quant_engine.config import AppConfig
+    from quant_engine.live.engine import LiveTradingEngine
+    from quant_engine.storage.sqlite_store import SQLiteStore
+
+    class _LeverageSpyExecutor(ExecutionAdapter):
+        def __init__(self) -> None:
+            self.lev_calls: list[tuple[str, int]] = []
+
+        def set_leverage(self, symbol: str, leverage: int) -> int | None:
+            self.lev_calls.append((symbol, leverage))
+            if symbol == "ETHUSDT":
+                raise RuntimeError("simulated transient leverage error")
+            return leverage
+
+        def place_order(self, order: OrderSpec) -> str:
+            return "ex_1"
+
+        def cancel_order(self, symbol: str, client_order_id: str) -> None:
+            pass
+
+        def get_positions(self):
+            return []
+
+        def get_open_orders(self, symbol: str | None = None):
+            return []
+
+        def get_user_trades(self, symbol: str, start_time_ms: int | None = None):
+            return []
+
+        def get_account_equity(self) -> Decimal:
+            return Decimal("10000")
+
+    cfg = AppConfig.from_yaml("config/settings.example.yaml")
+    store = SQLiteStore(tmp_path / "demo_lev.db")
+    ex = _LeverageSpyExecutor()
+    try:
+        engine = LiveTradingEngine(
+            config=cfg,
+            executor=ex,
+            store=store,
+            dry_run=False,
+            strategy_id="pa_v2.1",
+            exec_tf=Timeframe.H1,
+        )
+        expected_lev = int(engine._effective_risk.max_leverage)
+        asyncio.run(engine.on_reconnect("STARTUP"))
+        assert {sym for sym, _ in ex.lev_calls} == set(cfg.instrument_map().keys())
+        assert all(lev == expected_lev for _, lev in ex.lev_calls)
+
+        # Subsequent WS reconnect must not spam set_leverage again
+        call_count = len(ex.lev_calls)
+        asyncio.run(engine.on_reconnect("WS_RECONNECT"))
+        assert len(ex.lev_calls) == call_count
+    finally:
+        store.close()

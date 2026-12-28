@@ -77,3 +77,7 @@ class ExecutionAdapter(ABC):
     @abstractmethod
     def get_account_equity(self) -> Decimal:
         """Fetch total wallet/margin equity in USDT."""
+
+    def set_leverage(self, symbol: str, leverage: int) -> int | None:
+        """Configure target leverage on the exchange (no-op by default for paper/mock adapters)."""
+        return None
