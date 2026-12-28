@@ -1158,6 +1158,7 @@ type TrackedPosition
     bool   breakevenMoved
     bool   trailingActivated
     bool   moveToBeOnTrigger
+    float  beFeeBufferR
     int    barsWaited
     int    barsHeld
     int    openBarIdx
@@ -3070,6 +3071,7 @@ if isNewClosedBar
                      breakevenMoved         = false,
                      trailingActivated      = false,
                      moveToBeOnTrigger      = not bestPlan.useFixedTp,
+                     beFeeBufferR           = bestPlan.beFeeBufferR,
                      barsWaited             = 0,
                      barsHeld               = 0,
                      openBarIdx             = bar_index,
