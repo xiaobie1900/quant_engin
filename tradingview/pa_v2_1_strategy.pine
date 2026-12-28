@@ -510,9 +510,7 @@ f_build_pa_cfg(string effPreset) =>
          reversalExitAdverseBars  = inRevExitAdvBars,
          reversalExitMaxBarsHeld  = inRevExitMaxHeld
      )
-    if effPreset == "Custom (Manual Inputs)"
-        cfg
-    else if effPreset == "V3 Core (4h/1d)" or effPreset == "V3 Tactical (1h)"
+    if effPreset == "V3 Core (4h/1d)" or effPreset == "V3 Tactical (1h)"
         // V3 Core baseline (shared across BTC/ETH/XAU/XAG in config/settings.example.yaml)
         cfg.trendBarBodyRatio        := 0.55
         cfg.trendBarClvMin           := 0.62
@@ -619,8 +617,7 @@ f_build_pa_cfg(string effPreset) =>
             cfg.enableH1L1Tight          := true
             cfg.enableH2L2Ema            := true
             cfg.enableCompressionBreakout := true
-        cfg
-    else
+    else if effPreset != "Custom (Manual Inputs)"
         // PaV21Config Base Defaults (also base layer for Conservative / Moderate / Aggressive)
         cfg.trendBarBodyRatio        := 0.50
         cfg.trendBarClvMin           := 0.66
@@ -771,7 +768,7 @@ f_build_pa_cfg(string effPreset) =>
             cfg.minBarsBetweenSignals    := 1
             cfg.enableStrongReversalExit := false
             cfg.enableWeakFtTighten      := false
-        cfg
+    cfg
 
 f_resolve_tf_risk_mult(int tfSeconds) =>
     float mult = inCustomTfMult
@@ -1241,7 +1238,8 @@ f_avg_recent_overlap(ChartCtx ctx) =>
         int cnt = math.min(10, sz)
         float acc = 0.0
         for i = sz - cnt to sz - 1
-            acc += array.get(ctx.features, i).overlapPrev
+            BarFeat bf = array.get(ctx.features, i)
+            acc += bf.overlapPrev
         acc / float(cnt)
 
 f_update_ema_gap_counts(ChartCtx ctx, BarFeat feat, PaCfg cfg) =>
@@ -1254,7 +1252,6 @@ f_update_ema_gap_counts(ChartCtx ctx, BarFeat feat, PaCfg cfg) =>
         else
             ctx.barsSinceBullGapStreak := math.min(999, ctx.barsSinceBullGapStreak + 1)
         ctx.bullEmaGapCount := 0
-
     if feat.isBearGapBar
         ctx.bearEmaGapCount += 1
     else
@@ -1264,6 +1261,7 @@ f_update_ema_gap_counts(ChartCtx ctx, BarFeat feat, PaCfg cfg) =>
         else
             ctx.barsSinceBearGapStreak := math.min(999, ctx.barsSinceBearGapStreak + 1)
         ctx.bearEmaGapCount := 0
+    true
 
 f_detect_swings(ChartCtx ctx, int lr, bool isMajor) =>
     int winLen = 2 * lr + 1
@@ -1286,40 +1284,43 @@ f_detect_swings(ChartCtx ctx, int lr, bool isMajor) =>
                     allLe := false
                 if pivot.l < w.l
                     anyLt := true
-
         if allGe and anyGt
             SwingPoint spH = SwingPoint.new(pivot.barIndex, pivot.tsCloseMs, pivot.h, true, isMajor)
             if isMajor
                 int msz = array.size(ctx.majorHighs)
-                if msz == 0 or array.get(ctx.majorHighs, msz - 1).barIndex != spH.barIndex
+                SwingPoint lastH = msz > 0 ? array.get(ctx.majorHighs, msz - 1) : na
+                if na(lastH) or lastH.barIndex != spH.barIndex
                     array.push(ctx.majorHighs, spH)
                     if array.size(ctx.majorHighs) > 16
-                        array.shift(ctx.majorHighs)
+                        SwingPoint _dropMh = array.shift(ctx.majorHighs)
                     ctx.newMajorHigh := spH
             else
                 int msz = array.size(ctx.minorHighs)
-                if msz == 0 or array.get(ctx.minorHighs, msz - 1).barIndex != spH.barIndex
+                SwingPoint lastH = msz > 0 ? array.get(ctx.minorHighs, msz - 1) : na
+                if na(lastH) or lastH.barIndex != spH.barIndex
                     array.push(ctx.minorHighs, spH)
                     if array.size(ctx.minorHighs) > 20
-                        array.shift(ctx.minorHighs)
+                        SwingPoint _dropMinH = array.shift(ctx.minorHighs)
                     ctx.newMinorHigh := spH
-
         if allLe and anyLt
             SwingPoint spL = SwingPoint.new(pivot.barIndex, pivot.tsCloseMs, pivot.l, false, isMajor)
             if isMajor
                 int msz = array.size(ctx.majorLows)
-                if msz == 0 or array.get(ctx.majorLows, msz - 1).barIndex != spL.barIndex
+                SwingPoint lastL = msz > 0 ? array.get(ctx.majorLows, msz - 1) : na
+                if na(lastL) or lastL.barIndex != spL.barIndex
                     array.push(ctx.majorLows, spL)
                     if array.size(ctx.majorLows) > 16
-                        array.shift(ctx.majorLows)
+                        SwingPoint _dropMl = array.shift(ctx.majorLows)
                     ctx.newMajorLow := spL
             else
                 int msz = array.size(ctx.minorLows)
-                if msz == 0 or array.get(ctx.minorLows, msz - 1).barIndex != spL.barIndex
+                SwingPoint lastL = msz > 0 ? array.get(ctx.minorLows, msz - 1) : na
+                if na(lastL) or lastL.barIndex != spL.barIndex
                     array.push(ctx.minorLows, spL)
                     if array.size(ctx.minorLows) > 20
-                        array.shift(ctx.minorLows)
+                        SwingPoint _dropMinL = array.shift(ctx.minorLows)
                     ctx.newMinorLow := spL
+    true
 
 f_build_line(SwingPoint p1, SwingPoint p2) =>
     int dx = p2.barIndex - p1.barIndex
@@ -1352,31 +1353,33 @@ f_update_trendlines(ChartCtx ctx, BarFeat feat) =>
     ctx.bearTrendlineBroken  := (not na(ctx.bearTrendline)) and (feat.c > ctx.bearTrendline.valueAt(idx))
     ctx.bullChannelOvershoot := (not na(ctx.bullChannelLine)) and (feat.h > ctx.bullChannelLine.valueAt(idx))
     ctx.bearChannelOvershoot := (not na(ctx.bearChannelLine)) and (feat.l < ctx.bearChannelLine.valueAt(idx))
+    true
 
 f_update_trading_range(ChartCtx ctx, float atr, PaCfg cfg) =>
     int lookback = cfg.trLookback
     int fsz = array.size(ctx.features)
+    TradingRangeState trRes = na
     if na(atr) or atr <= 0.0 or fsz < lookback
-        ctx.tr := TradingRangeState.new(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
         ctx.trBarsCounter := 0
+        trRes := TradingRangeState.new(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
     else
         int startIdx = fsz - lookback
-        float boxHigh = array.get(ctx.features, startIdx).h
-        float boxLow  = array.get(ctx.features, startIdx).l
+        BarFeat firstBar = array.get(ctx.features, startIdx)
+        BarFeat lastBar  = array.get(ctx.features, fsz - 1)
+        float boxHigh = firstBar.h
+        float boxLow  = firstBar.l
         float sumOv   = 0.0
         for i = startIdx to fsz - 1
             BarFeat f = array.get(ctx.features, i)
             boxHigh := math.max(boxHigh, f.h)
             boxLow  := math.min(boxLow, f.l)
             sumOv   += f.overlapPrev
-
         float hgt = boxHigh - boxLow
         float heightAtr = atr > 0.0 ? (hgt / atr) : 0.0
         float avgOv = sumOv / float(lookback)
         bool flatEma = math.abs(f_ema_slope_atr(ctx, cfg)) <= cfg.trEmaSlopeMaxAtr
-        float netMove = math.abs(array.get(ctx.features, fsz - 1).c - array.get(ctx.features, startIdx).o)
+        float netMove = math.abs(lastBar.c - firstBar.o)
         bool contained = hgt > 0.0 and (netMove / hgt) <= 0.55
-
         // Strict parity: compares every bar's close in window against CURRENT bar's EMA20
         float emaNow = ctx.ema20.value
         int emaCrossings = 0
@@ -1384,50 +1387,53 @@ f_update_trading_range(ChartCtx ctx, float atr, PaCfg cfg) =>
             bool hasPrev = false
             bool prevAbove = false
             for i = startIdx to fsz - 1
-                bool curAbove = array.get(ctx.features, i).c >= emaNow
+                BarFeat fc = array.get(ctx.features, i)
+                bool curAbove = fc.c >= emaNow
                 if hasPrev and curAbove != prevAbove
                     emaCrossings += 1
                 prevAbove := curAbove
                 hasPrev := true
-
         bool isTr = avgOv >= cfg.trOverlapThreshold and flatEma and contained and emaCrossings >= 2 and heightAtr >= 1.5 and heightAtr <= 12.0
         float mid = (boxHigh + boxLow) / 2.0
         float third = hgt / 3.0
         if isTr
             ctx.trBarsCounter += 1
-            ctx.tr := TradingRangeState.new(true, boxHigh, boxLow, mid, boxHigh - third, boxLow + third, heightAtr, ctx.trBarsCounter)
+            trRes := TradingRangeState.new(true, boxHigh, boxLow, mid, boxHigh - third, boxLow + third, heightAtr, ctx.trBarsCounter)
         else
             ctx.trBarsCounter := 0
-            ctx.tr := TradingRangeState.new(false, boxHigh, boxLow, mid, boxHigh - third, boxLow + third, heightAtr, 0)
+            trRes := TradingRangeState.new(false, boxHigh, boxLow, mid, boxHigh - third, boxLow + third, heightAtr, 0)
+    trRes
 
 f_add_or_merge_level(ChartCtx ctx, float price, bool isRes, string source, float band) =>
-    float low = price - band
-    float high = price + band
+    float bandLow  = price - band
+    float bandHigh = price + band
     bool merged = false
     int ksz = array.size(ctx.keyLevels)
     if ksz > 0
         for i = 0 to ksz - 1
             KeyLevel lvl = array.get(ctx.keyLevels, i)
-            if lvl.isResistance == isRes and lvl.low <= high and low <= lvl.high
+            if lvl.isResistance == isRes and lvl.low <= bandHigh and bandLow <= lvl.high
                 lvl.touchCount += 1
-                lvl.low := math.min(lvl.low, low)
-                lvl.high := math.max(lvl.high, high)
+                lvl.low := math.min(lvl.low, bandLow)
+                lvl.high := math.max(lvl.high, bandHigh)
                 lvl.price := (lvl.low + lvl.high) / 2.0
                 merged := true
                 break
     if not merged
         ctx.levelSeq += 1
-        array.push(ctx.keyLevels, KeyLevel.new(source + "_" + str.tostring(array.size(ctx.keyLevels) + 1), price, low, high, isRes, 1, source))
+        array.push(ctx.keyLevels, KeyLevel.new(source + "_" + str.tostring(array.size(ctx.keyLevels) + 1), price, bandLow, bandHigh, isRes, 1, source))
+    true
 
 f_update_key_levels(ChartCtx ctx, float atr) =>
     if not na(atr) and atr > 0.0
         float band = atr * 0.22
         if not na(ctx.newMajorHigh)
-            f_add_or_merge_level(ctx, ctx.newMajorHigh.price, true, "MAJOR_SWING_HIGH", band)
+            bool _m1 = f_add_or_merge_level(ctx, ctx.newMajorHigh.price, true, "MAJOR_SWING_HIGH", band)
         if not na(ctx.newMajorLow)
-            f_add_or_merge_level(ctx, ctx.newMajorLow.price, false, "MAJOR_SWING_LOW", band)
+            bool _m2 = f_add_or_merge_level(ctx, ctx.newMajorLow.price, false, "MAJOR_SWING_LOW", band)
         while array.size(ctx.keyLevels) > 16
-            array.shift(ctx.keyLevels)
+            KeyLevel _dropped = array.shift(ctx.keyLevels)
+    true
 
 f_ctx_on_bar(ChartCtx ctx, int idx, int tsCloseMs, float o, float h, float l, float c, PaCfg cfg) =>
     ctx.prevTr := ctx.tr.copy()
@@ -1457,12 +1463,12 @@ f_ctx_on_bar(ChartCtx ctx, int idx, int tsCloseMs, float o, float h, float l, fl
     if array.size(ctx.features) > 200
         array.shift(ctx.features)
 
-    f_update_ema_gap_counts(ctx, feat, cfg)
-    f_detect_swings(ctx, cfg.minorSwingLr, false)
-    f_detect_swings(ctx, cfg.majorSwingLr, true)
-    f_update_trendlines(ctx, feat)
-    f_update_trading_range(ctx, atr, cfg)
-    f_update_key_levels(ctx, atr)
+    bool _gapOk = f_update_ema_gap_counts(ctx, feat, cfg)
+    bool _swMin = f_detect_swings(ctx, cfg.minorSwingLr, false)
+    bool _swMaj = f_detect_swings(ctx, cfg.majorSwingLr, true)
+    bool _tlOk  = f_update_trendlines(ctx, feat)
+    ctx.tr     := f_update_trading_range(ctx, atr, cfg)
+    bool _klOk  = f_update_key_levels(ctx, atr)
     feat
 
 // ==============================================================================
@@ -1528,8 +1534,9 @@ f_detect_barbwire(ChartCtx ctx, PaCfg cfg) =>
         int startIdx = fsz - n
         int dojiCnt = 0
         float sumOv = 0.0
-        float maxH = array.get(ctx.features, startIdx).h
-        float minL = array.get(ctx.features, startIdx).l
+        BarFeat fStart = array.get(ctx.features, startIdx)
+        float maxH = fStart.h
+        float minL = fStart.l
         for i = startIdx to fsz - 1
             BarFeat f = array.get(ctx.features, i)
             if f.isDoji or f.bodyRatio <= 0.30
@@ -1551,11 +1558,14 @@ f_is_bull_breakout(BarFeat feat, ChartCtx ctx, int consecBull, PaCfg cfg) =>
         int msz = array.size(ctx.minorHighs)
         int fsz = array.size(ctx.features)
         if msz > 0
-            refHigh := array.get(ctx.minorHighs, msz - 1).price
+            SwingPoint spH = array.get(ctx.minorHighs, msz - 1)
+            refHigh := spH.price
         else if fsz >= 6
-            refHigh := array.get(ctx.features, fsz - 6).h
+            BarFeat f6 = array.get(ctx.features, fsz - 6)
+            refHigh := f6.h
             for i = fsz - 5 to fsz - 3
-                refHigh := math.max(refHigh, array.get(ctx.features, i).h)
+                BarFeat fi = array.get(ctx.features, i)
+                refHigh := math.max(refHigh, fi.h)
         not na(refHigh) and feat.c > refHigh
 
 f_is_bear_breakout(BarFeat feat, ChartCtx ctx, int consecBear, PaCfg cfg) =>
@@ -1568,11 +1578,14 @@ f_is_bear_breakout(BarFeat feat, ChartCtx ctx, int consecBear, PaCfg cfg) =>
         int msz = array.size(ctx.minorLows)
         int fsz = array.size(ctx.features)
         if msz > 0
-            refLow := array.get(ctx.minorLows, msz - 1).price
+            SwingPoint spL = array.get(ctx.minorLows, msz - 1)
+            refLow := spL.price
         else if fsz >= 6
-            refLow := array.get(ctx.features, fsz - 6).l
+            BarFeat f6 = array.get(ctx.features, fsz - 6)
+            refLow := f6.l
             for i = fsz - 5 to fsz - 3
-                refLow := math.min(refLow, array.get(ctx.features, i).l)
+                BarFeat fi = array.get(ctx.features, i)
+                refLow := math.min(refLow, fi.l)
         not na(refLow) and feat.c < refLow
 
 f_is_tight_channel(ChartCtx ctx, int alwaysIn, PaCfg cfg) =>
@@ -1586,19 +1599,25 @@ f_is_tight_channel(ChartCtx ctx, int alwaysIn, PaCfg cfg) =>
             if ctx.bullEmaGapCount >= 5
                 true
             else
-                float peak = array.get(ctx.features, fsz - 8).h
+                BarFeat f8 = array.get(ctx.features, fsz - 8)
+                BarFeat fLast = array.get(ctx.features, fsz - 1)
+                float peak = f8.h
                 for i = fsz - 7 to fsz - 1
-                    peak := math.max(peak, array.get(ctx.features, i).h)
-                float pbDepth = (peak - array.get(ctx.features, fsz - 1).l) / atr
+                    BarFeat fi = array.get(ctx.features, i)
+                    peak := math.max(peak, fi.h)
+                float pbDepth = (peak - fLast.l) / atr
                 pbDepth <= cfg.tightChannelMaxPbAtr and slope >= 0.08
         else if alwaysIn == AI_AIS
             if ctx.bearEmaGapCount >= 5
                 true
             else
-                float trough = array.get(ctx.features, fsz - 8).l
+                BarFeat f8 = array.get(ctx.features, fsz - 8)
+                BarFeat fLast = array.get(ctx.features, fsz - 1)
+                float trough = f8.l
                 for i = fsz - 7 to fsz - 1
-                    trough := math.min(trough, array.get(ctx.features, i).l)
-                float pbDepth = (array.get(ctx.features, fsz - 1).h - trough) / atr
+                    BarFeat fi = array.get(ctx.features, i)
+                    trough := math.min(trough, fi.l)
+                float pbDepth = (fLast.h - trough) / atr
                 pbDepth <= cfg.tightChannelMaxPbAtr and slope <= -0.08
         else
             false
@@ -1622,8 +1641,16 @@ f_update_cycle(CycleState cs, BarFeat feat, ChartCtx ctx, PaCfg cfg) =>
 
     int mlSz = array.size(ctx.majorLows)
     int mhSz = array.size(ctx.majorHighs)
-    bool bullHlIntact = cs.alwaysIn == AI_AIL and mlSz >= 2 and array.get(ctx.majorLows, mlSz - 1).price > array.get(ctx.majorLows, mlSz - 2).price and feat.c >= array.get(ctx.majorLows, mlSz - 1).price
-    bool bearLhIntact = cs.alwaysIn == AI_AIS and mhSz >= 2 and array.get(ctx.majorHighs, mhSz - 1).price < array.get(ctx.majorHighs, mhSz - 2).price and feat.c <= array.get(ctx.majorHighs, mhSz - 1).price
+    bool bullHlIntact = false
+    if cs.alwaysIn == AI_AIL and mlSz >= 2
+        SwingPoint mlLast = array.get(ctx.majorLows, mlSz - 1)
+        SwingPoint mlPrev = array.get(ctx.majorLows, mlSz - 2)
+        bullHlIntact := mlLast.price > mlPrev.price and feat.c >= mlLast.price
+    bool bearLhIntact = false
+    if cs.alwaysIn == AI_AIS and mhSz >= 2
+        SwingPoint mhLast = array.get(ctx.majorHighs, mhSz - 1)
+        SwingPoint mhPrev = array.get(ctx.majorHighs, mhSz - 2)
+        bearLhIntact := mhLast.price < mhPrev.price and feat.c <= mhLast.price
 
     float emaNow = ctx.ema20.value
     float slowNow = ctx.slowEma.value
@@ -1701,7 +1728,9 @@ f_count_rising_swings(array<SwingPoint> swings) =>
         if n > 1
             for k = 0 to n - 2
                 int idx = n - 1 - k
-                if array.get(swings, idx).price > array.get(swings, idx - 1).price
+                SwingPoint curSw  = array.get(swings, idx)
+                SwingPoint prevSw = array.get(swings, idx - 1)
+                if curSw.price > prevSw.price
                     cnt += 1
                 else
                     break
@@ -1716,7 +1745,9 @@ f_count_falling_swings(array<SwingPoint> swings) =>
         if n > 1
             for k = 0 to n - 2
                 int idx = n - 1 - k
-                if array.get(swings, idx).price < array.get(swings, idx - 1).price
+                SwingPoint curSw  = array.get(swings, idx)
+                SwingPoint prevSw = array.get(swings, idx - 1)
+                if curSw.price < prevSw.price
                     cnt += 1
                 else
                     break
@@ -1733,8 +1764,9 @@ f_update_bar_counter(BarCountState bc, BarFeat feat, ChartCtx ctx) =>
         int priorCount = fsz - 1
         int winCnt = math.min(12, priorCount)
         int winStart = priorCount - winCnt
-        float localHigh = array.get(ctx.features, winStart).h
-        float localLow  = array.get(ctx.features, winStart).l
+        BarFeat wFirst = array.get(ctx.features, winStart)
+        float localHigh = wFirst.h
+        float localLow  = wFirst.l
         for i = winStart to priorCount - 1
             BarFeat b = array.get(ctx.features, i)
             localHigh := math.max(localHigh, b.h)
@@ -1879,7 +1911,8 @@ f_detect_h2_l2_ema(BarFeat feat, ChartCtx ctx, CycleState cs, BarCountState bc, 
             bool h2Ready = bc.h2SetupArmed or (hValid and bc.hTriggeredNow)
             if cs.alwaysIn == AI_AIL and h2Ready
                 bool touched = false
-                float pbLow = array.get(ctx.features, recStart).l
+                BarFeat bfStart = array.get(ctx.features, recStart)
+                float pbLow = bfStart.l
                 for i = recStart to fsz - 1
                     BarFeat bf = array.get(ctx.features, i)
                     if math.abs(bf.l - ema) <= nearDist or bf.l <= ema
@@ -1892,7 +1925,8 @@ f_detect_h2_l2_ema(BarFeat feat, ChartCtx ctx, CycleState cs, BarCountState bc, 
                 bool l2Ready = bc.l2SetupArmed or (lValid and bc.lTriggeredNow)
                 if cs.alwaysIn == AI_AIS and l2Ready
                     bool touched = false
-                    float pbHigh = array.get(ctx.features, recStart).h
+                    BarFeat bfStart = array.get(ctx.features, recStart)
+                    float pbHigh = bfStart.h
                     for i = recStart to fsz - 1
                         BarFeat bf = array.get(ctx.features, i)
                         if math.abs(bf.h - ema) <= nearDist or bf.h >= ema
@@ -1980,8 +2014,9 @@ f_detect_failed_breakout(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg) =
         int endIdx   = fsz - 3 // excludes last 2 bars
         int priorLen = endIdx - startIdx + 1
         if priorLen >= 8
-            float refHigh = array.get(ctx.features, startIdx).h
-            float refLow  = array.get(ctx.features, startIdx).l
+            BarFeat fStart = array.get(ctx.features, startIdx)
+            float refHigh = fStart.h
+            float refLow  = fStart.l
             for i = startIdx to endIdx
                 BarFeat bf = array.get(ctx.features, i)
                 refHigh := math.max(refHigh, bf.h)
@@ -2009,7 +2044,8 @@ f_detect_tr_fade(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg) =>
             float slPct = limitPx > 0.0 ? (math.abs(limitPx - slAnchor) / limitPx) : 0.0
             bool sweptLow = false
             for i = recStart to fsz - 1
-                if array.get(ctx.features, i).l <= ctx.tr.low + trHgt * 0.08
+                BarFeat bfFade = array.get(ctx.features, i)
+                if bfFade.l <= ctx.tr.low + trHgt * 0.08
                     sweptLow := true
                     break
             if sweptLow and slPct >= 0.0055
@@ -2020,7 +2056,8 @@ f_detect_tr_fade(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg) =>
             float slPct = limitPx > 0.0 ? (math.abs(slAnchor - limitPx) / limitPx) : 0.0
             bool sweptHigh = false
             for i = recStart to fsz - 1
-                if array.get(ctx.features, i).h >= ctx.tr.high - trHgt * 0.08
+                BarFeat bfFade = array.get(ctx.features, i)
+                if bfFade.h >= ctx.tr.high - trHgt * 0.08
                     sweptHigh := true
                     break
             if sweptHigh and slPct >= 0.0055
@@ -2033,11 +2070,13 @@ f_detect_wedge_reversal(BarFeat feat, ChartCtx ctx, CycleState cs, BarCountState
     if cs.cycle == CYC_BROAD_CHANNEL or cs.cycle == CYC_TRADING_RANGE
         if bc.bullPushCount >= 3 and ctx.bullChannelOvershoot and feat.clv <= 0.35 and feat.atrRatio >= 0.35 and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, false)
             int msz = array.size(ctx.minorLows)
-            float target = msz > 0 ? array.get(ctx.minorLows, msz - 1).price : na
+            SwingPoint spTgt = msz > 0 ? array.get(ctx.minorLows, msz - 1) : na
+            float target = not na(spTgt) ? spTgt.price : na
             cand := SetupCandidate.new(SETUP_WEDGE_REVERSAL, SIDE_SHORT, ORD_STOP_MARKET, feat.h, STYLE_SWING, 0.86, "WEDGE_TOP_SHORT", na, target)
         else if bc.bearPushCount >= 3 and ctx.bearChannelOvershoot and feat.clv >= 0.65 and feat.atrRatio >= 0.35 and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, false)
             int msz = array.size(ctx.minorHighs)
-            float target = msz > 0 ? array.get(ctx.minorHighs, msz - 1).price : na
+            SwingPoint spTgt = msz > 0 ? array.get(ctx.minorHighs, msz - 1) : na
+            float target = not na(spTgt) ? spTgt.price : na
             cand := SetupCandidate.new(SETUP_WEDGE_REVERSAL, SIDE_LONG, ORD_STOP_MARKET, feat.l, STYLE_SWING, 0.86, "WEDGE_BOTTOM_LONG", na, target)
     cand
 
@@ -2077,20 +2116,24 @@ f_detect_mtr(BarFeat feat, ChartCtx ctx, CycleState cs, BarCountState bc, PaCfg 
 
         bool l2Ready = bc.l2SetupArmed or (bc.lCount >= 2 and bc.lTriggeredNow)
         if ctx.bullTrendlineBroken and l2Ready and array.size(ctx.majorHighs) >= 1
-            float mhPx = array.get(ctx.majorHighs, array.size(ctx.majorHighs) - 1).price
+            SwingPoint spMh = array.get(ctx.majorHighs, array.size(ctx.majorHighs) - 1)
+            float mhPx = spMh.price
             if feat.h <= (mhPx + tol) and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, true)
                 float retestPeak = feat.h
                 for i = recStart to fsz - 1
-                    retestPeak := math.max(retestPeak, array.get(ctx.features, i).h)
+                    BarFeat bfMtr = array.get(ctx.features, i)
+                    retestPeak := math.max(retestPeak, bfMtr.h)
                 cand := SetupCandidate.new(SETUP_MTR, SIDE_SHORT, ORD_STOP_MARKET, math.max(feat.h, retestPeak), STYLE_SWING, 0.94, "MTR_BEAR_SECOND_ENTRY", na, na)
 
         bool h2Ready = bc.h2SetupArmed or (bc.hCount >= 2 and bc.hTriggeredNow)
         if na(cand) and ctx.bearTrendlineBroken and h2Ready and array.size(ctx.majorLows) >= 1
-            float mlPx = array.get(ctx.majorLows, array.size(ctx.majorLows) - 1).price
+            SwingPoint spMl = array.get(ctx.majorLows, array.size(ctx.majorLows) - 1)
+            float mlPx = spMl.price
             if feat.l >= (mlPx - tol) and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, true)
                 float retestTrough = feat.l
                 for i = recStart to fsz - 1
-                    retestTrough := math.min(retestTrough, array.get(ctx.features, i).l)
+                    BarFeat bfMtr = array.get(ctx.features, i)
+                    retestTrough := math.min(retestTrough, bfMtr.l)
                 cand := SetupCandidate.new(SETUP_MTR, SIDE_LONG, ORD_STOP_MARKET, math.min(feat.l, retestTrough), STYLE_SWING, 0.94, "MTR_BULL_SECOND_ENTRY", na, na)
     cand
 
@@ -2105,17 +2148,22 @@ f_detect_bo_follow_through(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg)
             float refHigh = na
             int msz = array.size(ctx.minorHighs)
             if msz > 0
-                refHigh := array.get(ctx.minorHighs, msz - 1).price
+                SwingPoint spH = array.get(ctx.minorHighs, msz - 1)
+                refHigh := spH.price
             else
                 int fbStart = math.max(0, fsz - 6)
                 int fbEnd   = fsz - 3
-                refHigh := array.get(ctx.features, fbStart).h
+                BarFeat fbF = array.get(ctx.features, fbStart)
+                refHigh := fbF.h
                 for i = fbStart to fbEnd
-                    refHigh := math.max(refHigh, array.get(ctx.features, i).h)
+                    BarFeat fbI = array.get(ctx.features, i)
+                    refHigh := math.max(refHigh, fbI.h)
             if feat.c > refHigh and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_LONG, false)
-                float impulseLow = array.get(ctx.features, rec3Start).l
+                BarFeat r3F = array.get(ctx.features, rec3Start)
+                float impulseLow = r3F.l
                 for i = rec3Start to fsz - 1
-                    impulseLow := math.min(impulseLow, array.get(ctx.features, i).l)
+                    BarFeat r3I = array.get(ctx.features, i)
+                    impulseLow := math.min(impulseLow, r3I.l)
                 float targetHint = cfg.useMeasuredMoveTarget ? (feat.c + math.max(atr, feat.h - impulseLow)) : na
                 cand := SetupCandidate.new(SETUP_BO_FOLLOW_THROUGH, SIDE_LONG, ORD_STOP_MARKET, impulseLow, STYLE_SWING, 0.90, "BO_FOLLOW_THROUGH_LONG", na, targetHint)
 
@@ -2123,17 +2171,22 @@ f_detect_bo_follow_through(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg cfg)
             float refLow = na
             int msz = array.size(ctx.minorLows)
             if msz > 0
-                refLow := array.get(ctx.minorLows, msz - 1).price
+                SwingPoint spL = array.get(ctx.minorLows, msz - 1)
+                refLow := spL.price
             else
                 int fbStart = math.max(0, fsz - 6)
                 int fbEnd   = fsz - 3
-                refLow := array.get(ctx.features, fbStart).l
+                BarFeat fbF = array.get(ctx.features, fbStart)
+                refLow := fbF.l
                 for i = fbStart to fbEnd
-                    refLow := math.min(refLow, array.get(ctx.features, i).l)
+                    BarFeat fbI = array.get(ctx.features, i)
+                    refLow := math.min(refLow, fbI.l)
             if feat.c < refLow and f_passes_brooks_discipline(feat, ctx, cs, cfg, SIDE_SHORT, false)
-                float impulseHigh = array.get(ctx.features, rec3Start).h
+                BarFeat r3F = array.get(ctx.features, rec3Start)
+                float impulseHigh = r3F.h
                 for i = rec3Start to fsz - 1
-                    impulseHigh := math.max(impulseHigh, array.get(ctx.features, i).h)
+                    BarFeat r3I = array.get(ctx.features, i)
+                    impulseHigh := math.max(impulseHigh, r3I.h)
                 float targetHint = cfg.useMeasuredMoveTarget ? (feat.c - math.max(atr, impulseHigh - feat.l)) : na
                 cand := SetupCandidate.new(SETUP_BO_FOLLOW_THROUGH, SIDE_SHORT, ORD_STOP_MARKET, impulseHigh, STYLE_SWING, 0.90, "BO_FOLLOW_THROUGH_SHORT", na, targetHint)
     cand
@@ -2166,8 +2219,9 @@ f_detect_compression_breakout(BarFeat feat, ChartCtx ctx, CycleState cs, PaCfg c
     if cs.cycle != CYC_BARBWIRE and not na(atr) and atr > 0.0 and fsz >= (lookback + 2)
         int boxStart = fsz - 1 - lookback
         int boxEnd   = fsz - 2
-        float boxHigh = array.get(ctx.features, boxStart).h
-        float boxLow  = array.get(ctx.features, boxStart).l
+        BarFeat bfStart = array.get(ctx.features, boxStart)
+        float boxHigh = bfStart.h
+        float boxLow  = bfStart.l
         for i = boxStart to boxEnd
             BarFeat bf = array.get(ctx.features, i)
             boxHigh := math.max(boxHigh, bf.h)
@@ -2763,8 +2817,8 @@ if isNewClosedBar
 
     // 2. Advance L0 -> L1 -> L2 -> L3 idempotently once per closed bar
     BarFeat feat = f_ctx_on_bar(ctx, bar_index, tsCloseMs, open, high, low, close, cfg)
-    f_update_cycle(cycleState, feat, ctx, cfg)
-    f_update_bar_counter(barCount, feat, ctx)
+    cycleState := f_update_cycle(cycleState, feat, ctx, cfg)
+    barCount   := f_update_bar_counter(barCount, feat, ctx)
 
     // 3. Sync active open trades from strategy.opentrades (handles fills & partial TP BE moves)
     int tszPre = array.size(trackedPositions)
@@ -2854,7 +2908,8 @@ if isNewClosedBar
     // 5. Compact closed positions from active tracker
     if array.size(trackedPositions) > 0
         for idxRev = array.size(trackedPositions) - 1 to 0
-            if array.get(trackedPositions, idxRev).state == POS_CLOSED
+            TrackedPosition tpCheck = array.get(trackedPositions, idxRev)
+            if tpCheck.state == POS_CLOSED
                 array.remove(trackedPositions, idxRev)
 
     // 6. L4 Setup Competition + L5 Trader's Equation + PortfolioRiskGate
