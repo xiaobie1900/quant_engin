@@ -158,10 +158,11 @@ def test_dashboard_network_check_and_preflight_blocks_start(tmp_path: Path) -> N
     assert body["exit_ip"] == "50.7.158.114"
     assert body["items"][0]["http_status"] == 418
 
-    # 2. PA live start is blocked with 503 + structured blockers
-    r_pa = client.post("/api/live/start", json={"dry_run": True, "strategy": "pa_v2.1"})
+    # 2. PA live start is blocked with 503 + structured blockers (always targets pa_demo)
+    r_pa = client.post("/api/live/start", json={"strategy": "pa_v2.1"})
     assert r_pa.status_code == 503
     assert r_pa.json()["detail"]["code"] == "PREFLIGHT_FAILED"
+    assert r_pa.json()["detail"]["target"] == "pa_demo"
     assert pa_daemon.started == 0
 
     # 3. EC shadow start is blocked with 503 + structured blockers
@@ -171,6 +172,6 @@ def test_dashboard_network_check_and_preflight_blocks_start(tmp_path: Path) -> N
     assert ec_daemon.started == 0
 
     # 4. Explicit skip_preflight bypasses gate when needed for offline debug
-    r_pa_skip = client.post("/api/live/start", json={"dry_run": True, "strategy": "pa_v2.1", "skip_preflight": True})
+    r_pa_skip = client.post("/api/live/start", json={"strategy": "pa_v2.1", "skip_preflight": True})
     assert r_pa_skip.status_code == 200
     assert pa_daemon.started == 1

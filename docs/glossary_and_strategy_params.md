@@ -29,8 +29,7 @@
     - [2.4.2 信号 K 质量评分参数](#242-信号-k-质量评分参数)
     - [2.4.3 入场与止损参数](#243-入场与止损参数)
     - [2.4.4 止盈、保本、追踪与退出控制参数](#244-止盈保本追踪与退出控制参数)
-  - [2.5 策略三：`pa_v1_mvp`（MVP 5m+1H 基线策略）](#25-策略三pa_v1_mvp-mvp-5m1h-基线策略)
-  - [2.6 策略四：`ec_v1`（Gate.io `5m+15m` 双周期事件合约策略）](#26-策略四ec_v1gateio-5m15m-双周期事件合约策略)
+  - [2.5 策略三：`ec_v1`（Gate.io `5m+15m` 双周期事件合约策略）](#25-策略三ec_v1gateio-5m15m-双周期事件合约策略)
 
 ---
 
@@ -111,17 +110,14 @@
 | **`TR_BREAKOUT`** | 成熟区间突破（Trading Range Breakout） | SWING | 区间突破 | 严格基于前一根 K 线的区间快照 `prev_tr`（零前视），强趋势 K 收破成熟 TR 边界 ≥ `tr_bo_min_close_beyond_atr`×ATR 时顺势突破。 |
 | **`COMPRESSION_BREAKOUT`** | 窄幅压缩突破（Tight Flag / `ii` Coil BO） | SWING | 窄幅蓄势突破 | 严格基于突破前 `comp_lookback` 根已收盘 K 线计算的压缩箱体（零前视，含 `ii`/`ioi` 缩量蓄势），在强趋势 K 决定性收破箱体边界 ≥ `comp_min_break_atr`×ATR 且未远离均线时顺势入场。 |
 
-### `pa_v2` 四大 Setup 与 `pa_v1_mvp` 三大场景
+### `pa_v2` 四大 Setup
 
-| 策略 | Setup / 场景名 | 核心逻辑简述 |
+| 策略 | Setup 名 | 核心逻辑简述 |
 | :--- | :--- | :--- |
 | `pa_v2` | **`H2_L2_PULLBACK`** | 顺 1H 结构趋势，执行周期回踩 EMA20 的 H2/L2（强趋势允许 H1）。 |
 | `pa_v2` | **`BO_RETEST_FLIP`** | 突破 1H KeyZone 后回踩确认支撑阻力互换（Flip）。 |
 | `pa_v2` | **`FAILED_BO_SWEEP`** | 假突破扫流动性（Sweep）后收回 KeyZone 内部反做。 |
 | `pa_v2` | **`MTR_REVERSAL`** | 1H 出现 CHoCH 后在次高/次低点顺新方向反转入场。 |
-| `pa_v1_mvp` | **`BREAKOUT_AIL`** | 1H 强突破状态 + 5m 连续 2 根同向 K 线市价追入。 |
-| `pa_v1_mvp` | **`TREND_PULLBACK`** | 1H 趋势状态 + 5m 回踩 EMA20 出现吞没反转 K，挂突破单。 |
-| `pa_v1_mvp` | **`RANGE_SWEEP`** | 1H 震荡状态 + 5m 假突破 1H KeyZone 后收回，挂突破单固定止盈。 |
 
 ---
 
@@ -138,7 +134,7 @@
 | **`cancel_if_price_breaks`** | 挂单失效价 | 入场单尚未触发前，若价格先反向跌破信号 K 另一端极值，说明形态失效，立即撤单。 |
 | **`FIXED_LIMIT_TP`** | 固定限价全仓止盈 | 达到目标位一次性 Maker 全平（`SCALP` 默认模式）。 |
 | **`PARTIAL_THEN_TRAIL`** | 分批止盈 + 追踪余仓 | 达到分批目标先平掉 `partial_close_pct` 仓位，剩余仓位保本并按结构追踪（`SWING` 默认模式）。 |
-| **`TARGET_THEN_TRAIL`** | 达标转追踪 | 浮盈达到 `trail_trigger_r` 后开启追踪止损（`pa_v1_mvp` 使用）。 |
+| **`TARGET_THEN_TRAIL`** | 达标转追踪 | 浮盈达到 `trail_trigger_r` 后开启追踪止损。 |
 | **`BAR_EXTREME`** | K 线极值追踪 | 按最近 N 根 K 线的最低/最高价移动止损。 |
 | **`STRUCTURE_SWING`** | 波段结构追踪 | 仅在入场后确认新的小波段低/高点（Minor Swing）时，留 ATR 缓冲上/下移止损，避免过早被洗出。 |
 | **BE (`Move to Breakeven`)** | 移至保本位 | 浮盈达标后，将止损移至「入场价 + 手续费缓冲（`be_fee_buffer_r`）」，锁定不亏本。 |
@@ -460,20 +456,7 @@
 
 ---
 
-## 2.5 策略三：`pa_v1_mvp`（MVP 5m+1H 基线策略）
-
-- **策略 ID**：`pa_v1_mvp`（零回归保留的早期基线策略，定义于 [registry.py](../src/quant_engine/strategy/registry.py#L66-L145)）
-- **可配置参数**：该策略无独立参数配置类，仅通过框架层 `exec_tf`（默认 `5m`）与 `ctx_tf`（默认 `1h`）控制周期，具体交易规则为内置固定阈值：
-
-| 场景插件 | 入场方式 | 初始止损规则 | 止盈与管理规则 |
-| :--- | :--- | :--- | :--- |
-| **`BREAKOUT_AIL`** | `MARKET`（连续 2 根同向 5m K，TTL=1） | `min(近3根极值 ± 0.3×ATR5, 收盘 ± 1.5×ATR5)` | `TARGET_THEN_TRAIL`：参考目标 `2.0R`，`1.0R` 触发追踪，分批 `50%` |
-| **`TREND_PULLBACK`** | `STOP_MARKET`（回踩 EMA20 ± `0.3×ATR5` 吞没反转 K 极值外 1 tick，TTL=3） | `min(近4根极值 ± 0.2×ATR5, 入场 ± 1.2×ATR5)` | `TARGET_THEN_TRAIL`：参考目标 `2.0R`，`1.0R` 触发追踪，分批 `50%` |
-| **`RANGE_SWEEP`** | `STOP_MARKET`（假突破 1H KeyZone 后收回，信号 K 极值外 1 tick，TTL=3） | `min(信号K极值 ± 1 tick, 入场 ± 1.2×ATR5)` | `FIXED_LIMIT_TP`：全仓固定 `1.8R` 限价止盈 |
-
----
-
-## 2.6 策略四：`ec_v1`（Gate.io `5m+15m` 双周期事件合约策略）
+## 2.5 策略三：`ec_v1`（Gate.io `5m+15m` 双周期事件合约策略）
 
 - **策略 ID**：`ec_v1`（配置类 `EventStrategyConfig`，定义于 [config.py](../src/quant_engine/strategy/event_contract/config.py)）
 - **核心参数详解**：

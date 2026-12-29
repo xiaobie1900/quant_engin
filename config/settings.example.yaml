@@ -697,27 +697,7 @@ strategy:
       symbols: {}
 
     # ==========================================================================
-    # 策略三：pa_v1_mvp（MVP 5m+1H 基线策略）
-    # ==========================================================================
-    "pa_v1_mvp":
-      risk:
-        risk_per_trade_pct: "0.01"
-        max_portfolio_risk_pct: "0.025"
-        max_correlated_risk_pct: "0.018"
-        max_positions_per_symbol: 1
-        allow_hedge: false
-        min_stop_loss_pct: "0.0025"
-        min_rr_ratio: "1.5"
-        daily_loss_limit_pct: "0.03"
-        max_consecutive_losses: 5
-        max_leverage: "5"
-        max_signal_staleness_ms: 10000
-        max_fee_to_risk_ratio: "0.15"
-      params: {}
-      symbols: {}
-
-    # ==========================================================================
-    # 策略四：ec_v1（Gate.io 5m+15m 双周期多因子加密货币事件合约策略）
+    # 策略三：ec_v1（Gate.io 5m+15m 双周期多因子加密货币事件合约策略）
     # 说明：2026-12-27 12:50 CST · V4 终极冠军 DUAL_V4_CHR_CTR_W7_20261227_1250（415天/717万根1m数据全年验证）
     #       在 V3 基础上启用 center_prior_bias=true（锚定 50/50 中性先验消除落后 45 天单边截距偏置）+ 周频固定 UTC 滚动重训（7d）与磁盘持久化缓存
     #       全额 Taker 含 1-tick 滑点 $0.5275/张实绩（同实盘 knn=480 口径）：

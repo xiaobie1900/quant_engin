@@ -23,7 +23,7 @@
 | **Card 3：模拟盘实时引擎控制台** | 标题 `📡 模拟盘实时引擎控制台` + 状态徽标 `RUNNING (PID ...)` (`APPROVED`) / `STOPPED` (`ARCHIVED`) | `ops/LiveDaemonCard.tsx` | [x] |
 | | `🏆 冠军预设` 按钮：一键恢复 `pa_v2.1` + 配置默认执行周期 + 默认风控/底层参数 + `meta.pa_champion.recommended_warmup_bars` + 成功 toast | `ops/LiveDaemonCard.tsx` (`handleLoadChampion`) | [x] |
 | | `📈 查看实时 K 线` 按钮（无 `run_id` 时禁用），跨视图跳转 `requestChartJump` → `/pa/chart` | `ops/LiveDaemonCard.tsx` (`handleJumpToChart`) | [x] |
-| | 运行模式下拉：`Dry-Run (仅监听主网行情不发单)`（默认）/ `正式连接模拟盘发单 (DEMO)` | `ops/LiveDaemonCard.tsx` (`mode`) | [x] |
+| | 运行模式固定：`正式连接模拟盘发单 (DEMO)`（已移除仅监听不发单 Dry-Run 模式） | `ops/LiveDaemonCard.tsx` | [x] |
 | | 预热 5m K 线根数输入：默认 `meta.pa_champion.recommended_warmup_bars ?? 28800`，范围 `0–50000`（`0` = 自动） | `ops/LiveDaemonCard.tsx` (`warmupInput`) | [x] |
 | | 策略下拉（`meta.strategies` & `meta.pa_strategy_meta`，默认 `meta.default_strategy`） | `ops/LiveDaemonCard.tsx` (`strategy`) | [x] |
 | | 执行周期下拉（默认配置分品种多周期、`4h,1d`、`5m,15m`、`15m,1h` + `meta.exec_timeframes` 单周期）与切换策略自动联动 | `ops/LiveDaemonCard.tsx` (`execTf`, `handleStrategyChange`) | [x] |

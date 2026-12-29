@@ -203,7 +203,7 @@ class ExitPolicySpec:
     trail_lookback_bars: int = 3
     time_stop_bars: int | None = 24
     enable_premise_invalidation: bool = True
-    # Phase 2 extensions (defaults preserve pa_v1_mvp behavior)
+    # Phase 2 extensions
     be_trigger_r: Decimal = Decimal("1.2")
     be_fee_buffer_r: Decimal = Decimal("0.08")
     partial_tp_price: Decimal | None = None
@@ -228,7 +228,7 @@ class TradePlan:
     regime: MarketRegime
     snapshot_id: str = ""
     notes: str = ""
-    strategy_id: str = "pa_v1_mvp"
+    strategy_id: str = "pa_v2.1"
     strategy_version: str = "1.0"
     timeframe_pair: str = "5m+1h"
     rationale: PlanRationale | None = None
@@ -399,7 +399,7 @@ class SignalRecord:
     plan_json: str
     risk_decision: RiskDecision
     reject_reason: str = ""
-    strategy_id: str = "pa_v1_mvp"
+    strategy_id: str = "pa_v2.1"
     strategy_version: str = "1.0"
     timeframe_pair: str = "5m+1h"
     signal_rationale_json: str = "{}"
@@ -422,7 +422,7 @@ class TradeRecord:
     realized_r: Decimal
     mfe_r: Decimal
     mae_r: Decimal
-    strategy_id: str = "pa_v1_mvp"
+    strategy_id: str = "pa_v2.1"
     strategy_version: str = "1.0"
     timeframe_pair: str = "5m+1h"
     entry_rationale_json: str = "{}"

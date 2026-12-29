@@ -27,11 +27,9 @@ from quant_engine.risk.portfolio_gate import PortfolioRiskGate
 from quant_engine.storage.sqlite_store import SQLiteStore
 from quant_engine.strategy.multi_resampler import MultiTimeframeResampler
 from quant_engine.strategy.registry import (
-    PaV1MvpEngine,
     StrategyEngineProtocol,
     default_strategy_registry,
 )
-from quant_engine.strategy.scenarios.base import ScenarioPlugin
 
 ZERO = Decimal("0")
 
@@ -59,8 +57,8 @@ class BacktestReport:
     trades: list[TradeRecord]
     by_scenario: dict[str, ScenarioStats]
     reject_reasons: dict[str, int]
-    strategy_id: str = "pa_v1_mvp"
-    timeframe_pair: str = "5m+1h"
+    strategy_id: str = "pa_v2.1"
+    timeframe_pair: str = "15m"
     by_close_reason: dict[str, ScenarioStats] = field(default_factory=dict)
     same_bar_ambiguity_count: int = 0
     total_funding_cost: Decimal = ZERO
@@ -132,14 +130,13 @@ class BacktestRunner:
     def __init__(
         self,
         instrument: InstrumentSpec,
-        scenarios: list[ScenarioPlugin] | None = None,
         risk_config: RiskConfig | None = None,
         fee_model: FeeSlippageModel | None = None,
         initial_equity: Decimal = Decimal("10000"),
         store: SQLiteStore | None = None,
-        strategy_id: str = "pa_v1_mvp",
-        exec_tf: Timeframe = Timeframe.M5,
-        ctx_tf: Timeframe | None = Timeframe.H1,
+        strategy_id: str = "pa_v2.1",
+        exec_tf: Timeframe = Timeframe.M15,
+        ctx_tf: Timeframe | None = None,
         strategy_params: dict[str, Any] | None = None,
         fast_eval: bool = False,
         check_same_bar_sl: bool = False,
@@ -150,7 +147,6 @@ class BacktestRunner:
         tf_strategy_params: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self._instrument = instrument
-        self._scenarios = scenarios
         self._risk_cfg = risk_config or RiskConfig()
         self._fee_model = fee_model or FeeSlippageModel.from_instrument(instrument)
         self._initial_equity = initial_equity
@@ -181,14 +177,6 @@ class BacktestRunner:
     ) -> StrategyEngineProtocol:
         tf = exec_tf or self._exec_tf
         eff_params = params if params is not None else self._strategy_params
-        if self._strategy_id == "pa_v1_mvp" and self._scenarios is not None:
-            return PaV1MvpEngine(
-                symbol=self._instrument.symbol,
-                exec_tf=tf,
-                ctx_tf=self._ctx_tf or Timeframe.H1,
-                scenarios=self._scenarios,
-                params=eff_params,
-            )
         return default_strategy_registry.create(
             self._strategy_id,
             symbol=self._instrument.symbol,
@@ -269,8 +257,6 @@ class BacktestRunner:
             "max_leverage": str(self._risk_cfg.max_leverage),
             "strategy_params": self._strategy_params,
         }
-        if self._scenarios is not None:
-            params_meta["scenarios"] = [s.name for s in self._scenarios]
         if batch_tag:
             params_meta["batch_tag"] = batch_tag
         if split_role:

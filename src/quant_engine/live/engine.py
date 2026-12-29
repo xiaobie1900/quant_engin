@@ -25,7 +25,6 @@ from quant_engine.risk.portfolio_gate import PortfolioRiskGate
 from quant_engine.storage.sqlite_store import SQLiteStore
 from quant_engine.strategy.multi_resampler import MultiTimeframeResampler
 from quant_engine.strategy.registry import StrategyEngineProtocol, default_strategy_registry
-from quant_engine.strategy.scenarios.base import ScenarioPlugin
 
 ZERO = Decimal("0")
 
@@ -37,15 +36,14 @@ class LiveTradingEngine:
         self,
         config: AppConfig,
         executor: ExecutionAdapter,
-        scenarios: list[ScenarioPlugin] | None = None,
         store: SQLiteStore | None = None,
         notifier: Notifier | None = None,
         dry_run: bool = False,
         run_id: str | None = None,
         run_name: str | None = None,
-        strategy_id: str = "pa_v1_mvp",
+        strategy_id: str = "pa_v2.1",
         exec_tf: Timeframe | None = None,
-        ctx_tf: Timeframe | None = Timeframe.H1,
+        ctx_tf: Timeframe | None = None,
         risk_level: str | None = None,
         strategy_level: str | None = None,
         exec_tfs: list[Timeframe] | None = None,
@@ -56,7 +54,6 @@ class LiveTradingEngine:
         self._strategy_level = strategy_level if strategy_id == "pa_v2.1" else None
         self._instruments = config.instrument_map()
         self._executor = executor
-        self._scenarios = scenarios
         self._store = store
         self._notifier = notifier or ConsoleNotifier()
         self._dry_run = dry_run
@@ -85,9 +82,6 @@ class LiveTradingEngine:
                     strategy_level=self._strategy_level,
                     exec_tf=tf,
                 )
-                extra_kwargs = (
-                    {"scenarios": scenarios} if (strategy_id == "pa_v1_mvp" and scenarios is not None) else {}
-                )
                 sym_engines.append(
                     default_strategy_registry.create(
                         strategy_id,
@@ -95,7 +89,6 @@ class LiveTradingEngine:
                         exec_tf=tf,
                         ctx_tf=self._ctx_tf,
                         params=resolved_params,
-                        **extra_kwargs,
                     )
                 )
             self._engines_by_symbol[sym] = sym_engines

@@ -61,7 +61,7 @@ export function BacktestConfigForm({
   onSubmit,
 }: Props) {
   const strategies = useMemo(
-    () => meta?.strategies ?? ["pa_v1_mvp", "pa_v2", "pa_v2.1"],
+    () => meta?.strategies ?? ["pa_v2", "pa_v2.1"],
     [meta?.strategies],
   );
   const configuredSymbols = useMemo(
@@ -272,7 +272,7 @@ export function BacktestConfigForm({
       if (isSingleTfStrategy(nextStrat, meta)) {
         return { ...prev, strategy: nextStrat, exec_tf: "" };
       }
-      const recExec = sMeta?.default_exec_tf || (nextStrat === "pa_v1_mvp" ? "5m" : "15m");
+      const recExec = sMeta?.default_exec_tf || "15m";
       const recCtx = sMeta?.default_ctx_tf || "1h";
       return { ...prev, strategy: nextStrat, exec_tf: recExec, ctx_tf: recCtx };
     });

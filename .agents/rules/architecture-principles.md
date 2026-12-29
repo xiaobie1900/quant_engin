@@ -8,7 +8,7 @@ description: Quant Engine 核心架构红线、双产品线（永续 PA / 事件
 > **双产品线演进定位**：
 > - **永续合约线（PA · Binance USDS-M）**：唯一实盘主力 **`pa_v2.1`**（规则见 `.agents/rules/pa-v2-1.md`）。
 > - **事件合约线（EC · Gate.io `5m+15m`）**：唯一实盘主力 **`ec_v1`**（规则见 `.agents/rules/ec-v1.md`）。
-> - 历史策略 `pa_v1_mvp`、`pa_v2` 已冻结归档（低权重，仅保留接口兼容与零回归对比）。
+> - 历史策略 `pa_v2` 已冻结归档（低权重，仅保留接口兼容与回归对比）；早期 `pa_v1_mvp` 已下线移除。
 > - **详细文档索引**：完整策略与冠军明细见 `docs/strategy_catalog.md`；术语与全量参数见 `docs/glossary_and_strategy_params.md`；CLI 与运维见 `docs/mvp/runbook.md`。
 
 ---
@@ -59,7 +59,7 @@ description: Quant Engine 核心架构红线、双产品线（永续 PA / 事件
 |---|---|---|---|---|
 | **永续 (PA)** | **`pa_v2.1`** | **唯一实盘主力（高权重）** | 纯单周期轨道 · 多周期并发 (`ctx_tf=None`) | `strategy/pa_v2_1/` |
 | **事件 (EC)** | **`ec_v1`** | **唯一实盘主力（高权重）** | 1m 双源 -> `5m+15m` 双事件窗 | `strategy/event_contract/` |
-| 历史归档 (PA) | `pa_v2` / `pa_v1_mvp` | 低权重冻结（仅兼容/回归） | 多周期 (`15m+1h` / `5m+1h`) | `strategy/pa_v2/`, `strategy/scenarios/` |
+| 历史归档 (PA) | `pa_v2` | 低权重冻结（仅兼容/回归） | 多周期 (`15m+1h`) | `strategy/pa_v2/` |
 
 ---
 

@@ -2,7 +2,7 @@
 
 Guarantees:
   - Strict physical DB separation:
-      * Perpetual contracts (PA: pa_v2.1 / pa_v2 / pa_v1_mvp) -> `data/backtest.db` (`param_versions`)
+      * Perpetual contracts (PA: pa_v2.1 / pa_v2) -> `data/backtest.db` (`param_versions`)
       * Event contracts (EC: ec_v1)                           -> `data/event_backtest.db` (`event_param_versions`)
   - Strict strategy binding (`strategy_id`) so strategies never collide.
   - Non-destructive promotion: promoting a new champion NEVER deletes prior ACTIVE champions;

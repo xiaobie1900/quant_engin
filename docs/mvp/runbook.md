@@ -43,12 +43,12 @@
   - 行情缓存：`parquet_dir`（默认 `data/parquet`，永续 5m K 线与事件合约 `event_1m/` 双源 1m 数据）
   - 轮转日志：`log_dir`（默认 `logs`）、`log_max_bytes`（默认 `10MB`，**优先追加当前未满文件，写满自动切换新文件**）、`log_backup_count`（默认保留 `10` 个备份）。文件以 `<NNN>_<YYYYMMDD_HHMMSS>_demo.log` / `mainnet.log` 命名（`NNN` 为 `001`~`999` 循环自增序号，经 `.log_seq_<env>` 持久化，1000 内循环），永续落盘至 `logs/perpetual/`，事件落盘至 `logs/event_contract/`
 - **`risk` 与 `risk_presets`**：账户级 6 道硬风控与 `conservative` / `moderate` / `aggressive` 三档预设（详细字段见 [glossary_and_strategy_params.md](../glossary_and_strategy_params.md)）
-- **`strategy`**：策略中心化分块结构（`strategy.strategies.<strategy_id>` 下统一维护 `risk`、`params`、`profiles`、`symbols`），包含 `pa_v2.1`（主力）、`pa_v2`、`pa_v1_mvp` 与 `ec_v1` 冠军参数快照
+- **`strategy`**：策略中心化分块结构（`strategy.strategies.<strategy_id>` 下统一维护 `risk`、`params`、`profiles`、`symbols`），包含 `pa_v2.1`（主力）、`pa_v2` 与 `ec_v1` 冠军参数快照
 - **`symbols`**：永续交易对合约规格（`tick_size`、`step_size`、`min_notional`、`correlation_group`、`asset_class`）
 
 ---
 
-## 二、永续合约（Binance USDS-M · `pa_v2.1` / `pa_v2` / `pa_v1_mvp`）
+## 二、永续合约（Binance USDS-M · `pa_v2.1` / `pa_v2`）
 
 ### 2.1 历史回测（`scripts/run_backtest.py`）
 
@@ -67,13 +67,10 @@
 # 4. PA_V2（多周期结构化策略，推荐 15m+1h）
 .\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v2 --exec-tf 15m --ctx-tf 1h
 
-# 5. PA_V1_MVP（MVP 基准策略，推荐 5m+1h）
-.\.venv\Scripts\python.exe scripts/run_backtest.py --strategy pa_v1_mvp --exec-tf 5m --ctx-tf 1h
-
-# 6. 多策略同场 A/B 对比（支持混合单周期与周期对）
+# 5. 多策略同场 A/B 对比（支持混合单周期与周期对）
 .\.venv\Scripts\python.exe scripts/run_backtest.py --compare pa_v2 pa_v2.1 --ctx-tf 1h
 
-# 7. 增量补齐最新 5m K 线后回测 / 全量重拉最近 90 天
+# 6. 增量补齐最新 5m K 线后回测 / 全量重拉最近 90 天
 .\.venv\Scripts\python.exe scripts/run_backtest.py --update
 .\.venv\Scripts\python.exe scripts/run_backtest.py --refresh --days 90
 ```
@@ -83,7 +80,7 @@
 | 参数 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `--symbols` | `str[]` | YAML 中注册的全部永续标的（`BTCUSDT ETHUSDT XAUUSDT XAGUSDT`） | 要回测的交易对列表，空格分隔 |
-| `--strategy` | `str` | `pa_v1_mvp` | 策略 ID（`pa_v1_mvp` / `pa_v2` / `pa_v2.1`） |
+| `--strategy` | `str` | `pa_v2.1` | 策略 ID（`pa_v2` / `pa_v2.1`） |
 | `--compare` | `str[]` | 空 | 同场 A/B 对比多个策略（如 `--compare pa_v2 pa_v2.1`） |
 | `--exec-tf` | `str` | 空（`pa_v2.1` 按币种读 `exec_tfs` 多周期配置，旧策略默认 `5m`/`15m`） | 执行周期（支持单周期如 `1h`/`4h`，或逗号分隔多周期如 `1h,4h` / `30m,1h,4h`） |
 | `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；纯单周期 `pa_v2.1` 无需传参） |
@@ -114,7 +111,7 @@
 | 参数 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `--symbols` | `str[]` | `BTCUSDT` | 目标交易对列表 |
-| `--strategy` | `str` | `pa_v2` | 目标策略 ID（`pa_v2.1` / `pa_v2` / `pa_v1_mvp`） |
+| `--strategy` | `str` | `pa_v2` | 目标策略 ID（`pa_v2.1` / `pa_v2`） |
 | `--slice-mode` | `str` | `RECENT_ADAPTIVE` | 市场背景切片模式（`RECENT_ADAPTIVE` / `REGIME_BALANCED` / `CUSTOM_SLICE`） |
 | `--days` | `int` | `90` | 背景筛选回溯天数 |
 | `--tf-pairs` | `str[]` | `pa_v2.1` 默认 `5m 15m 30m 1h`；旧策略默认 `5m+1h 15m+1h 15m+4h` | Stage 1 消融周期池（支持单周期或周期对） |
@@ -190,7 +187,7 @@
 | `--config` | `str` | `config/settings.example.yaml` | YAML 配置文件路径 |
 | `--dry-run` | `flag` | `false` | 仅监听行情并输出信号/风控日志，不向交易所下单或撤单 |
 | `--warmup-bars` | `int` | `3000` | 启动时用于预热指标的 5m K 线根数（自动按所配周期与 `tf_params` 最大慢均线向上取安全下限，并在预热前自动通过 REST 增量补齐本地 Parquet 尾部断档；传 `0` 完全由系统自动计算） |
-| `--strategy` | `str` | 空（默认读取 YAML `default_strategy_id`，即 `pa_v2.1`） | 实时引擎策略 ID（`pa_v2.1` / `pa_v2` / `pa_v1_mvp`） |
+| `--strategy` | `str` | 空（默认读取 YAML `default_strategy_id`，即 `pa_v2.1`） | 实时引擎策略 ID（`pa_v2.1` / `pa_v2`） |
 | `--exec-tf` | `str` | 空（按币种读取 YAML `exec_tfs` 多周期列表） | 执行周期（支持单周期如 `1h`/`4h`，或逗号分隔多周期如 `1h,4h`） |
 | `--ctx-tf` | `str` | 空（旧策略默认 `1h`） | 大周期背景（`1h` / `4h` / `1d`；`pa_v2.1` 无需传参） |
 | `--risk-level` | `str` | 空（使用 YAML 策略级与分品种凯利风控） | 账户风控档位（`conservative` / `moderate` / `aggressive`） |

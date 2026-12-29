@@ -55,15 +55,6 @@ ZERO = Decimal("0")
 EVENT_STRATEGY_IDS = frozenset({"ec_v1"})
 
 PA_STRATEGY_META: dict[str, dict[str, Any]] = {
-    "pa_v1_mvp": {
-        "label": "pa_v1_mvp (5m+1h MVP 基准)",
-        "single_tf": False,
-        "default_exec_tf": "5m",
-        "default_ctx_tf": "1h",
-        "default_evo_tfs": ["5m+1h", "15m+1h"],
-        "has_strategy_level": False,
-        "summary": "多周期 1H KeyZones + 4 态 MarketRegime，包含 3 个基础 Scenario（BREAKOUT_AIL / TREND_PULLBACK / RANGE_SWEEP）。",
-    },
     "pa_v2": {
         "label": "pa_v2 (15m+1h 多周期结构)",
         "single_tf": False,
@@ -849,7 +840,7 @@ def create_app(
     @app.post("/api/live/start")
     def start_live_daemon(req: LiveDaemonStartRequest) -> Any:
         if not req.skip_preflight:
-            target = "pa_dry_run" if req.dry_run else ("pa_demo" if cfg.binance.use_demo else "pa_mainnet")
+            target = "pa_demo" if cfg.binance.use_demo else "pa_mainnet"
             checker = preflight_checker or run_preflight_check
             ok, report, blockers = checker(cfg, target)
             if not ok:

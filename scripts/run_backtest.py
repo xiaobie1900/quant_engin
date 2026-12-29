@@ -1,9 +1,9 @@
 """Run 70/30 IS/OOS PA backtest reports with multi-strategy, multi-TF, and A/B comparison support.
 
 Usage:
-  python scripts/run_backtest.py                              # Default pa_v1_mvp on 5m+1h (cache-first)
+  python scripts/run_backtest.py                              # Default pa_v2.1 (cache-first)
   python scripts/run_backtest.py --strategy pa_v2 --exec-tf 15m --ctx-tf 1h
-  python scripts/run_backtest.py --compare pa_v1_mvp pa_v2 --exec-tf 15m --ctx-tf 1h
+  python scripts/run_backtest.py --compare pa_v2 pa_v2.1 --exec-tf 15m --ctx-tf 1h
   python scripts/run_backtest.py --update                     # Incrementally append latest bars
   python scripts/run_backtest.py --refresh --days 90          # Force full re-download
 """
@@ -166,7 +166,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Symbols to backtest (omit to use all symbols configured in YAML)",
     )
-    parser.add_argument("--strategy", default="pa_v1_mvp", help="Strategy ID (pa_v1_mvp | pa_v2 | pa_v2.1)")
+    parser.add_argument("--strategy", default="pa_v2.1", help="Strategy ID (pa_v2 | pa_v2.1)")
     parser.add_argument("--compare", nargs="+", default=None, help="Run A/B comparison across strategies, e.g. --compare pa_v2 pa_v2.1")
     parser.add_argument(
         "--exec-tf",
@@ -238,15 +238,8 @@ def main() -> None:
 
             for strat_id in strategy_list:
                 is_single_tf = strat_id == "pa_v2.1"
-                if strat_id == "pa_v1_mvp" and (args.compare or explicit_exec_tfs is None):
-                    strat_exec_tfs = [Timeframe.M5]
-                else:
-                    strat_exec_tfs = cfg.strategy.resolve_exec_tfs(strat_id, symbol, explicit_exec_tfs)
-                strat_ctx_tf: Timeframe | None = (
-                    None
-                    if is_single_tf
-                    else (Timeframe.H1 if strat_id == "pa_v1_mvp" and args.compare else (ctx_tf or Timeframe.H1))
-                )
+                strat_exec_tfs = cfg.strategy.resolve_exec_tfs(strat_id, symbol, explicit_exec_tfs)
+                strat_ctx_tf: Timeframe | None = None if is_single_tf else (ctx_tf or Timeframe.H1)
                 strat_level = args.strategy_level if strat_id == "pa_v2.1" else None
                 strat_risk = cfg.resolve_risk_config(args.risk_level, strategy_id=strat_id, symbol=symbol)
                 resolved_params = cfg.strategy.resolve_params(

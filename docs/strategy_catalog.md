@@ -3,7 +3,7 @@
 > **演进路线与维护权重**：
 > - **永续合约线（PA · Binance USDS-M）**：唯一实盘与持续演进主力为 **`pa_v2.1`**；
 > - **事件合约线（EC · Gate.io `5m+15m`）**：唯一实盘与持续演进主力为 **`ec_v1`**；
-> - `pa_v1_mvp` 与 `pa_v2` 已冻结归档（低权重），仅保留接口兼容与历史回归对比。
+> - `pa_v2` 已冻结归档（低权重），仅保留接口兼容与历史回归对比；早期 `pa_v1_mvp` 已下线移除。
 > - 架构总览见 `.agents/rules/architecture-principles.md`；术语与全量参数见 `docs/glossary_and_strategy_params.md`；CLI 与运维见 `docs/mvp/runbook.md`。
 
 ---
@@ -106,4 +106,3 @@
 | Strategy ID | 产品线 / 周期 | 核心逻辑概要 | 子策略清单 |
 |---|---|---|---|
 | `pa_v2` | 永续 (`15m+1h`) | `strategy/pa_v2/`：HTF `StructureTracker`(BOS/CHoCH) + 4 态周期 + `EnhancedKeyZoneRegistry`(Swing/PDH/PWH) + `SignalBarScorer` + 结构追踪止损。 | `H2_L2_PULLBACK`、`BO_RETEST_FLIP`、`FAILED_BO_SWEEP`、`MTR_REVERSAL`(默认关) |
-| `pa_v1_mvp` | 永续 (`5m+1h`) | `strategy/scenarios/`：1H `KeyZoneRegistry`(Swing + S/R Flip) + 4 态 `MarketRegime`，MVP 零回归基准。 | `BREAKOUT_AIL`、`TREND_PULLBACK`、`RANGE_SWEEP` |

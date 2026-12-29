@@ -556,102 +556,56 @@ class PositionManager:
 
             policy = ctx.plan.exit_policy
 
-            # Premise invalidation
+            # Premise invalidation: require consecutive adverse structural bars
             if policy.enable_premise_invalidation and bar.range > ZERO:
-                if ctx.plan.strategy_id == "pa_v1_mvp":
-                    # Preserve exact MVP single-bar premise invalidation for zero regression
-                    if ctx.bars_held <= 4:
-                        strong_opposing = (
-                            (
-                                ctx.plan.side is Side.LONG
-                                and bar.is_bearish
-                                and bar.close < ctx.avg_entry_price
-                                and (bar.body / bar.range) > Decimal("0.7")
-                            )
-                            or (
-                                ctx.plan.side is Side.SHORT
-                                and bar.is_bullish
-                                and bar.close > ctx.avg_entry_price
-                                and (bar.body / bar.range) > Decimal("0.7")
-                            )
+                if ctx.bars_held <= 6 and not ctx.partial_tp_filled:
+                    adverse_bar = (
+                        (
+                            ctx.plan.side is Side.LONG
+                            and bar.is_bearish
+                            and bar.close < ctx.avg_entry_price
+                            and (bar.body / bar.range) >= Decimal("0.55")
                         )
-                        if strong_opposing:
-                            ctx.state = PositionState.CLOSING
-                            ctx.close_reason = CloseReason.PREMISE_INVALID
-                            ctx.exit_rationale = DecisionRationale(
-                                code="PREMISE_INVALID_MVP",
-                                summary="开仓后4根K线内出现反向强实体，前提失效平仓",
-                            )
-                            if ctx.active_sl_order_id:
-                                cancel_ids.append(ctx.active_sl_order_id)
-                            if ctx.active_tp_order_id:
-                                cancel_ids.append(ctx.active_tp_order_id)
-                            new_orders.append(
-                                OrderSpec(
-                                    client_order_id=self._next_id("ord"),
-                                    position_id=ctx.position_id,
-                                    symbol=bar.symbol,
-                                    side=ctx.plan.side.opposite,
-                                    purpose=OrderPurpose.CLOSE,
-                                    order_type=OrderType.MARKET,
-                                    quantity=ctx.filled_qty,
-                                    reduce_only=True,
-                                    ts_event=bar.ts_close,
-                                    reason_code="PREMISE_INVALID",
-                                    reason_detail="反向强实体导致前提失效市价平仓",
-                                )
-                            )
-                            continue
-                else:
-                    # PA_V2 upgraded premise invalidation: require consecutive adverse structural bars
-                    if ctx.bars_held <= 6 and not ctx.partial_tp_filled:
-                        adverse_bar = (
-                            (
-                                ctx.plan.side is Side.LONG
-                                and bar.is_bearish
-                                and bar.close < ctx.avg_entry_price
-                                and (bar.body / bar.range) >= Decimal("0.55")
-                            )
-                            or (
-                                ctx.plan.side is Side.SHORT
-                                and bar.is_bullish
-                                and bar.close > ctx.avg_entry_price
-                                and (bar.body / bar.range) >= Decimal("0.55")
-                            )
+                        or (
+                            ctx.plan.side is Side.SHORT
+                            and bar.is_bullish
+                            and bar.close > ctx.avg_entry_price
+                            and (bar.body / bar.range) >= Decimal("0.55")
                         )
-                        if adverse_bar:
-                            ctx.consecutive_adverse_bars += 1
-                        else:
-                            ctx.consecutive_adverse_bars = 0
+                    )
+                    if adverse_bar:
+                        ctx.consecutive_adverse_bars += 1
+                    else:
+                        ctx.consecutive_adverse_bars = 0
 
-                        if ctx.consecutive_adverse_bars >= max(2, policy.premise_invalid_bars):
-                            ctx.state = PositionState.CLOSING
-                            ctx.close_reason = CloseReason.PREMISE_INVALID
-                            ctx.exit_rationale = DecisionRationale(
-                                code="PREMISE_INVALID_CONSECUTIVE",
-                                summary=f"连续{ctx.consecutive_adverse_bars}根强反向K线跌破成本区，结构前提失效平仓",
-                                evidence={"adverse_bars": str(ctx.consecutive_adverse_bars)},
+                    if ctx.consecutive_adverse_bars >= max(2, policy.premise_invalid_bars):
+                        ctx.state = PositionState.CLOSING
+                        ctx.close_reason = CloseReason.PREMISE_INVALID
+                        ctx.exit_rationale = DecisionRationale(
+                            code="PREMISE_INVALID_CONSECUTIVE",
+                            summary=f"连续{ctx.consecutive_adverse_bars}根强反向K线跌破成本区，结构前提失效平仓",
+                            evidence={"adverse_bars": str(ctx.consecutive_adverse_bars)},
+                        )
+                        if ctx.active_sl_order_id:
+                            cancel_ids.append(ctx.active_sl_order_id)
+                        if ctx.active_tp_order_id:
+                            cancel_ids.append(ctx.active_tp_order_id)
+                        new_orders.append(
+                            OrderSpec(
+                                client_order_id=self._next_id("ord"),
+                                position_id=ctx.position_id,
+                                symbol=bar.symbol,
+                                side=ctx.plan.side.opposite,
+                                purpose=OrderPurpose.CLOSE,
+                                order_type=OrderType.MARKET,
+                                quantity=ctx.filled_qty,
+                                reduce_only=True,
+                                ts_event=bar.ts_close,
+                                reason_code="PREMISE_INVALID_CONSECUTIVE",
+                                reason_detail=ctx.exit_rationale.summary,
                             )
-                            if ctx.active_sl_order_id:
-                                cancel_ids.append(ctx.active_sl_order_id)
-                            if ctx.active_tp_order_id:
-                                cancel_ids.append(ctx.active_tp_order_id)
-                            new_orders.append(
-                                OrderSpec(
-                                    client_order_id=self._next_id("ord"),
-                                    position_id=ctx.position_id,
-                                    symbol=bar.symbol,
-                                    side=ctx.plan.side.opposite,
-                                    purpose=OrderPurpose.CLOSE,
-                                    order_type=OrderType.MARKET,
-                                    quantity=ctx.filled_qty,
-                                    reduce_only=True,
-                                    ts_event=bar.ts_close,
-                                    reason_code="PREMISE_INVALID_CONSECUTIVE",
-                                    reason_detail=ctx.exit_rationale.summary,
-                                )
-                            )
-                            continue
+                        )
+                        continue
 
             # Time stop
             if (

@@ -122,7 +122,8 @@ def test_workbench_meta_masks_secrets_and_reports_parquet_cache(tmp_path: Path) 
 
         meta = resp.json()
         assert "pa_v2" in meta["strategies"]
-        assert "pa_v1_mvp" in meta["strategies"]
+        assert "pa_v2.1" in meta["strategies"]
+        assert "pa_v1_mvp" not in meta["strategies"]
         assert "****1234" in meta["environment"]["binance_api_key_status"]
         assert "****9876" in meta["environment"]["binance_api_secret_status"]
         assert "****5678" in meta["environment"]["feishu_status"]
@@ -157,7 +158,7 @@ def test_backtest_job_execution_sse_and_db_persistence(tmp_path: Path) -> None:
             json={
                 "symbols": ["BTCUSDT"],
                 "mode": "compare",
-                "compare_strategies": ["pa_v1_mvp", "pa_v2"],
+                "compare_strategies": ["pa_v2", "pa_v2.1"],
                 "exec_tf": "15m",
                 "ctx_tf": "1h",
                 "data_mode": "cache",
@@ -296,7 +297,6 @@ def test_live_daemon_start_status_and_stop(tmp_path: Path) -> None:
         start_resp = client.post(
             "/api/live/start",
             json={
-                "dry_run": True,
                 "warmup_bars": 200,
                 "strategy": "pa_v2",
                 "exec_tf": "15m",
@@ -320,7 +320,7 @@ def test_live_daemon_start_status_and_stop(tmp_path: Path) -> None:
         assert any("启动实时引擎" in m and "\ufffd" not in m for m in log_msgs)
 
         # Starting again while running returns 409
-        dup = client.post("/api/live/start", json={"dry_run": True})
+        dup = client.post("/api/live/start", json={})
         assert dup.status_code == 409
 
         stop_resp = client.post("/api/live/stop")
@@ -333,7 +333,6 @@ def test_live_daemon_supports_risk_and_strategy_levels(tmp_path: Path) -> None:
     from quant_engine.dashboard.tasks import LiveDaemonController, build_live_cli
 
     req_v21 = LiveDaemonStartRequest(
-        dry_run=True,
         warmup_bars=300,
         strategy="pa_v2.1",
         exec_tf="15m",
@@ -346,12 +345,14 @@ def test_live_daemon_supports_risk_and_strategy_levels(tmp_path: Path) -> None:
     assert req_v21.strategy_level == "conservative"
 
     cli = build_live_cli(req_v21)
+    assert "--dry-run" not in cli
     assert "--ctx-tf" not in cli
     assert "--risk-level aggressive" in cli
     assert "--strategy-level conservative" in cli
 
     ctrl = LiveDaemonController(project_root=tmp_path, config_path="config/settings.example.yaml")
     cmd = ctrl._default_command_builder(req_v21)
+    assert "--dry-run" not in cmd
     assert "--ctx-tf" not in cmd
     assert "--risk-level" in cmd and "aggressive" in cmd
     assert "--strategy-level" in cmd and "conservative" in cmd
@@ -759,7 +760,6 @@ def test_workbench_v2_champion_meta_and_multi_tf_jobs(tmp_path: Path) -> None:
     assert "--exec-tf 5m,15m" in build_backtest_cli(bt_req)
 
     live_req = LiveDaemonStartRequest(
-        dry_run=True,
         warmup_bars=3000,
         strategy="pa_v2.1",
         exec_tf="4h,1d",
@@ -767,6 +767,7 @@ def test_workbench_v2_champion_meta_and_multi_tf_jobs(tmp_path: Path) -> None:
     assert live_req.exec_tf == "4h,1d"
     assert live_req.ctx_tf is None
     live_cli = build_live_cli(live_req)
+    assert "--dry-run" not in live_cli
     assert "--exec-tf 4h,1d" in live_cli
     assert "--warmup-bars 3000" in live_cli
 

@@ -78,8 +78,8 @@ export function AuditTables({
         key: "strategy_id",
         header: "策略/周期",
         className: "mono",
-        sortValue: (t) => `${t.strategy_id || "pa_v1_mvp"} (${t.timeframe_pair || "5m+1h"})`,
-        render: (t) => `${t.strategy_id || "pa_v1_mvp"} (${t.timeframe_pair || "5m+1h"})`,
+        sortValue: (t) => `${t.strategy_id || "pa_v2.1"} (${t.timeframe_pair || "-"})`,
+        render: (t) => `${t.strategy_id || "pa_v2.1"} (${t.timeframe_pair || "-"})`,
       },
       {
         key: "side",
@@ -220,8 +220,8 @@ export function AuditTables({
         key: "strategy_id",
         header: "策略",
         className: "mono",
-        sortValue: (s) => s.strategy_id || "pa_v1_mvp",
-        render: (s) => s.strategy_id || "pa_v1_mvp",
+        sortValue: (s) => s.strategy_id || "pa_v2.1",
+        render: (s) => s.strategy_id || "pa_v2.1",
       },
       {
         key: "scenario_tag",

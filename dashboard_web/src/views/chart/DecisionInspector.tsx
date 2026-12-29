@@ -118,7 +118,7 @@ function TradeInspector({
         <div className="rationale-row">
           <span className="k">策略 / 周期</span>
           <span className="v mono">
-            {t.strategy_id || "pa_v1_mvp"} · {t.timeframe_pair || "5m+1h"}
+            {t.strategy_id || "pa_v2.1"} · {t.timeframe_pair || "-"}
           </span>
         </div>
         <div className="rationale-row">
@@ -190,7 +190,7 @@ function SignalInspector({
         <div className="rationale-row">
           <span className="k">策略 / 周期</span>
           <span className="v mono">
-            {s.strategy_id || "pa_v1_mvp"} · {s.timeframe_pair || "5m+1h"}
+            {s.strategy_id || "pa_v2.1"} · {s.timeframe_pair || "-"}
           </span>
         </div>
         <div className="rationale-row">

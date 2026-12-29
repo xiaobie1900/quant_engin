@@ -42,7 +42,7 @@ export default function BacktestView() {
     if (!meta || initializedFromMeta.current) return;
     initializedFromMeta.current = true;
 
-    const strategies = meta.strategies ?? ["pa_v1_mvp", "pa_v2", "pa_v2.1"];
+    const strategies = meta.strategies ?? ["pa_v2", "pa_v2.1"];
     let nextStrategy = INITIAL_STATE.strategy;
     if (meta.default_strategy && strategies.includes(meta.default_strategy)) {
       nextStrategy = meta.default_strategy;

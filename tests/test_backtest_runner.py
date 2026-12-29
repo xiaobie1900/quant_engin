@@ -2,12 +2,10 @@ from decimal import Decimal
 from pathlib import Path
 
 from quant_engine.backtest.runner import BacktestRunner
+from quant_engine.config import RiskConfig
 from quant_engine.domain.enums import Timeframe
 from quant_engine.domain.models import Bar, InstrumentSpec
 from quant_engine.storage.sqlite_store import SQLiteStore
-from quant_engine.strategy.scenarios.breakout_ail import BreakoutAILScenario
-from quant_engine.strategy.scenarios.range_sweep import RangeSweepScenario
-from quant_engine.strategy.scenarios.trend_pullback import TrendPullbackScenario
 
 
 def _synthetic_5m_series(count: int = 120) -> list[Bar]:
@@ -51,8 +49,13 @@ def test_backtest_runner_end_to_end_and_is_oos(tmp_path: Path) -> None:
     inst = InstrumentSpec("BTCUSDT", Decimal("0.1"), Decimal("0.001"), Decimal("5"), "CRYPTO_MAJOR")
     runner = BacktestRunner(
         instrument=inst,
-        scenarios=[BreakoutAILScenario(), TrendPullbackScenario(), RangeSweepScenario()],
+        risk_config=RiskConfig(
+            min_stop_loss_pct=Decimal("0.0005"),
+            max_fee_to_risk_ratio=Decimal("0.50"),
+        ),
         store=store,
+        strategy_id="pa_v2.1",
+        exec_tf=Timeframe.M5,
     )
     bars = _synthetic_5m_series(120)
     report = runner.run(bars)
@@ -130,8 +133,9 @@ def test_backtest_runner_conservative_same_bar_and_funding_cost() -> None:
     fee_model = FeeSlippageModel(funding_rate_8h=Decimal("0.0001"))
     runner = BacktestRunner(
         instrument=inst,
-        scenarios=[BreakoutAILScenario(), TrendPullbackScenario(), RangeSweepScenario()],
         fee_model=fee_model,
+        strategy_id="pa_v2.1",
+        exec_tf=Timeframe.M5,
         fast_eval=True,
         check_same_bar_sl=True,
         conservative_same_bar=True,

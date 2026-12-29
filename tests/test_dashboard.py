@@ -9,7 +9,6 @@ from quant_engine.dashboard.app import create_app
 from quant_engine.domain.enums import EnvMode, Timeframe
 from quant_engine.domain.models import Bar, InstrumentSpec
 from quant_engine.storage.sqlite_store import SQLiteStore
-from quant_engine.strategy.scenarios.breakout_ail import BreakoutAILScenario
 
 
 def _make_bars(count: int = 40) -> list[Bar]:
@@ -101,7 +100,7 @@ def test_dashboard_isolates_multiple_backtest_rounds_and_three_dbs(tmp_path: Pat
 
     bt_store = SQLiteStore(bt_db)
     inst = InstrumentSpec("BTCUSDT", Decimal("0.1"), Decimal("0.001"), Decimal("5"), "CRYPTO_MAJOR")
-    runner = BacktestRunner(inst, [BreakoutAILScenario()], store=bt_store)
+    runner = BacktestRunner(inst, store=bt_store, strategy_id="pa_v2.1", exec_tf=Timeframe.M5)
     bars = _make_bars(40)
 
     r1 = runner.run(bars, run_name="第1轮回测")

@@ -8,7 +8,7 @@ from quant_engine.domain.enums import Timeframe
 
 ExecTimeframeLiteral = Literal["5m", "15m", "30m", "1h", "4h", "1d"]
 CtxTimeframeLiteral = Literal["1h", "4h", "1d"]
-StrategyIdLiteral = Literal["pa_v1_mvp", "pa_v2", "pa_v2.1"]
+StrategyIdLiteral = Literal["pa_v2", "pa_v2.1"]
 SINGLE_TF_STRATEGIES = frozenset({"pa_v2.1"})
 SliceModeLiteral = Literal["RECENT_ADAPTIVE", "REGIME_BALANCED", "CUSTOM_SLICE"]
 JobTypeLiteral = Literal[
@@ -69,7 +69,7 @@ class BacktestJobRequest(BaseModel):
     mode: Literal["single", "compare"] = "single"
     strategy: StrategyIdLiteral = "pa_v2.1"
     compare_strategies: list[StrategyIdLiteral] = Field(
-        default_factory=lambda: ["pa_v1_mvp", "pa_v2"], min_length=2, max_length=4
+        default_factory=lambda: ["pa_v2", "pa_v2.1"], min_length=2, max_length=4
     )
     exec_tf: str | None = "15m"
     ctx_tf: CtxTimeframeLiteral | None = "1h"
@@ -201,9 +201,8 @@ class SmokeTestRequest(BaseModel):
 
 
 class LiveDaemonStartRequest(BaseModel):
-    """Validated parameters for starting the managed live/demo engine subprocess."""
+    """Validated parameters for starting the managed live/demo engine subprocess (DEMO order mode only)."""
 
-    dry_run: bool = True
     warmup_bars: int = Field(default=3000, ge=0, le=50000)
     strategy: StrategyIdLiteral = "pa_v2.1"
     exec_tf: str | None = None
@@ -224,7 +223,7 @@ class LiveDaemonStartRequest(BaseModel):
         if self.strategy != "pa_v2.1":
             self.strategy_level = None
             if not self.exec_tf:
-                self.exec_tf = "5m" if self.strategy == "pa_v1_mvp" else "15m"
+                self.exec_tf = "15m"
         return self
 
 

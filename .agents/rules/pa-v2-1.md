@@ -5,7 +5,7 @@ description: 永续合约线（PA）唯一实盘主力策略 pa_v2.1 的核心�
 
 # 永续合约线（PA）规则 — 主力策略 `pa_v2.1`
 
-> 后续永续合约线的实盘与维护升级**仅聚焦 `pa_v2.1`**；`pa_v1_mvp` 与 `pa_v2` 已冻结归档（低权重，仅用于接口兼容与零回归测试）。
+> 后续永续合约线的实盘与维护升级**仅聚焦 `pa_v2.1`**；`pa_v2` 已冻结归档（低权重，仅用于接口兼容与回归测试），早期 `pa_v1_mvp` 已下线移除。
 > 完整 12 Setup 详表与冠军历史回测明细见 `docs/strategy_catalog.md`；全量 `PaV21Config` 参数见 `docs/glossary_and_strategy_params.md`。
 
 ## 一、核心设计铁律

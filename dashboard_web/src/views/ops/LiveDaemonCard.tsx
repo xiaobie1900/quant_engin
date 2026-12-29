@@ -35,7 +35,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
     [meta?.single_tf_strategies],
   );
   const strategies: string[] = useMemo(
-    () => meta?.strategies || ["pa_v1_mvp", "pa_v2", "pa_v2.1"],
+    () => meta?.strategies || ["pa_v2", "pa_v2.1"],
     [meta?.strategies],
   );
   const execTimeframes: string[] = useMemo(
@@ -50,7 +50,6 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
   const recommendedWarmup: number = meta?.pa_champion?.recommended_warmup_bars ?? 33120;
   const championLabel: string = meta?.pa_champion?.label || "V3 分层多周期均线栈对齐冠军 (20261227_V3)";
 
-  const [mode, setMode] = useState<"dry" | "demo">("dry");
   const [warmupInput, setWarmupInput] = useState<string>(String(recommendedWarmup));
   const [strategy, setStrategy] = useState<string>(defaultStrategy);
   const [execTf, setExecTf] = useState<string>("");
@@ -77,7 +76,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
     setWarmupInput(String(meta.pa_champion?.recommended_warmup_bars ?? 33120));
     if (!isSingleInit) {
       const sMeta = meta.pa_strategy_meta?.[defStrat];
-      setExecTf(sMeta?.default_exec_tf || (defStrat === "pa_v1_mvp" ? "5m" : "15m"));
+      setExecTf(sMeta?.default_exec_tf || "15m");
     }
   }, [meta]);
 
@@ -100,9 +99,8 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
     if (riskLevel) parts.push("--risk-level", riskLevel);
     if (isPaV21 && strategyLevel) parts.push("--strategy-level", strategyLevel);
     parts.push("--warmup-bars", String(parsedWarmup));
-    if (mode === "dry") parts.push("--dry-run");
     return parts.join(" ");
-  }, [strategy, execTf, isSingle, ctxTf, riskLevel, isPaV21, strategyLevel, parsedWarmup, mode]);
+  }, [strategy, execTf, isSingle, ctxTf, riskLevel, isPaV21, strategyLevel, parsedWarmup]);
 
   useEffect(() => {
     const effectiveCli = isRunning && liveStatus?.cli_command ? liveStatus.cli_command : cliPreview;
@@ -153,7 +151,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
     setStrategy(nextStrat);
     const nextIsSingle = singleTfList.includes(nextStrat);
     const sMeta = meta?.pa_strategy_meta?.[nextStrat];
-    setExecTf(nextIsSingle ? "" : sMeta?.default_exec_tf || (nextStrat === "pa_v1_mvp" ? "5m" : "15m"));
+    setExecTf(nextIsSingle ? "" : sMeta?.default_exec_tf || "15m");
   };
 
   const handleLoadChampion = () => {
@@ -169,18 +167,17 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
   };
 
   const handleStart = async () => {
-    const modeDesc = mode === "dry" ? "Dry-Run（仅监听主网行情不发单）" : "DEMO 模拟盘正式发单";
-    const tfDesc = execTf || (isSingle ? "配置默认(分品种多周期)" : `${strategy === "pa_v1_mvp" ? "5m" : "15m"}+${ctxTf}`);
+    const modeDesc = "正式连接模拟盘发单 (DEMO)";
+    const tfDesc = execTf || (isSingle ? "配置默认(分品种多周期)" : `15m+${ctxTf}`);
     const confirmed = window.confirm(
       `确认启动 PA 模拟盘实时引擎守护进程？\n\n运行模式: ${modeDesc}\n策略: ${strategy} (${tfDesc})\n预热 5m K 线: ${parsedWarmup} 根`,
     );
     if (!confirmed) return;
 
     const payload = {
-      dry_run: mode === "dry",
       warmup_bars: parsedWarmup,
       strategy,
-      exec_tf: execTf || (isSingle ? null : strategy === "pa_v1_mvp" ? "5m" : "15m"),
+      exec_tf: execTf || (isSingle ? null : "15m"),
       ctx_tf: isSingle ? null : ctxTf || "1h",
       risk_level: riskLevel || null,
       strategy_level: isPaV21 ? strategyLevel || null : null,
@@ -277,7 +274,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
       liveStatus.strategy === "pa_v2.1"
         ? ` · 参数: ${liveStatus.strategy_level || "V3冠军快照"}`
         : "";
-    return `模式: ${liveStatus.dry_run ? "DRY-RUN" : "DEMO"} · 策略: ${liveStatus.strategy} (${tfLabel}) · 风控: ${riskLabel}${stratLvlPart} · run_id: ${liveStatus.run_id || "初始化中..."}`;
+    return `模式: DEMO · 策略: ${liveStatus.strategy} (${tfLabel}) · 风控: ${riskLabel}${stratLvlPart} · run_id: ${liveStatus.run_id || "初始化中..."}`;
   }, [isRunning, liveStatus]);
 
   return (
@@ -311,12 +308,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
 
       <div className="card-body">
         <div className="form-row-2" style={{ marginBottom: 8 }}>
-          <select
-            aria-label="运行模式"
-            value={mode}
-            onChange={(e) => setMode(e.target.value as "dry" | "demo")}
-          >
-            <option value="dry">Dry-Run (仅监听主网行情不发单)</option>
+          <select aria-label="运行模式" value="demo" onChange={() => {}}>
             <option value="demo">正式连接模拟盘发单 (DEMO)</option>
           </select>
           <input

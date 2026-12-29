@@ -202,8 +202,6 @@ def build_live_cli(req: LiveDaemonStartRequest) -> str:
     if req.strategy == "pa_v2.1" and req.strategy_level:
         parts.extend(["--strategy-level", req.strategy_level])
     parts.extend(["--warmup-bars", str(req.warmup_bars)])
-    if req.dry_run:
-        parts.append("--dry-run")
     return " ".join(parts)
 
 
@@ -618,17 +616,11 @@ class WorkbenchTaskManager:
                         if job.cancel_event.is_set():
                             break
                         is_single_tf = strat_id == "pa_v2.1"
-                        if strat_id == "pa_v1_mvp" and (req.mode == "compare" or not explicit_exec_tfs):
-                            strat_exec_tfs = [Timeframe.M5]
-                        elif explicit_exec_tfs:
+                        if explicit_exec_tfs:
                             strat_exec_tfs = list(explicit_exec_tfs) if is_single_tf else [explicit_exec_tfs[0]]
                         else:
                             strat_exec_tfs = self._cfg.strategy.resolve_exec_tfs(strat_id, symbol, None)
-                        strat_ctx_tf: Timeframe | None = (
-                            None
-                            if is_single_tf
-                            else (Timeframe.H1 if strat_id == "pa_v1_mvp" and req.mode == "compare" else (ctx_tf or Timeframe.H1))
-                        )
+                        strat_ctx_tf: Timeframe | None = None if is_single_tf else (ctx_tf or Timeframe.H1)
                         tf_pair = (
                             ",".join(tf.value for tf in strat_exec_tfs)
                             if is_single_tf
@@ -1046,8 +1038,6 @@ class LiveDaemonController:
         if req.strategy == "pa_v2.1" and req.strategy_level:
             cmd.extend(["--strategy-level", req.strategy_level])
         cmd.extend(["--warmup-bars", str(req.warmup_bars)])
-        if req.dry_run:
-            cmd.append("--dry-run")
         return cmd
 
     def _is_running_unlocked(self) -> bool:
@@ -1099,7 +1089,7 @@ class LiveDaemonController:
                 "pid": self._proc.pid if (running and self._proc is not None) else None,
                 "started_at": started_at,
                 "uptime_seconds": uptime,
-                "dry_run": req.dry_run if req else True,
+                "dry_run": False,
                 "strategy": req.strategy if req else "pa_v2.1",
                 "exec_tf": req.exec_tf if req else None,
                 "ctx_tf": req.ctx_tf if req else None,

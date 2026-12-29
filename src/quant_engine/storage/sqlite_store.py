@@ -113,7 +113,7 @@ class SQLiteStore:
                 plan_json TEXT NOT NULL,
                 risk_decision TEXT NOT NULL,
                 reject_reason TEXT NOT NULL,
-                strategy_id TEXT NOT NULL DEFAULT 'pa_v1_mvp',
+                strategy_id TEXT NOT NULL DEFAULT 'pa_v2.1',
                 strategy_version TEXT NOT NULL DEFAULT '1.0',
                 timeframe_pair TEXT NOT NULL DEFAULT '5m+1h',
                 signal_rationale_json TEXT NOT NULL DEFAULT '{}',
@@ -173,7 +173,7 @@ class SQLiteStore:
                 realized_r TEXT NOT NULL,
                 mfe_r TEXT NOT NULL,
                 mae_r TEXT NOT NULL,
-                strategy_id TEXT NOT NULL DEFAULT 'pa_v1_mvp',
+                strategy_id TEXT NOT NULL DEFAULT 'pa_v2.1',
                 strategy_version TEXT NOT NULL DEFAULT '1.0',
                 timeframe_pair TEXT NOT NULL DEFAULT '5m+1h',
                 entry_rationale_json TEXT NOT NULL DEFAULT '{}',
@@ -236,7 +236,7 @@ class SQLiteStore:
                 ("created_at", "INTEGER"),
             ],
             "signals": [
-                ("strategy_id", "TEXT NOT NULL DEFAULT 'pa_v1_mvp'"),
+                ("strategy_id", "TEXT NOT NULL DEFAULT 'pa_v2.1'"),
                 ("strategy_version", "TEXT NOT NULL DEFAULT '1.0'"),
                 ("timeframe_pair", "TEXT NOT NULL DEFAULT '5m+1h'"),
                 ("signal_rationale_json", "TEXT NOT NULL DEFAULT '{}'"),
@@ -246,7 +246,7 @@ class SQLiteStore:
                 ("reason_detail", "TEXT NOT NULL DEFAULT ''"),
             ],
             "trades": [
-                ("strategy_id", "TEXT NOT NULL DEFAULT 'pa_v1_mvp'"),
+                ("strategy_id", "TEXT NOT NULL DEFAULT 'pa_v2.1'"),
                 ("strategy_version", "TEXT NOT NULL DEFAULT '1.0'"),
                 ("timeframe_pair", "TEXT NOT NULL DEFAULT '5m+1h'"),
                 ("entry_rationale_json", "TEXT NOT NULL DEFAULT '{}'"),
@@ -934,7 +934,7 @@ class SQLiteStore:
                 plan_json=row["plan_json"],
                 risk_decision=RiskDecision(row["risk_decision"]),
                 reject_reason=row["reject_reason"],
-                strategy_id=row["strategy_id"] if "strategy_id" in row.keys() else "pa_v1_mvp",
+                strategy_id=row["strategy_id"] if "strategy_id" in row.keys() else "pa_v2.1",
                 strategy_version=row["strategy_version"] if "strategy_version" in row.keys() else "1.0",
                 timeframe_pair=row["timeframe_pair"] if "timeframe_pair" in row.keys() else "5m+1h",
                 signal_rationale_json=(
@@ -1039,7 +1039,7 @@ class SQLiteStore:
                 realized_r=Decimal(row["realized_r"]),
                 mfe_r=Decimal(row["mfe_r"]),
                 mae_r=Decimal(row["mae_r"]),
-                strategy_id=row["strategy_id"] if "strategy_id" in row.keys() else "pa_v1_mvp",
+                strategy_id=row["strategy_id"] if "strategy_id" in row.keys() else "pa_v2.1",
                 strategy_version=row["strategy_version"] if "strategy_version" in row.keys() else "1.0",
                 timeframe_pair=row["timeframe_pair"] if "timeframe_pair" in row.keys() else "5m+1h",
                 entry_rationale_json=(

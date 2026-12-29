@@ -48,7 +48,7 @@ export function StatusPills({ onNavigate }: { onNavigate?: () => void }) {
         onClick={() => { navigate(VIEW_META.ops.path); onNavigate?.(); }}
       >
         <span className={`pulse-dot ${paOnline ? "green" : ""}`} />
-        <span>{paOnline ? `模拟盘: 运行中 (${pa?.dry_run ? "DRY-RUN" : "DEMO"})` : "模拟盘: 离线"}</span>
+        <span>{paOnline ? "模拟盘: 运行中 (DEMO)" : "模拟盘: 离线"}</span>
       </button>
       <button
         className={`status-pill ${ecOnline ? "live-online" : ""}`}
@@ -117,7 +117,7 @@ export function Topbar() {
           value={product}
           onChange={(p) => navigate(VIEW_META[lastView[p]].path)}
           options={[
-            { value: "pa", label: <>📊 <span className="pl-full">永续合约 </span>(PA)</>, title: "永续合约价格行为策略 (PA_V1 / PA_V2 / PA_V2.1)" },
+            { value: "pa", label: <>📊 <span className="pl-full">永续合约 </span>(PA)</>, title: "永续合约价格行为策略 (PA_V2 / PA_V2.1)" },
             { value: "ec", label: <>🎯 <span className="pl-full">事件合约 </span>(EC)</>, title: "Gate 加密货币事件合约策略 (ec_v1 5m+15m)" },
           ]}
         />

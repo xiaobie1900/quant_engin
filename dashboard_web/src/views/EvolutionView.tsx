@@ -23,7 +23,7 @@ import {
 } from "./evolution/types";
 import "./evolution/evolution.css";
 
-const FALLBACK_STRATEGIES = ["pa_v1_mvp", "pa_v2", "pa_v2.1"];
+const FALLBACK_STRATEGIES = ["pa_v2", "pa_v2.1"];
 const FALLBACK_SLICE_MODES = ["RECENT_ADAPTIVE", "REGIME_BALANCED", "CUSTOM_SLICE"];
 
 function buildInitialForm(meta: PaWorkbenchMeta | undefined): EvolutionFormState {

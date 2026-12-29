@@ -16,9 +16,6 @@ from quant_engine.live.engine import LiveTradingEngine
 from quant_engine.storage.file_logger import install_process_file_logger
 from quant_engine.storage.parquet_store import ParquetBarStore
 from quant_engine.storage.sqlite_store import SQLiteStore
-from quant_engine.strategy.scenarios.breakout_ail import BreakoutAILScenario
-from quant_engine.strategy.scenarios.range_sweep import RangeSweepScenario
-from quant_engine.strategy.scenarios.trend_pullback import TrendPullbackScenario
 
 
 def parse_args() -> argparse.Namespace:
@@ -31,7 +28,7 @@ def parse_args() -> argparse.Namespace:
         default=3000,
         help="Number of cached 5m bars for indicator warmup (0 = auto-compute from slowest exec_tf x slow_ema_period)",
     )
-    parser.add_argument("--strategy", default=None, help="Strategy ID (pa_v1_mvp | pa_v2 | pa_v2.1; omit to use YAML default_strategy_id)")
+    parser.add_argument("--strategy", default=None, help="Strategy ID (pa_v2 | pa_v2.1; omit to use YAML default_strategy_id)")
     parser.add_argument(
         "--exec-tf",
         default=None,
@@ -212,11 +209,6 @@ async def _run() -> None:
     engine = LiveTradingEngine(
         config=cfg,
         executor=executor,
-        scenarios=[
-            BreakoutAILScenario(),
-            TrendPullbackScenario(),
-            RangeSweepScenario(),
-        ],
         store=store,
         notifier=notifier,
         dry_run=args.dry_run,

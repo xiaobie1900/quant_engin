@@ -9,7 +9,6 @@ const PROXY_MODE_LABELS: Record<string, string> = {
   explicit: "显式代理", system: "跟随系统代理", direct: "直连无代理",
 };
 const READINESS_LABELS = [
-  { key: "pa_dry_run", label: "PA Dry-Run" },
   { key: "pa_demo", label: "PA 模拟盘" },
   { key: "ec_shadow", label: "EC Shadow" },
   { key: "ec_testnet", label: "EC Testnet" },

@@ -118,17 +118,19 @@ def test_multi_resampler_anti_lookahead_5m_to_15m_1h_4h() -> None:
     assert h4.volume == Decimal("240")
 
 
-def test_strategy_registry_and_pa_v1_mvp_protocol() -> None:
-    assert default_strategy_registry.has("pa_v1_mvp")
+def test_strategy_registry_and_protocol() -> None:
+    assert not default_strategy_registry.has("pa_v1_mvp")
+    assert default_strategy_registry.has("pa_v2")
+    assert default_strategy_registry.has("pa_v2.1")
     engine = default_strategy_registry.create(
-        "pa_v1_mvp",
+        "pa_v2.1",
         symbol="BTCUSDT",
-        exec_tf=Timeframe.M5,
-        ctx_tf=Timeframe.H1,
+        exec_tf=Timeframe.M15,
+        ctx_tf=None,
     )
     assert isinstance(engine, StrategyEngineProtocol)
-    assert engine.strategy_id == "pa_v1_mvp"
-    assert engine.timeframe_pair == "5m+1h"
+    assert engine.strategy_id == "pa_v2.1"
+    assert engine.timeframe_pair == "15m"
 
 
 def test_three_layer_parameter_inheritance() -> None:
@@ -323,7 +325,7 @@ def test_sqlite_lossless_phase2_migration_and_rationale_storage(tmp_path: Path) 
     old_signals = store.list_signals("r1")
     assert len(old_signals) == 1
     assert old_signals[0].signal_id == "s_old"
-    assert old_signals[0].strategy_id == "pa_v1_mvp"
+    assert old_signals[0].strategy_id == "pa_v2.1"
 
     # Save new Phase 2 rationale-enriched records
     rationale = PlanRationale(

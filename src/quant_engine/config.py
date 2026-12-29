@@ -330,7 +330,7 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 class StrategyProfileConfig(BaseModel):
     """Multi-layer strategy parameter inheritance (1xN shared base -> per-strategy -> asset -> symbol -> level/snapshot)."""
 
-    default_strategy_id: str = "pa_v1_mvp"
+    default_strategy_id: str = "pa_v2.1"
     exec_tf: Timeframe = Timeframe.M5
     ctx_tf: Timeframe = Timeframe.H1
     # Layer -1 (1 x N): 跨策略共享的底层通用参数，所有策略自动继承，可被下层覆写
@@ -350,7 +350,6 @@ class StrategyProfileConfig(BaseModel):
     # Layer 0: 各策略专属默认参数（与 base_params 合并后构成完整策略参数基线）
     global_defaults: dict[str, dict[str, Any]] = Field(
         default_factory=lambda: {
-            "pa_v1_mvp": {},
             "pa_v2.1": {
                 # L0: K 线解剖与信号 K 质量
                 "trend_bar_body_ratio": "0.50",
