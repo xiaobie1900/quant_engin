@@ -181,6 +181,10 @@ class TradersEquationPlanner:
 
         # 4. Net Trader's Equation EV check: P * Reward - (1 - P) * 1 - Fee_R > min_ev_r
         p_win = self.prior_win_rate(candidate.setup_type, cycle_state.cycle)
+        if self._cfg.min_prior_win_rate > ZERO and p_win < self._cfg.min_prior_win_rate:
+            self.rejected_reasons[f"LOW_WIN_RATE_{candidate.setup_type.value}"] += 1
+            return None
+
         fee_profile = instrument.fee_profile or FeeProfile()
         slip_rate = fee_profile.slippage_bps / Decimal("10000")
         entry_cost = (
@@ -199,6 +203,10 @@ class TradersEquationPlanner:
         )
         sl_pct = stop_dist / entry_price
         fee_r = (entry_cost + exit_cost) / sl_pct if sl_pct > ZERO else Decimal("99")
+
+        if self._cfg.max_fee_r > ZERO and fee_r > self._cfg.max_fee_r:
+            self.rejected_reasons[f"HIGH_FEE_R_{candidate.setup_type.value}"] += 1
+            return None
 
         ev_r = p_win * reward_r - (ONE - p_win) - fee_r
         if ev_r <= self._cfg.min_ev_r:

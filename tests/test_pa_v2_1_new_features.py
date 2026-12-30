@@ -387,3 +387,137 @@ def test_v3_slow_ema_warmup_trend_stack_alignment_and_tf_risk_multipliers(tmp_pa
     # Push b3 (skipping b1, b2) as if WS reconnected ahead of REST fallback
     asyncio.run(live_eng.on_5m_bar(b3, source="WS"))
     assert seen_opens == [b1.ts_open, b2.ts_open, b3.ts_open]
+
+
+def test_v4_small_tf_pa_filters_and_champion_config() -> None:
+    """Verify V4 causal small-TF PA quality gates and YAML champion resolution."""
+    from pathlib import Path
+
+    from quant_engine.config import AppConfig
+    from quant_engine.strategy.pa_v2_1.levels import SingleTfOpposingLevelProvider
+    from quant_engine.strategy.pa_v2_1.setups.base import (
+        BrooksSetupCandidate,
+        BrooksSetupType,
+        TradeStyle,
+        is_valid_signal_bar,
+        passes_trend_stack_filter,
+    )
+    from quant_engine.strategy.pa_v2_1.traders_equation import TradersEquationPlanner
+
+    # 1. min_signal_body_ratio rejects weak pin bar and enforces body conviction
+    cfg_body = PaV21Config(signal_bar_clv_min=Decimal("0.60"), min_signal_body_ratio=Decimal("0.45"))
+    pin_bar = _mk_bar(0, 100.5, 101.0, 99.0, 100.9, tf=Timeframe.M30)  # body=0.4 / rng=2.0 = 0.20, lower wick=0.75
+    strong_bar = _mk_bar(1, 100.0, 102.0, 99.8, 101.8, tf=Timeframe.M30)  # body=1.8 / rng=2.2 = 0.82
+    ctx_b = ChartContext("BTCUSDT", cfg_body)
+    f_pin = ctx_b.on_bar(pin_bar)
+    f_strong = ctx_b.on_bar(strong_bar)
+    assert is_valid_signal_bar(f_pin, Side.LONG, PaV21Config()) is True  # Default allows pin bar
+    assert is_valid_signal_bar(f_pin, Side.LONG, cfg_body) is False
+    assert is_valid_signal_bar(f_strong, Side.LONG, cfg_body) is True
+
+    # 2. min_atr_pct, max_recent_overlap, and causal min_volume_ratio gates
+    cfg_q = PaV21Config(
+        min_atr_pct=Decimal("0.01"),
+        max_recent_overlap=Decimal("0.70"),
+        min_volume_ratio=Decimal("1.50"),
+    )
+    ctx_q = ChartContext("BTCUSDT", cfg_q)
+    # Feed 20 quiet, high-overlap bars with volume=10
+    for i in range(20):
+        b = Bar(
+            symbol="BTCUSDT",
+            timeframe=Timeframe.M30,
+            ts_open=1700000000000 + i * 1800000,
+            ts_close=1700000000000 + (i + 1) * 1800000 - 1,
+            open=Decimal("100.0"),
+            high=Decimal("100.4"),
+            low=Decimal("99.8"),
+            close=Decimal("100.2"),
+            volume=Decimal("10"),
+            is_closed=True,
+        )
+        feat_q = ctx_q.on_bar(b)
+    ev_q = BrooksEvalContext(
+        feat=feat_q,
+        ctx=ctx_q,
+        cycle_state=CycleState(AlwaysInDirection.AIL, BrooksCycle.TIGHT_CHANNEL, "ok", 2, 0),
+        bar_count=BarCountState(1, 0, True, False, 0, 0, 0, 0),
+        cfg=cfg_q,
+    )
+    assert passes_trend_stack_filter(ev_q, Side.LONG) is False  # Fails atr_pct, overlap, and volume_ratio
+
+    # Causal volume ratio uses strictly prior bars: pushing a volume=25 bar gives ratio = 25 / 10 = 2.5
+    vol_bar = Bar(
+        symbol="BTCUSDT",
+        timeframe=Timeframe.M30,
+        ts_open=1700000000000 + 20 * 1800000,
+        ts_close=1700000000000 + 21 * 1800000 - 1,
+        open=Decimal("100.0"),
+        high=Decimal("102.0"),
+        low=Decimal("99.9"),
+        close=Decimal("101.8"),
+        volume=Decimal("25"),
+        is_closed=True,
+    )
+    ctx_q.on_bar(vol_bar)
+    assert ctx_q.recent_volume_ratio == Decimal("2.5")
+
+    # 3. min_prior_win_rate & max_fee_r in TradersEquationPlanner
+    cfg_l5 = PaV21Config(min_prior_win_rate=Decimal("0.55"), max_fee_r=Decimal("0.10"), min_ev_r=Decimal("0.0"))
+    planner = TradersEquationPlanner(cfg_l5)
+    opp = SingleTfOpposingLevelProvider(ctx_q, cfg=cfg_l5)
+    # BROAD_CHANNEL H2_L2_EMA has prior wr_broad_pullback=0.52 < 0.55 -> rejected
+    cand_broad = BrooksSetupCandidate(
+        setup_type=BrooksSetupType.H2_L2_EMA,
+        side=Side.LONG,
+        signal_feat=ctx_q.features[-1],
+        entry_order_type=OrderType.STOP_MARKET,
+        sl_anchor=Decimal("99.5"),
+        trade_style=TradeStyle.SWING,
+        priority=Decimal("0.9"),
+        rationale_code="TEST",
+        rationale_summary="test",
+    )
+    plan_broad = planner.build_plan(
+        cand_broad,
+        ctx_q,
+        CycleState(AlwaysInDirection.AIL, BrooksCycle.BROAD_CHANNEL, "broad", 0, 0),
+        opp,
+        _inst(),
+        "snap_1",
+        "30m",
+    )
+    assert plan_broad is None
+    assert planner.rejected_reasons["LOW_WIN_RATE_H2_L2_EMA"] == 1
+
+    # Tight SL triggering HIGH_FEE_R on TIGHT_CHANNEL (p_win=0.58 >= 0.55)
+    cfg_fee = PaV21Config(min_prior_win_rate=Decimal("0.55"), max_fee_r=Decimal("0.001"), min_ev_r=Decimal("0.0"))
+    planner_fee = TradersEquationPlanner(cfg_fee)
+    plan_fee = planner_fee.build_plan(
+        cand_broad,
+        ctx_q,
+        CycleState(AlwaysInDirection.AIL, BrooksCycle.TIGHT_CHANNEL, "tight", 2, 0),
+        opp,
+        _inst(),
+        "snap_2",
+        "30m",
+    )
+    assert plan_fee is None
+    assert planner_fee.rejected_reasons["HIGH_FEE_R_H2_L2_EMA"] == 1
+
+    # 4. Verify V4 champion YAML resolution (BTCUSDT has 30m/1h/4h and 30m risk multiplier 0.75)
+    app_cfg = AppConfig.from_yaml(Path(__file__).resolve().parents[1] / "config" / "settings.example.yaml")
+    btc_tfs = app_cfg.strategy.resolve_exec_tfs("pa_v2.1", "BTCUSDT")
+    assert btc_tfs == [Timeframe.M30, Timeframe.H1, Timeframe.H4]
+    btc_30m = app_cfg.strategy.resolve_params(
+        "pa_v2.1",
+        "BTCUSDT",
+        app_cfg.instrument_map()["BTCUSDT"].asset_class,
+        exec_tf=Timeframe.M30,
+    )
+    assert btc_30m["slow_ema_period"] == 400
+    assert Decimal(str(btc_30m["min_signal_body_ratio"])) == Decimal("0.45")
+    assert Decimal(str(btc_30m["max_recent_overlap"])) == Decimal("0.74")
+    pa_risk = app_cfg.resolve_risk_config(None, strategy_id="pa_v2.1")
+    assert pa_risk.tf_risk_multipliers["30m"] == Decimal("0.75")
+

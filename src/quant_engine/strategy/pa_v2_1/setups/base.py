@@ -82,14 +82,27 @@ def is_valid_signal_bar(feat: BarFeatures, side: Side, cfg: PaV21Config) -> bool
     if feat.range_val <= ZERO or feat.is_climax or feat.is_too_small:
         return False
 
+    min_body = cfg.min_signal_body_ratio if cfg.min_signal_body_ratio > ZERO else Decimal("0.30")
+    allow_pin = cfg.min_signal_body_ratio <= ZERO
+
     if side is Side.LONG:
-        strong_bull = feat.is_bull and feat.clv >= cfg.signal_bar_clv_min and feat.body_ratio >= Decimal("0.30")
-        pin_bull = feat.lower_wick_ratio >= Decimal("0.45") and feat.clv >= Decimal("0.55") and not feat.is_bear_trend_bar
+        strong_bull = feat.is_bull and feat.clv >= cfg.signal_bar_clv_min and feat.body_ratio >= min_body
+        pin_bull = (
+            allow_pin
+            and feat.lower_wick_ratio >= Decimal("0.45")
+            and feat.clv >= Decimal("0.55")
+            and not feat.is_bear_trend_bar
+        )
         return strong_bull or pin_bull
 
     bear_clv_max = ONE - cfg.signal_bar_clv_min
-    strong_bear = feat.is_bear and feat.clv <= bear_clv_max and feat.body_ratio >= Decimal("0.30")
-    pin_bear = feat.upper_wick_ratio >= Decimal("0.45") and feat.clv <= Decimal("0.45") and not feat.is_bull_trend_bar
+    strong_bear = feat.is_bear and feat.clv <= bear_clv_max and feat.body_ratio >= min_body
+    pin_bear = (
+        allow_pin
+        and feat.upper_wick_ratio >= Decimal("0.45")
+        and feat.clv <= Decimal("0.45")
+        and not feat.is_bull_trend_bar
+    )
     return strong_bear or pin_bear
 
 
@@ -98,7 +111,7 @@ def passes_trend_stack_filter(
     side: Side,
     allow_counter_trend_mtr: bool = False,
 ) -> bool:
-    """Check causal single-TF slow EMA trend filter, EMA20/SlowEMA stack alignment, and EMA20 directional slope."""
+    """Check causal single-TF slow EMA trend filter, EMA20/SlowEMA stack alignment, slope, and small-TF quality gates."""
     slow_ema = ev.ctx.slow_ema_value
     if slow_ema is not None and ev.cfg.slow_ema_filter_mode in ("all", "trend_only"):
         apply_filter = ev.cfg.slow_ema_filter_mode == "all" or not allow_counter_trend_mtr
@@ -119,6 +132,19 @@ def passes_trend_stack_filter(
             return False
         if side is Side.SHORT and slope > -ev.cfg.min_ema_slope_atr:
             return False
+
+    # Small-TF volatility / anti-chop / volume confirmation gates (all default 0 = off, strictly causal)
+    if ev.cfg.min_atr_pct > ZERO:
+        atr = ev.ctx.atr_value
+        close = ev.feat.bar.close
+        if atr is None or close <= ZERO or (atr / close) < ev.cfg.min_atr_pct:
+            return False
+
+    if ev.cfg.max_recent_overlap > ZERO and ev.ctx.avg_recent_overlap > ev.cfg.max_recent_overlap:
+        return False
+
+    if ev.cfg.min_volume_ratio > ZERO and ev.ctx.recent_volume_ratio < ev.cfg.min_volume_ratio:
+        return False
 
     return True
 

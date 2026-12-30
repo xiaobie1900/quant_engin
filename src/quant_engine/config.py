@@ -587,10 +587,10 @@ class StrategyProfileConfig(BaseModel):
         }
     )
 
-    # Multi-timeframe per-symbol execution map (V3 hierarchical 1h tactical + 4h/1d core)
+    # Multi-timeframe per-symbol execution map (V4 hierarchical 30m precision + 1h tactical + 4h/1d core)
     strategy_exec_tfs_multi: dict[str, list[Timeframe]] = Field(
         default_factory=lambda: {
-            "pa_v2.1:BTCUSDT": [Timeframe.H1, Timeframe.H4],
+            "pa_v2.1:BTCUSDT": [Timeframe.M30, Timeframe.H1, Timeframe.H4],
             "pa_v2.1:ETHUSDT": [Timeframe.H1, Timeframe.H4],
             "pa_v2.1:XAUUSDT": [Timeframe.H4, Timeframe.D1],
             "pa_v2.1:XAGUSDT": [Timeframe.H1, Timeframe.H4],
@@ -599,26 +599,49 @@ class StrategyProfileConfig(BaseModel):
     # Optional per-timeframe parameter overrides (key: "<strategy_id>:<symbol>:<tf>")
     active_tf_snapshots: dict[str, dict[str, Any]] = Field(
         default_factory=lambda: {
-            tf_key: {
-                "slow_ema_period": 200,
+            "pa_v2.1:BTCUSDT:30m": {
+                "slow_ema_period": 400,
                 "slow_ema_align_ema20": True,
                 "min_ema_slope_atr": "0.05",
-                "min_bars_between_signals": 5,
+                "min_bars_between_signals": 8,
                 "max_ema_dist_atr": "2.00",
-                "signal_bar_clv_min": "0.58",
+                "signal_bar_clv_min": "0.62",
+                "min_signal_body_ratio": "0.45",
                 "trend_bar_body_ratio": "0.56",
+                "max_recent_overlap": "0.74",
+                "min_sl_atr": "3.00",
+                "swing_target_r": "3.60",
+                "profit_lock_trigger_r": "1.50",
+                "profit_lock_sl_r": "0.80",
                 "enable_bo_follow_through": False,
                 "enable_tr_breakout": False,
                 "enable_double_top_bottom": False,
                 "enable_h1_l1_tight": True,
                 "enable_h2_l2_ema": True,
                 "enable_compression_breakout": True,
-            }
-            for tf_key in (
-                "pa_v2.1:BTCUSDT:1h",
-                "pa_v2.1:ETHUSDT:1h",
-                "pa_v2.1:XAGUSDT:1h",
-            )
+            },
+            **{
+                tf_key: {
+                    "slow_ema_period": 200,
+                    "slow_ema_align_ema20": True,
+                    "min_ema_slope_atr": "0.05",
+                    "min_bars_between_signals": 5,
+                    "max_ema_dist_atr": "2.00",
+                    "signal_bar_clv_min": "0.58",
+                    "trend_bar_body_ratio": "0.56",
+                    "enable_bo_follow_through": False,
+                    "enable_tr_breakout": False,
+                    "enable_double_top_bottom": False,
+                    "enable_h1_l1_tight": True,
+                    "enable_h2_l2_ema": True,
+                    "enable_compression_breakout": True,
+                }
+                for tf_key in (
+                    "pa_v2.1:BTCUSDT:1h",
+                    "pa_v2.1:ETHUSDT:1h",
+                    "pa_v2.1:XAGUSDT:1h",
+                )
+            },
         }
     )
 

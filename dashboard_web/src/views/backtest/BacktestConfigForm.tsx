@@ -132,8 +132,8 @@ export function BacktestConfigForm({
     const base: SegOption<RiskLevel>[] = [
       {
         value: "",
-        label: "🏆 V3冠军快照",
-        title: "使用 YAML active_snapshots + tf_params V3 分层多周期均线栈对齐冠军快照",
+        label: "🏆 V4冠军快照",
+        title: "使用 YAML active_snapshots + tf_params V4 分层三周期均线栈增强冠军快照",
       },
     ];
     for (const key of order) {
@@ -224,7 +224,7 @@ export function BacktestConfigForm({
       const cp = champ?.params ?? {};
       const badge = cp.swing_target_r
         ? `${cp.entry_order_mode || "limit_pullback"} / ${cp.swing_target_r}R`
-        : "V3 冠军快照";
+        : "V4 冠军快照";
       const enabledCount =
         champ?.enabled_setup_count ?? PA_V21_SETUP_KEYS.filter((k) => Boolean(cp[k])).length;
       const totalCount = champ?.total_setup_count ?? PA_V21_SETUP_KEYS.length;
@@ -234,7 +234,7 @@ export function BacktestConfigForm({
       return {
         isChampion: true as const,
         badge,
-        label: champ?.label || "V3 冠军快照",
+        label: champ?.label || "V4 冠军快照",
         verTag,
         enabledCount,
         totalCount,

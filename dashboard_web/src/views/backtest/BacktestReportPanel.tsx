@@ -463,7 +463,7 @@ export function BacktestReportPanel({ result, meta, onJumpToChart }: Props) {
   const sLvl = result.strategy_level || "";
   const sProf = result.strategy_profile_params;
   const sMeta = sLvl ? meta?.strategy_profiles?.["pa_v2.1"]?.[sLvl] : undefined;
-  const sBadge = RISK_LEVEL_BADGE[sLvl] || { short: "V3 冠军快照", icon: "🏆", cls: "moderate" };
+  const sBadge = RISK_LEVEL_BADGE[sLvl] || { short: "V4 冠军快照", icon: "🏆", cls: "moderate" };
 
   const sizingTag =
     rCfg && rCfg.sizing_mode && rCfg.sizing_mode !== "fixed"

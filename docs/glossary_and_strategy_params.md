@@ -243,8 +243,8 @@
 | `max_portfolio_risk_pct` | Decimal | `0.025` (2.5%) | `0.012` / `0.060` | 账户所有在途持仓/挂单的潜在止损风险总上限。 |
 | `max_correlated_risk_pct` | Decimal | `0.018` (1.8%) | `0.008` / `0.040` | 同相关性组（如 `CRYPTO_MAJOR` 下的 BTC+ETH、`PRECIOUS_METAL` 下的 XAU+XAG）同方向的风险上限。 |
 | `max_positions_per_symbol` | int | `0`（不限） | `0` / `0` | 单一交易对最多同时存在的持仓/挂单总数；`0` 表示**不限制单品种并发单数**（支持如 `5m+15m` 跨周期与同周期多单并发，由 `max_portfolio_risk_pct` 与 `max_correlated_risk_pct` 统一风控兜底）；设为正整数（如 `1` 或 `2`）则启用硬上限。 |
-| `max_positions_per_tf` | int | `0`（不限） | `0` / `0` | 单一 `(symbol, timeframe_pair)` 周期轨道允许的最大同时持仓/挂单数；`0` 表示**不限制同周期并发单数**，V3 冠军默认设为 `2`（允许同周期最多 2 笔顺势加仓并保留跨周期独立额度）。 |
-| `tf_risk_multipliers` | `dict[str, Decimal]` | `{}` | `{}` / `{}` | 按周期标签缩放单笔有效风险比例的跨周期凯利权重表（如 V3 冠军 `{"1h": "0.45", "4h": "1.10", "1d": "0.90"}`，防止短周期高频信号抢占长周期同向相关性风控预算）。 |
+| `max_positions_per_tf` | int | `0`（不限） | `0` / `0` | 单一 `(symbol, timeframe_pair)` 周期轨道允许的最大同时持仓/挂单数；`0` 表示**不限制同周期并发单数**，V4 冠军默认设为 `2`（允许同周期最多 2 笔顺势加仓并保留跨周期独立额度）。 |
+| `tf_risk_multipliers` | `dict[str, Decimal]` | `{}` | `{}` / `{}` | 按周期标签缩放单笔有效风险比例的跨周期凯利权重表（如 V4 冠军 `{"30m": "0.75", "1h": "0.45", "4h": "1.10", "1d": "0.90"}`，防止短周期高频信号抢占长周期同向相关性风控预算）。 |
 | `allow_hedge` | bool | `true` | `true` / `true` | 是否允许同一交易对多周期/多单并发时同时持有多空双向仓位（默认开启，避免大周期多单阻塞小周期反转空单）。 |
 | `min_stop_loss_pct` | Decimal | `0.0025` (0.25%) | `0.0035` / `0.0025` | 最小止损距离百分比（`stop_dist / entry_price`）。低于此值直接触发 `SL_TOO_TIGHT` 拒绝。 |
 | `max_fee_to_risk_ratio` | Decimal | `0.15` (15%) | `0.14` / `0.15` | 预估往返摩擦成本占 1R 的最大比例；设为 `0` 或 `>=1` 可关闭。超过则触发 `FEE_TO_RISK_TOO_HIGH`。 |
@@ -272,6 +272,7 @@
 | `climax_bar_atr` | Decimal | `2.40` | 高潮 K 线的 ATR 倍数阈值。单根振幅超过此值视为衰竭风险，拒绝作为信号 K。 |
 | `min_bar_atr` | Decimal | `0.25` | 极小 K 线的 ATR 倍数下限。振幅过小的 K 线缺乏动能且易导致止损过窄，直接过滤。 |
 | `signal_bar_clv_min` | Decimal | `0.60` | 信号 K 线的最小 CLV 门槛（`is_valid_signal_bar`）。调高可过滤弱信号 K，降低交易频次、提高胜率。 |
+| `min_signal_body_ratio` | Decimal | `0` | 信号 K 线最小实体占比硬门槛（`0` = 默认沿用 0.30 且允许针形 K；`>0` 时强制要求实体占比 `>= X` 并禁用弱实体针形 K，适合 `30m/15m` 剔除杂波）。 |
 
 ### 2.3.2 L1：单周期上下文与波段结构
 
@@ -282,7 +283,10 @@
 | `slow_ema_filter_mode` | str | `"off"` | 慢均线过滤模式：`off`（关闭）、`all`（全部 Setup 需顺慢均线）、`trend_only`（仅顺势 Setup 过滤）。 |
 | `require_slow_ema_warmup` | bool | `false` | 开启后，当 `slow_ema_period > 0` 且慢均线过滤生效时，慢均线尚未完成种子初始化前（`None`）不产生未过滤冷启动信号。 |
 | `slow_ema_align_ema20` | bool | `false` | 开启后，顺慢均线过滤同时要求快慢均线栈同向排列（多头要求 `EMA20 >= SlowEMA`，空头要求 `EMA20 <= SlowEMA`），消除均线缠绕期双向拉锯。 |
-| `min_ema_slope_atr` | Decimal | `0` | 顺势信号最小 `EMA20` 斜率门槛（以每根 K 线 ATR 归一化计，`0` = 关闭；如 `1h` 战术层设 `0.05` 过滤走平震荡）。 |
+| `min_ema_slope_atr` | Decimal | `0` | 顺势信号最小 `EMA20` 斜率门槛（以每根 K 线 ATR 归一化计，`0` = 关闭；如 `1h`/`30m` 设 `0.05` 过滤走平震荡）。 |
+| `min_atr_pct` | Decimal | `0` | 相对波动率门槛（`ATR14 / close >= X`，`0` = 关闭），用于小周期过滤低波动死水盘与高费损区间。 |
+| `max_recent_overlap` | Decimal | `0` | 近 10 根 K 线平均重叠度上限（`0` = 关闭；如 `BTCUSDT 30m` 设 `0.74` 提前拦截锯齿震荡）。 |
+| `min_volume_ratio` | Decimal | `0` | 严格因果量比门槛（当前 K 线成交量 / 此前最多 20 根收盘 K 线均量 `>= X`，`0` = 关闭）。 |
 | `atr_period` | int | `14` | 波动率 ATR 计算周期，用于止损缓冲、追踪缓冲及 K 线大小归一化。 |
 | `ema_slope_lookback` | int | `10` | 计算 EMA 斜率所回看的 K 线根数。 |
 | `minor_swing_lr` | int | `2` | 小波段极值（Minor Swing）的左右确认 K 线数（各 2 根），用于结构追踪止损和微结构识别。 |
@@ -354,6 +358,8 @@
 | `partial_r_min` | Decimal | `1.20` | 分批止盈位的最小 R 下限。 |
 | `partial_r_frac` | Decimal | `0.65` | 分批止盈位相对总目标 `reward_r` 的比例系数。 |
 | `min_ev_r` | Decimal | `0.02` | 交易者方程净期望 `EV_R` 的最低放行门槛。 |
+| `min_prior_win_rate` | Decimal | `0` | 先验胜率硬门槛（`0` = 关闭；`>0` 时要求 `(Setup × Cycle)` 先验胜率 `P >= X`，如设 `0.55` 可强制小周期仅参与窄通道高胜率形态）。 |
+| `max_fee_r` | Decimal | `0` | 周期级往返费损占 1R 上限（`0` = 关闭；`>0` 时拒绝 `fee_r > X` 的低波动高磨损信号）。 |
 | `wr_tight_trend` | Decimal | `0.58` | 先验胜率：`H1_L1_TIGHT`、`FIRST_EMA_GAP`、以及窄通道下的 `H2_L2_EMA`。 |
 | `wr_broad_pullback` | Decimal | `0.52` | 先验胜率：宽通道下的 `H2_L2_EMA`。 |
 | `wr_breakout_pb` | Decimal | `0.55` | 先验胜率：`BREAKOUT_PULLBACK`。 |

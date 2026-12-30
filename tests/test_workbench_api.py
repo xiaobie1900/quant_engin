@@ -438,7 +438,7 @@ def test_pa_v2_1_single_tf_backtest_and_evolution_normalization(tmp_path: Path) 
         assert "pa_v2.1" in meta["single_tf_strategies"]
         assert meta["strategy_exec_tfs"]["pa_v2.1:BTCUSDT"] == "1h"
         assert meta["strategy_exec_tfs"]["pa_v2.1:ETHUSDT"] == "1h"
-        assert meta["strategy_exec_tfs_multi"]["pa_v2.1:BTCUSDT"] == ["1h", "4h"]
+        assert meta["strategy_exec_tfs_multi"]["pa_v2.1:BTCUSDT"] == ["30m", "1h", "4h"]
         assert meta["strategy_exec_tfs_multi"]["pa_v2.1:ETHUSDT"] == ["1h", "4h"]
         assert meta["strategy_exec_tfs_multi"]["pa_v2.1:XAUUSDT"] == ["4h", "1d"]
         assert meta["strategy_exec_tfs_multi"]["pa_v2.1:XAGUSDT"] == ["1h", "4h"]
@@ -465,7 +465,7 @@ def test_pa_v2_1_single_tf_backtest_and_evolution_normalization(tmp_path: Path) 
             item["symbol"]: item["strategies"][0]["timeframe_pair"]
             for item in done["result"]["symbols"]
         }
-        assert tf_by_sym == {"BTCUSDT": "1h,4h", "ETHUSDT": "1h,4h"}
+        assert tf_by_sym == {"BTCUSDT": "30m,1h,4h", "ETHUSDT": "1h,4h"}
 
 
 def test_backtest_local_cache_recent_days_slicing(tmp_path: Path) -> None:
@@ -816,13 +816,13 @@ def test_workbench_v2_champion_meta_and_multi_tf_jobs(tmp_path: Path) -> None:
         assert v21_risk["sizing_mode"] == "fractional_kelly"
         assert v21_risk["max_positions_per_symbol"] == 0
         assert v21_risk["max_positions_per_tf"] == 2
-        assert v21_risk["tf_risk_multipliers"] == {"1h": "0.45", "4h": "1.10", "1d": "0.90"}
+        assert v21_risk["tf_risk_multipliers"] == {"30m": "0.75", "1h": "0.45", "4h": "1.10", "1d": "0.90"}
         assert v21_risk["allow_hedge"] is True
 
         champ = meta["pa_champion"]
         assert champ["strategy_id"] == "pa_v2.1"
         assert set(champ["symbols"]) == {"BTCUSDT", "ETHUSDT", "XAUUSDT", "XAGUSDT"}
-        assert champ["exec_tfs_by_symbol"]["BTCUSDT"] == ["1h", "4h"]
+        assert champ["exec_tfs_by_symbol"]["BTCUSDT"] == ["30m", "1h", "4h"]
         assert champ["exec_tfs_by_symbol"]["ETHUSDT"] == ["1h", "4h"]
         assert champ["exec_tfs_by_symbol"]["XAUUSDT"] == ["4h", "1d"]
         assert champ["exec_tfs_by_symbol"]["XAGUSDT"] == ["1h", "4h"]
@@ -831,6 +831,7 @@ def test_workbench_v2_champion_meta_and_multi_tf_jobs(tmp_path: Path) -> None:
         assert champ["params"]["entry_order_mode"] == "limit_pullback"
         assert champ["params"]["limit_entry_retrace"] == "0.18"
         assert champ["tf_1h_params"]["slow_ema_period"] == 200
+        assert champ["tf_30m_params"]["slow_ema_period"] == 400
         assert champ["active_version"]["version_id"] == "pa_v2_1_BTCUSDT_v2"
         assert champ["archived_version_count"] == 1
 

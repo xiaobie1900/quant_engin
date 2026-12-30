@@ -30,6 +30,7 @@ class PaV21Config:
     climax_bar_atr: Decimal = Decimal("2.40")
     min_bar_atr: Decimal = Decimal("0.25")
     signal_bar_clv_min: Decimal = Decimal("0.60")
+    min_signal_body_ratio: Decimal = Decimal("0")  # >0: require signal bar body_ratio >= X and disable weak pin-bar entries
 
     # L1: Single-TF Context
     ema_period: int = 20
@@ -38,6 +39,9 @@ class PaV21Config:
     require_slow_ema_warmup: bool = False  # True: block signals while slow_ema is still warming up (None)
     slow_ema_align_ema20: bool = False  # True: require EMA20 >= SlowEMA (LONG) and EMA20 <= SlowEMA (SHORT)
     min_ema_slope_atr: Decimal = Decimal("0")  # >0: require directional EMA20 slope >= X*ATR/bar for trend entries
+    min_atr_pct: Decimal = Decimal("0")  # >0: require ATR14 / close >= X to avoid fee-dominated dead regimes on small TFs
+    max_recent_overlap: Decimal = Decimal("0")  # >0: reject entries when avg 10-bar overlap > X (anti-chop filter)
+    min_volume_ratio: Decimal = Decimal("0")  # >0: require causal bar volume / prior-20-bar mean volume >= X
     atr_period: int = 14
     ema_slope_lookback: int = 10
     minor_swing_lr: int = 2
@@ -101,6 +105,8 @@ class PaV21Config:
     partial_r_min: Decimal = Decimal("1.20")
     partial_r_frac: Decimal = Decimal("0.65")
     min_ev_r: Decimal = Decimal("0.02")
+    min_prior_win_rate: Decimal = Decimal("0")  # >0: require Setup x Cycle prior win rate P >= X
+    max_fee_r: Decimal = Decimal("0")  # >0: per-TF cap on round-trip fee+slippage as fraction of 1R
     # Prior win-rate tiers (calibrated within bounds by evolution engine)
     wr_tight_trend: Decimal = Decimal("0.58")
     wr_broad_pullback: Decimal = Decimal("0.52")
@@ -138,12 +144,16 @@ class PaV21Config:
             climax_bar_atr=_dec(p.get("climax_bar_atr"), "2.40"),
             min_bar_atr=_dec(p.get("min_bar_atr"), "0.25"),
             signal_bar_clv_min=_dec(p.get("signal_bar_clv_min"), "0.60"),
+            min_signal_body_ratio=_dec(p.get("min_signal_body_ratio"), "0"),
             ema_period=int(p.get("ema_period", 20)),
             slow_ema_period=int(p.get("slow_ema_period", 0)),
             slow_ema_filter_mode=str(p.get("slow_ema_filter_mode", "off")).strip().lower(),
             require_slow_ema_warmup=_bool(p.get("require_slow_ema_warmup"), False),
             slow_ema_align_ema20=_bool(p.get("slow_ema_align_ema20"), False),
             min_ema_slope_atr=_dec(p.get("min_ema_slope_atr"), "0"),
+            min_atr_pct=_dec(p.get("min_atr_pct"), "0"),
+            max_recent_overlap=_dec(p.get("max_recent_overlap"), "0"),
+            min_volume_ratio=_dec(p.get("min_volume_ratio"), "0"),
             atr_period=int(p.get("atr_period", 14)),
             ema_slope_lookback=int(p.get("ema_slope_lookback", 10)),
             minor_swing_lr=int(p.get("minor_swing_lr", 2)),
@@ -200,6 +210,8 @@ class PaV21Config:
             partial_r_min=_dec(p.get("partial_r_min"), "1.20"),
             partial_r_frac=_dec(p.get("partial_r_frac"), "0.65"),
             min_ev_r=_dec(p.get("min_ev_r"), "0.02"),
+            min_prior_win_rate=_dec(p.get("min_prior_win_rate"), "0"),
+            max_fee_r=_dec(p.get("max_fee_r"), "0"),
             wr_tight_trend=_dec(p.get("wr_tight_trend"), "0.58"),
             wr_broad_pullback=_dec(p.get("wr_broad_pullback"), "0.52"),
             wr_breakout_pb=_dec(p.get("wr_breakout_pb"), "0.55"),
@@ -234,12 +246,16 @@ class PaV21Config:
             "climax_bar_atr": str(self.climax_bar_atr),
             "min_bar_atr": str(self.min_bar_atr),
             "signal_bar_clv_min": str(self.signal_bar_clv_min),
+            "min_signal_body_ratio": str(self.min_signal_body_ratio),
             "ema_period": self.ema_period,
             "slow_ema_period": self.slow_ema_period,
             "slow_ema_filter_mode": self.slow_ema_filter_mode,
             "require_slow_ema_warmup": self.require_slow_ema_warmup,
             "slow_ema_align_ema20": self.slow_ema_align_ema20,
             "min_ema_slope_atr": str(self.min_ema_slope_atr),
+            "min_atr_pct": str(self.min_atr_pct),
+            "max_recent_overlap": str(self.max_recent_overlap),
+            "min_volume_ratio": str(self.min_volume_ratio),
             "atr_period": self.atr_period,
             "ema_slope_lookback": self.ema_slope_lookback,
             "minor_swing_lr": self.minor_swing_lr,
@@ -296,6 +312,8 @@ class PaV21Config:
             "partial_r_min": str(self.partial_r_min),
             "partial_r_frac": str(self.partial_r_frac),
             "min_ev_r": str(self.min_ev_r),
+            "min_prior_win_rate": str(self.min_prior_win_rate),
+            "max_fee_r": str(self.max_fee_r),
             "wr_tight_trend": str(self.wr_tight_trend),
             "wr_broad_pullback": str(self.wr_broad_pullback),
             "wr_breakout_pb": str(self.wr_breakout_pb),

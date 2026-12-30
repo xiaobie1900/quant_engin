@@ -85,6 +85,7 @@ class ChartContext:
         self.bars: deque[Bar] = deque(maxlen=200)
         self.features: deque[BarFeatures] = deque(maxlen=200)
         self._ema_history: deque[Decimal] = deque(maxlen=30)
+        self._vol_history: deque[Decimal] = deque(maxlen=21)
 
         # Brooks 20-gap-bar tracking
         self.bull_ema_gap_count: int = 0
@@ -153,6 +154,17 @@ class ChartContext:
         recent = list(self.features)[-10:]
         return sum((f.overlap_prev for f in recent), ZERO) / Decimal(len(recent))
 
+    @property
+    def recent_volume_ratio(self) -> Decimal:
+        """Causal ratio of current bar volume to mean volume of strictly prior closed bars (up to 20)."""
+        if len(self._vol_history) < 6:
+            return ONE
+        prior = list(self._vol_history)[:-1]
+        mean_vol = sum(prior, ZERO) / Decimal(len(prior))
+        if mean_vol <= ZERO:
+            return ONE
+        return self._vol_history[-1] / mean_vol
+
     def on_bar(self, bar: Bar) -> BarFeatures:
         """Advance L0 + L1 state by one closed execution-TF bar."""
         # Snapshot previous bar's TR state before current bar enters (strictly anti-lookahead for TR_BREAKOUT)
@@ -168,6 +180,7 @@ class ChartContext:
             self.slow_ema.update(bar.close)
         if ema is not None:
             self._ema_history.append(ema)
+        self._vol_history.append(bar.volume)
 
         feat = self.anatomy.analyze(bar, atr=atr, ema=ema)
         self.bars.append(bar)

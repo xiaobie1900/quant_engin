@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useOnActivated, useViewActive } from "@/components/viewActive";
 import { apiPost } from "@/lib/api";
@@ -92,7 +92,7 @@ export default function BacktestView() {
         ? configuredSymbols
         : state.symbols;
     const champStrategy = meta?.pa_champion?.strategy_id || "pa_v2.1";
-    const champLabel = meta?.pa_champion?.label || "V3 冠军快照";
+    const champLabel = meta?.pa_champion?.label || "V4 冠军快照";
 
     setState((prev) => ({
       ...prev,

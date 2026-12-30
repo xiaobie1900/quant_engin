@@ -48,7 +48,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
   );
   const defaultStrategy: string = meta?.default_strategy || "pa_v2.1";
   const recommendedWarmup: number = meta?.pa_champion?.recommended_warmup_bars ?? 33120;
-  const championLabel: string = meta?.pa_champion?.label || "V3 分层多周期均线栈对齐冠军 (20261227_V3)";
+  const championLabel: string = meta?.pa_champion?.label || "V4 分层三周期均线栈增强冠军 (20261230_V4)";
 
   const [warmupInput, setWarmupInput] = useState<string>(String(recommendedWarmup));
   const [strategy, setStrategy] = useState<string>(defaultStrategy);
@@ -161,7 +161,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
     setStrategyLevel("");
     setWarmupInput(String(meta?.pa_champion?.recommended_warmup_bars ?? 33120));
     showToast(
-      `已一键恢复 PA_V2.1 ${championLabel} 启动参数（分层多周期 + 跨周期凯利 + V3冠军快照）`,
+      `已一键恢复 PA_V2.1 ${championLabel} 启动参数（分层三周期 + 跨周期凯利 + V4冠军快照）`,
       "success",
     );
   };
@@ -248,7 +248,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
       const cp = meta?.pa_champion?.params || {};
       paramSummary = strategyLevel
         ? `底层档位: ${strategyLevel}`
-        : `🏆 V3冠军: ${cp.entry_order_mode || "limit_pullback"}(${cp.limit_entry_retrace || "0.18"}) · 4h EMA${cp.slow_ema_period ?? 100}+1h EMA200 · ${cp.swing_target_r || "3.20"}R · 棘轮${cp.profit_lock_trigger_r || "1.40"}→+${cp.profit_lock_sl_r || "0.75"}R`;
+        : `🏆 V4冠军: ${cp.entry_order_mode || "limit_pullback"}(${cp.limit_entry_retrace || "0.18"}) · 4h EMA${cp.slow_ema_period ?? 100}+1h EMA200+BTC 30m EMA400 · ${cp.swing_target_r || "3.20"}R · 棘轮${cp.profit_lock_trigger_r || "1.40"}→+${cp.profit_lock_sl_r || "0.75"}R`;
       if (effRisk) {
         riskSummary =
           effRisk.sizing_mode && effRisk.sizing_mode !== "fixed"
@@ -272,7 +272,7 @@ export function LiveDaemonCard({ meta, liveStatus, onCliChange }: Props) {
     const riskLabel = liveStatus.risk_level || "冠军默认";
     const stratLvlPart =
       liveStatus.strategy === "pa_v2.1"
-        ? ` · 参数: ${liveStatus.strategy_level || "V3冠军快照"}`
+        ? ` · 参数: ${liveStatus.strategy_level || "V4冠军快照"}`
         : "";
     return `模式: DEMO · 策略: ${liveStatus.strategy} (${tfLabel}) · 风控: ${riskLabel}${stratLvlPart} · run_id: ${liveStatus.run_id || "初始化中..."}`;
   }, [isRunning, liveStatus]);

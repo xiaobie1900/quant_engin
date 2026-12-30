@@ -660,9 +660,16 @@ def create_app(
                     max_needed_5m = needed
         rec_warmup_bars = min(50000, max_needed_5m)
 
+        champ_30m_params = cfg.strategy.resolve_params(
+            strategy_id="pa_v2.1",
+            symbol="BTCUSDT",
+            asset_class=inst_map_local["BTCUSDT"].asset_class if "BTCUSDT" in inst_map_local else None,
+            strategy_level=None,
+            exec_tf=Timeframe.M30,
+        )
         pa_champion = {
             "strategy_id": "pa_v2.1",
-            "label": "V3 分层多周期均线栈对齐冠军 (20261227_V3)",
+            "label": "V4 分层三周期均线栈增强冠军 (20261230_V4)",
             "symbols": pa_symbols,
             "exec_tfs_by_symbol": pa_exec_tfs_by_symbol,
             "risk": strategy_risks.get("pa_v2.1", cfg.risk.to_summary_dict()),
@@ -671,6 +678,7 @@ def create_app(
             "total_setup_count": len(setup_flags),
             "params": champ_params,
             "tf_1h_params": champ_1h_params,
+            "tf_30m_params": champ_30m_params,
             "recommended_warmup_bars": rec_warmup_bars,
             "active_version": active_pv_meta,
             "archived_version_count": archived_count,

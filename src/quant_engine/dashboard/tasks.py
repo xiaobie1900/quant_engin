@@ -577,7 +577,7 @@ class WorkbenchTaskManager:
             has_v21 = ("pa_v2.1" in strategy_list)
             effective_strategy_profile: dict[str, Any] | None = None
             if has_v21:
-                strat_lvl_label = PA_V21_PROFILE_META.get(req.strategy_level or "", {}).get("label", "V3 冠军快照 (active_snapshots + tf_params)")
+                strat_lvl_label = PA_V21_PROFILE_META.get(req.strategy_level or "", {}).get("label", "V4 冠军快照 (active_snapshots + tf_params)")
                 if req.strategy_level:
                     effective_strategy_profile = self._cfg.strategy.all_strategy_profiles("pa_v2.1").get(req.strategy_level)
                     if effective_strategy_profile:
